@@ -1,65 +1,94 @@
-# YI课表 · Android 原生版
+# YIClass Android
 
-Java + Material 3 Expressive，从空仓库重新实现课程核心、存储和构建。只复用 YIClass 品牌图标，不依赖 Flutter、Dart 或旧应用逻辑。
+面向 **Android 8.0（API 26）+** 的原生课表与日程应用，使用 Java 与 Material 3 从零编写，支持浅色 / 深色 / 动态配色、本地教务 PDF 解析、多尺寸桌面小组件、锁屏常驻课表卡片以及 DeepSeek AI 课表助手。
 
-## 已实现
+本项目独立于旧版 Flutter 仓库，采用统一的 YIClass 书页图标，沿用 Apache License 2.0 开源协议。
 
-- 周视图、日视图、全部安排列表；切换周次、回到本周、展开晚间课程。
-- 手工新增、编辑、删除课程；连续周次、离散周次、单双周；单次课程和循环课程分开编辑，可只调整/删除某一次。
-- 日程与待办：指定日期、钟点、地点、备注、完成状态；与课程共用冲突检测和提醒。
-- 本地 PDF 选择、文字坐标解析、逐项勾选预览、去重和确认导入；应用内查看原 PDF 页面；不上传原文件。
-- SQLite 持久化、事务与版本检查；JSON 导出、恢复，包含学期、时区、作息与调课例外。
-- 提前通知、通知渠道、Android 13+ 通知授权入口、精确提醒授权入口；设备重启/时间变化后恢复，未授权精确提醒时使用系统允许的近似提醒。
-- 可调整大小的桌面课表组件，显示今日及接下来七天内最近的安排，点击进入应用。
-- 右下角书页入口的 AI 助手，默认 DeepSeek 兼容接口，可配置 HTTPS 地址、模型和 Key；支持咨询、调课、增删课程、排日程；同一次会话支持补充信息。
-- AI 仅生成方案：本地验证、变更清单、冲突提示、用户确认、版本检查后一次性入库。单次调课保留其他周次。
-- Material 3 Expressive 界面：连接式按钮组、形状变换按钮、分段列表、Expressive 形状、LoadingIndicator、弹性导航栏与 FAB；浅色、深色、跟随系统，Android 12+ 可选动态配色；Android Keystore 加密保存 API Key；JSON 备份不包含 Key。
+---
 
-## 运行与构建
+## 界面预览
 
-Android 8.0（API 26）起；JDK 21、Android SDK 35。源码使用 Java 17，Gradle Wrapper 已包含。
+| 周视图 | 日视图 | 日程 | 设置 | AI 助手 |
+| :---: | :---: | :---: | :---: | :---: |
+| ![周视图](docs/screenshots/week-light.png) | ![日视图](docs/screenshots/day-light.png) | ![日程](docs/screenshots/agenda-light.png) | ![设置](docs/screenshots/settings-light.png) | ![AI 助手](docs/screenshots/assistant-light.png) |
 
-```sh
-# local.properties 中设置 sdk.dir=/your/Android/Sdk
-./gradlew :core:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+---
+
+## 主要功能
+
+- **多视图课表**：
+  - **周视图**：完整展示周一至周日课表；本周无晚课时自动折叠第 9–10 节，有晚课时自动展开，也可通过底部胶囊随时切换。
+  - **日视图与列表视图**：聚焦当日课程与日程安排，或按周次集中浏览全部课程。
+  - **灵活编辑**：支持连续周次、离散周次与单双周；单次课程与循环课程分开管理，支持只调整或删除某一天的单次课程。
+- **日程与提醒**：
+  - 支持添加单次日程并标记完成状态，与课程共用时间冲突检测。
+  - 支持课前/日程到点提醒、Android 13+ 通知与精确闹钟授权入口，以及设备重启或时区变更后的自动恢复。
+- **桌面小组件与锁屏常驻卡片**：
+  - 提供 **小号（2×2）**、**中号（4×2）**、**大号（4×3）** 三种支持自由缩放的桌面小组件：正在上课时独占展示当前课程，课前展示今日待上列表，晚间最后一节课结束后自动切换明日预告。
+  - 支持在设置中开启**锁屏常驻课表卡片**，并支持长按桌面图标的快捷方式。
+- **AI 课表助手**：
+  - 采用与 iOS 版一致的极简全屏对话界面，内置 **DeepSeek V4 Flash / V4 Pro** 两档模型切换与**深度思考**开关。
+  - 支持自然语言查询冲突、增删课程、单次调课、安排日程，以及附加**截图**或 **PDF / 文本文件**供 AI 识别整理。
+  - 每次 AI 修改课表前自动保存恢复点，支持对话内一键撤销，也可在历史记录中切换对话或恢复到任意更改前的课表。
+- **本地 PDF 导入与备份**：
+  - 本地按真实星期表头与文字坐标解析教务 PDF（支持旋转页面、多页续表与单双周），逐项勾选核对并去重后导入；支持应用内直接查看原始 PDF。
+  - 支持课表、学期首周、时区与作息时间的 JSON 导出与恢复；备份文件不包含 API Key。
+- **外观与安全**：
+  - 支持跟随系统、浅色、深色主题以及 Android 12+ 动态配色（Material You）。
+  - 数据保存在本地 SQLite，API Key 使用 Android Keystore 加密存储。
+
+---
+
+## 下载与安装
+
+最新安装包可在 [GitHub Releases](https://github.com/ddyec/YIclass-Android/releases) 直接下载：
+
+| 版本 | 安装包 | 说明 |
+| --- | --- | --- |
+| **v1.2.3** | [app-release.apk](https://github.com/ddyec/YIclass-Android/releases/download/v1.2.3/app-release.apk) | 推荐下载，已开启 R8 优化与体积精简 |
+| **v1.2.3** | [app-debug.apk](https://github.com/ddyec/YIclass-Android/releases/download/v1.2.3/app-debug.apk) | 调试版本 |
+
+也可在 [Actions 页面](https://github.com/ddyec/YIclass-Android/actions) 获取每次提交自动构建的产物。
+
+---
+
+## 本地构建与测试
+
+环境要求：**JDK 21**（源码目标 Java 17）、**Android SDK 35**，仓库已包含 Gradle Wrapper。
+
+```bash
+# 在根目录 local.properties 中设置 sdk.dir=/your/Android/Sdk
+./gradlew :core:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease
 ```
 
-调试安装包：`app/build/outputs/apk/debug/app-debug.apk`。
+通过 ADB 安装到真机：
 
-```sh
-adb install -r app/build/outputs/apk/debug/app-debug.apk
+```bash
+adb install -r app/build/outputs/apk/release/app-release.apk
 ```
 
-`assembleRelease` 生成未签名的正式构建；发布前需配置自己的签名，不复用旧项目密钥。GitHub Actions 自动测试并上传调试 APK 和测试报告。
+如需使用本地私有教务 PDF 文件运行真实文档回归测试（包含 0°/90°/180°/270° 旋转页面校验）：
 
-## PDF 导入与验证
-
-导入器根据真实的“星期一…星期日”表头定位列，用文字方向归一化坐标解析课程，不按照原始 PDF 文本输出顺序猜星期。支持附件所用的旋转页面、两页续表、特殊汉字编码、节次、单双周与临时周次。
-
-本次提供的真实 PDF 有 **21 条定时安排**。按原始 PDF 渲染逐列核对：篮球课在星期三，第 5–6 节，4–15 周；第二页含周三第 9–10 节、5–11 单周的课程。参考截图中调课后的布局不会反向覆盖 PDF 数据。
-
-为保护学生姓名和学号，原始 PDF 没有提交到仓库。通过参数在本地复现真实文件测试：
-
-```sh
+```bash
 ./gradlew :core:test :app:testDebugUnitTest -Dfixture.pdf=/absolute/path/timetable.pdf
 ```
 
-这会同时验证桌面 PDFBox 与 Android 实际导入器，并对页面 `/Rotate` 的 0°、90°、180°、270° 验证相同的课程结果。没有私有附件时，这两项测试会明确跳过，其余合成表格与业务测试照常执行。
+> 教务 PDF 通常不包含作息钟点与开学首周日期，导入前可在设置中核对「学期首周」与「作息时间」。
 
-PDF 本身不提供钟点或开学首周日期。首次导入前，请核对设置中的学校作息和导入预览中的“第1周周一”。未排固定节次的“其他课程/网课”会提示手动补充，不会自动编造星期和时间。扫描件、图片 PDF、非此类表格、镜像或其他无法可靠识别的版式会报错或提示核对；不声称兼容所有学校模板。
+---
 
-## 结构
+## 目录结构
 
 ```text
-core/      纯 Java：课程、周次、冲突、时间计算、PDF 表格与 AI 方案验证
-app/       Android：Material 3 Expressive 界面、SQLite、SAF 文件访问、PDFBox、提醒、组件、AI
-docs/      架构、验证记录与界面截图
+core/      纯 Java 核心：课程模型、周次解析、冲突检测、时间计算、PDF 表格解析与 AI 方案校验
+app/       Android 应用：Material 3 界面、SQLite 存储、PDFBox、提醒、桌面小组件与 AI 助手
+docs/      架构说明、验证记录与界面截图
 ```
 
-详情见 [架构](docs/ARCHITECTURE.md)、[验证记录](docs/VALIDATION.md)、[第三方说明](NOTICE.md)。
+更多说明见 [架构文档](docs/ARCHITECTURE.md)、[验证记录](docs/VALIDATION.md) 与 [第三方许可说明](NOTICE.md)。
 
-## 使用边界
+---
 
-提醒准时性受设备权限、省电策略和厂商后台限制影响；设置页会显示授权状态。测试包含本地规则、Android 框架模拟环境下的数据与界面验证，不等同于已在实体手机上验证所有后台状态。真实 DeepSeek 网络调用需要用户配置有效 Key，交付时不内置密钥。
+## 开源协议
 
-本仓库是可构建的首版原生实现，发布前应在目标手机上完成通知、重启恢复和桌面组件验收。
+本项目采用 [Apache License 2.0](LICENSE) 开源协议，第三方依赖及版权声明见 [NOTICE.md](NOTICE.md)。
