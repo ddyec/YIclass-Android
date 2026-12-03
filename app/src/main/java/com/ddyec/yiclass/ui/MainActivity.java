@@ -70,6 +70,20 @@ public class MainActivity extends AppCompatActivity {
           uri -> {
             if (uri != null) new ImportFlow(this).export(uri);
           });
+  private AssistantSheet activeAssistant;
+
+  final ActivityResultLauncher<String[]> assistantImagePicker =
+      registerForActivityResult(
+          new ActivityResultContracts.OpenDocument(),
+          uri -> {
+            if (uri != null && activeAssistant != null) activeAssistant.onImagePicked(uri);
+          });
+  final ActivityResultLauncher<String[]> assistantFilePicker =
+      registerForActivityResult(
+          new ActivityResultContracts.OpenDocument(),
+          uri -> {
+            if (uri != null && activeAssistant != null) activeAssistant.onFilePicked(uri);
+          });
   final ActivityResultLauncher<String> notificationPermission =
       registerForActivityResult(
           new ActivityResultContracts.RequestPermission(),
@@ -144,7 +158,11 @@ public class MainActivity extends AppCompatActivity {
     assistantFab.setImageResource(R.drawable.ic_book);
     assistantFab.setContentDescription("打开AI课表助手");
     androidx.appcompat.widget.TooltipCompat.setTooltipText(assistantFab, "AI 课表助手");
-    assistantFab.setOnClickListener(v -> new AssistantSheet(this).show());
+    assistantFab.setOnClickListener(
+        v -> {
+          activeAssistant = new AssistantSheet(this);
+          activeAssistant.show();
+        });
     FrameLayout.LayoutParams fabLp =
         new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.END);
     fabLp.setMargins(0, 0, Ui.dp(this, 16), Ui.dp(this, 16));

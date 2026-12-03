@@ -12,8 +12,22 @@ import java.util.List;
 public final class AssistantClient {
   public record Turn(String role, String content) {}
 
+  public record Attachment(
+      String name, String mimeType, String base64Image, String extractedText) {}
+
   public Plan propose(
       String question, Store.Snapshot snapshot, Settings settings, String key, List<Turn> history)
+      throws Exception {
+    return propose(question, null, snapshot, settings, key, history);
+  }
+
+  public Plan propose(
+      String question,
+      Attachment attachment,
+      Store.Snapshot snapshot,
+      Settings settings,
+      String key,
+      List<Turn> history)
       throws Exception {
     String rawEndpoint = settings.get("endpoint", "https://api.deepseek.com").trim().replaceAll("/+$", "");
     if (rawEndpoint.endsWith("/chat/completions")) {
@@ -68,11 +82,41 @@ public final class AssistantClient {
       message.addProperty("content", turn.content());
       messages.add(message);
     }
+    StringBuilder userPrompt = new StringBuilder();
+    userPrompt.append("当前课表 json 数据：\n").append(Store.JSON.toJson(snapshot.items()));
+    if (attachment != null && attachment.extractedText() != null && !attachment.extractedText().isEmpty()) {
+      userPrompt
+          .append("\n\n附件文件（")
+          .append(attachment.name())
+          .append("）内容：\n")
+          .append(attachment.extractedText());
+    }
+    userPrompt.append("\n\n用户请求（请返回 json）：").append(question);
+
     JsonObject user = new JsonObject();
     user.addProperty("role", "user");
-    user.addProperty(
-        "content",
-        "当前课表 json 数据：\n" + Store.JSON.toJson(snapshot.items()) + "\n\n用户请求（请返回 json）：" + question);
+    if (attachment != null && attachment.base64Image() != null && !attachment.base64Image().isEmpty()) {
+      JsonArray parts = new JsonArray();
+      JsonObject textPart = new JsonObject();
+      textPart.addProperty("type", "text");
+      textPart.addProperty("text", userPrompt.toString());
+      parts.add(textPart);
+
+      JsonObject imagePart = new JsonObject();
+      imagePart.addProperty("type", "image_url");
+      JsonObject imageUrl = new JsonObject();
+      String mime =
+          attachment.mimeType() == null || attachment.mimeType().isEmpty()
+              ? "image/jpeg"
+              : attachment.mimeType();
+      imageUrl.addProperty("url", "data:" + mime + ";base64," + attachment.base64Image());
+      imageUrl.addProperty("detail", "high");
+      imagePart.add("image_url", imageUrl);
+      parts.add(imagePart);
+      user.add("content", parts);
+    } else {
+      user.addProperty("content", userPrompt.toString());
+    }
     messages.add(user);
     body.add("messages", messages);
 

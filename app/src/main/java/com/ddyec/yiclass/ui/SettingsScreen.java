@@ -102,7 +102,7 @@ final class SettingsScreen {
             a,
             R.drawable.ic_edit,
             "课表名称",
-            "显示在课表页顶部的标题",
+            null,
             Ui.trailingValue(a, a.settings.get("title", "青大")),
             0,
             1,
@@ -112,7 +112,7 @@ final class SettingsScreen {
             a,
             R.drawable.ic_school,
             "学期首周",
-            "日历选择或输入日期，非周一自动对齐至当周周一",
+            null,
             Ui.trailingValue(a, a.settings.term().toString()),
             0,
             1,
@@ -122,7 +122,7 @@ final class SettingsScreen {
             a,
             R.drawable.ic_schedule,
             "作息时间",
-            "滚轮拖动调整第 1–10 节起止时间",
+            null,
             Ui.trailingValue(a, "10 节"),
             0,
             1,
@@ -132,7 +132,7 @@ final class SettingsScreen {
             a,
             R.drawable.ic_public,
             "时区",
-            "课表钟点与午夜自动刷新使用的 IANA 时区",
+            null,
             Ui.trailingValue(a, a.settings.zone().getId()),
             0,
             1,
@@ -142,7 +142,7 @@ final class SettingsScreen {
             a,
             R.drawable.ic_bedtime,
             "外观",
-            "浅色、深色或跟随系统",
+            null,
             Ui.trailingValue(a, themeLabel),
             0,
             1,
@@ -174,7 +174,7 @@ final class SettingsScreen {
               a,
               R.drawable.ic_palette,
               "动态配色",
-              "跟随壁纸取色（Material You）",
+              null,
               dynamic,
               0,
               1,
@@ -188,7 +188,7 @@ final class SettingsScreen {
         permissionItem(
             R.drawable.ic_notifications,
             "课程与日程通知",
-            notifications ? "按每项安排的提前量发送提醒" : "未开启 · 到点时无法弹出提醒",
+            null,
             notifications,
             () -> requestNotificationPermission(notifications)));
     if (Build.VERSION.SDK_INT >= 31)
@@ -196,7 +196,7 @@ final class SettingsScreen {
           permissionItem(
               R.drawable.ic_alarm,
               "精确时间唤醒",
-              exact ? "锁屏与省电模式下准点提醒" : "近似模式 · 授权后可准点唤醒",
+              null,
               exact,
               this::requestExactAlarmPermission));
     perm.add(
@@ -204,7 +204,7 @@ final class SettingsScreen {
             a,
             R.drawable.ic_widgets,
             "桌面课表小组件",
-            "提供 2×2 / 4×2 / 4×3 三种尺寸并支持自由缩放",
+            null,
             Ui.icon(a, R.drawable.ic_add, 22, Ui.primary(a)),
             0,
             1,
@@ -216,33 +216,33 @@ final class SettingsScreen {
         (v, on) -> {
           a.settings.put("widget_debug_tomorrow", on ? "1" : "0");
           AgendaWidget.refreshAll(a);
-          a.toast(on ? "调试开启：小组件已强制展示明日课程" : "调试关闭：小组件已恢复按时间正常显示");
+          a.toast(on ? "已强制展示明日课程" : "已恢复按时间显示");
         });
     perm.add(
         Ui.listItem(
             a,
             R.drawable.ic_auto_awesome,
-            "小组件调试：强制展示明日课程",
-            "忽略时间限制直接展示明日多节课程，用于检查容器排版与溢出",
+            "小组件调试：明日课程",
+            null,
             debugTomorrowSwitch,
             0,
             1,
             debugTomorrowSwitch::toggle));
     MaterialSwitch liveCardSwitch = new MaterialSwitch(a);
     liveCardSwitch.setChecked(a.settings.liveNotificationCard());
-    liveCardSwitch.setContentDescription("锁屏与通知栏常驻课表卡片");
+    liveCardSwitch.setContentDescription("锁屏常驻课表卡片");
     liveCardSwitch.setOnCheckedChangeListener(
         (v, on) -> {
           a.settings.put("live_card", on ? "1" : "0");
           com.ddyec.yiclass.reminder.Reminders.refresh(a);
-          a.toast(on ? "已开启锁屏与通知栏常驻课表卡片" : "已关闭常驻课表卡片");
+          a.toast(on ? "已开启锁屏常驻课表卡片" : "已关闭常驻课表卡片");
         });
     perm.add(
         Ui.listItem(
             a,
             R.drawable.ic_event_available,
-            "锁屏与通知栏常驻课表卡片",
-            "兼容弱化传统小组件的品牌系统，在锁屏与通知栏常驻实时课表",
+            "锁屏常驻课表卡片",
+            null,
             liveCardSwitch,
             0,
             1,
@@ -252,35 +252,25 @@ final class SettingsScreen {
             a,
             R.drawable.ic_privacy_tip,
             "权限与隐私说明",
-            "最小权限原则，不扫描存储、通讯录或定位",
+            null,
             chevron(),
             0,
             1,
             () -> showPermissionGuide(notifications, exact)));
     addGroup(box, perm);
 
-    section(box, "AI 助手（DeepSeek 官方接口）");
+    section(box, "AI 助手");
     List<View> ai = new ArrayList<>();
     ai.add(
         Ui.listItem(
             a,
             R.drawable.ic_book,
-            "DeepSeek 模型与 API Key",
-            "官方最新 DeepSeek-V4.1 Flash (deepseek-flash) 与 DeepSeek-V4 Pro (deepseek-v4-pro)",
-            Ui.trailingValue(a, a.settings.model()),
+            "DeepSeek AI 助手",
+            null,
+            Ui.trailingValue(a, modelTierLabel(a.settings.model())),
             0,
             1,
             this::api));
-    ai.add(
-        Ui.listItem(
-            a,
-            R.drawable.ic_key,
-            "数据与密钥保护",
-            "支持直接读写本地 JSON 课表并展示操作摘要；API Key 由 Android Keystore 加密存储",
-            null,
-            0,
-            1,
-            null));
     addGroup(box, ai);
 
     section(box, "数据与备份");
@@ -290,7 +280,7 @@ final class SettingsScreen {
             a,
             R.drawable.ic_upload_file,
             "从本地 PDF 导入",
-            "本地识别教务课表，核对后导入",
+            null,
             chevron(),
             0,
             1,
@@ -300,7 +290,7 @@ final class SettingsScreen {
             a,
             R.drawable.ic_download,
             "导出 JSON 备份",
-            "包含课程、学期、时区与作息，不含 API Key",
+            null,
             chevron(),
             0,
             1,
@@ -310,7 +300,7 @@ final class SettingsScreen {
             a,
             R.drawable.ic_restore,
             "恢复 JSON 备份",
-            "用备份文件替换当前课表",
+            null,
             chevron(),
             0,
             1,
@@ -322,7 +312,7 @@ final class SettingsScreen {
             a,
             R.drawable.ic_pdf,
             "阅读本地 PDF",
-            "在应用内查看原始课表文件",
+            null,
             chevron(),
             0,
             1,
@@ -333,12 +323,12 @@ final class SettingsScreen {
     return outer;
   }
 
+  private static String modelTierLabel(String model) {
+    return "deepseek-v4-pro".equals(model) ? "V4 Pro" : "V4 Flash";
+  }
+
   private void pinWidget() {
-    String[] sizes = {
-      "小号 (2×2) · 紧凑卡片（支持自由缩放）",
-      "中号 (4×2) · 今日待上列表（支持自由缩放）",
-      "大号 (4×3) · 完整今日课表（支持自由缩放）"
-    };
+    String[] sizes = {"小号 (2×2)", "中号 (4×2)", "大号 (4×3)"};
     Class<?>[] classes = {
       AgendaWidget.class, AgendaMediumWidget.class, AgendaLargeWidget.class
     };
@@ -441,14 +431,8 @@ final class SettingsScreen {
     LinearLayout box = Ui.column(a);
     Ui.inset(box, 16);
     LocalDate currentTerm = a.settings.term();
-    TextInputEditText field =
-        Ui.field(box, "输入日期（如 09-03 或 2026-09-03）", currentTerm.toString(), false);
-    TextView driftHint =
-        Ui.text(
-            a,
-            "当周周一：" + currentTerm + "（选择任意日期会自动漂移至当周周一）",
-            12.5f,
-            Ui.primary(a));
+    TextInputEditText field = Ui.field(box, "日期", currentTerm.toString(), false);
+    TextView driftHint = Ui.text(a, "当周周一：" + currentTerm, 12.5f, Ui.primary(a));
     Ui.emphasize(driftHint, 600);
     driftHint.setPadding(Ui.dp(a, 4), Ui.dp(a, 2), Ui.dp(a, 4), Ui.dp(a, 8));
     box.addView(driftHint);
@@ -465,7 +449,7 @@ final class SettingsScreen {
           driftHint.setText(
               picked.equals(monday)
                   ? "已选周一：" + monday
-                  : "已选 " + picked + " → 自动漂移至当周周一：" + monday);
+                  : "当周周一：" + monday);
         });
     box.addView(calendarView, new LinearLayout.LayoutParams(-1, Ui.dp(a, 300)));
 
@@ -524,8 +508,7 @@ final class SettingsScreen {
     MaterialButton[] endBtns = new MaterialButton[10];
 
     LinearLayout topRow = Ui.row(a);
-    TextView tip = Ui.note(a, "点击任意时间，滑动滚轮即可调节（默认每节 45 分钟）。");
-    topRow.addView(tip, new LinearLayout.LayoutParams(0, -2, 1));
+    topRow.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
     MaterialButton resetBtn =
         Ui.tonalButton(
             a,
@@ -669,90 +652,79 @@ final class SettingsScreen {
   void api() {
     LinearLayout box = Ui.column(a);
     Ui.inset(box, 20);
-    TextInputEditText endpoint =
-        Ui.field(
-            box,
-            "API 地址（官方：https://api.deepseek.com）",
-            a.settings.get("endpoint", "https://api.deepseek.com"),
-            false);
-    TextInputEditText model =
-        Ui.field(
-            box,
-            "模型名称（deepseek-flash 或 deepseek-v4-pro）",
-            a.settings.model(),
-            false);
 
-    LinearLayout presetRow = Ui.row(a);
-    MaterialButton flashBtn =
-        Ui.tonalButton(
-            a,
-            "V4.1 Flash (deepseek-flash)",
-            () -> {
-              endpoint.setText("https://api.deepseek.com");
-              model.setText("deepseek-flash");
-            });
-    flashBtn.setMinHeight(0);
-    flashBtn.setMinimumHeight(0);
-    flashBtn.setPadding(Ui.dp(a, 10), Ui.dp(a, 6), Ui.dp(a, 10), Ui.dp(a, 6));
-    MaterialButton proBtn =
-        Ui.tonalButton(
-            a,
-            "V4 Pro (deepseek-v4-pro)",
-            () -> {
-              endpoint.setText("https://api.deepseek.com");
-              model.setText("deepseek-v4-pro");
-            });
-    proBtn.setMinHeight(0);
-    proBtn.setMinimumHeight(0);
-    proBtn.setPadding(Ui.dp(a, 10), Ui.dp(a, 6), Ui.dp(a, 10), Ui.dp(a, 6));
-    LinearLayout.LayoutParams p1 = new LinearLayout.LayoutParams(0, -2, 1);
-    p1.rightMargin = Ui.dp(a, 6);
-    LinearLayout.LayoutParams p2 = new LinearLayout.LayoutParams(0, -2, 1);
-    p2.leftMargin = Ui.dp(a, 6);
-    presetRow.addView(flashBtn, p1);
-    presetRow.addView(proBtn, p2);
-    box.addView(presetRow, Ui.wrap(a, 0, 8));
+    int[] selectedTier = {"deepseek-v4-pro".equals(a.settings.model()) ? 1 : 0};
+    LinearLayout tierPicker =
+        Ui.segmentedControl(
+            a, new String[] {"V4 Flash", "V4 Pro"}, selectedTier[0], idx -> selectedTier[0] = idx);
+    LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(-1, Ui.dp(a, 44));
+    tlp.bottomMargin = Ui.dp(a, 14);
+    box.addView(tierPicker, tlp);
 
-    com.google.android.material.checkbox.MaterialCheckBox thinkingBox =
-        new com.google.android.material.checkbox.MaterialCheckBox(a);
-    thinkingBox.setText("开启深度思考模式（thinking: enabled，支持 V4.1 Flash 与 V4 Pro）");
-    thinkingBox.setChecked(a.settings.thinking());
-    box.addView(thinkingBox);
-
-    TextInputEditText key = Ui.field(box, "DeepSeek API Key（sk-...，留空保留已存密钥）", "", false);
+    boolean hasSavedKey = false;
+    try {
+      hasSavedKey = !new SecretStore(a).read().isEmpty();
+    } catch (Exception ignored) {
+    }
+    TextInputEditText key =
+        Ui.field(box, hasSavedKey ? "API Key（已保存，留空不变）" : "API Key", "", false);
     key.setInputType(129);
     key.setSaveEnabled(false);
-    com.google.android.material.checkbox.MaterialCheckBox clear =
-        new com.google.android.material.checkbox.MaterialCheckBox(a);
-    clear.setText("清除本机已保存的 API Key");
-    box.addView(clear);
-    box.addView(
-        Ui.note(
-            a,
-            "已严格遵循 DeepSeek V4.1 / V4 官方接口规范：默认使用 DeepSeek-V4.1-Flash-1017 (deepseek-flash)，支持 DeepSeek-V4-Pro-0813 (deepseek-v4-pro)、thinking 思考控制与 JSON 输出模式。"));
-    showForm(
-        "配置 DeepSeek AI 助手",
-        box,
-        () -> {
-          String rawUrl = Ui.value(endpoint).replaceAll("/+$", "");
-          if (rawUrl.endsWith("/chat/completions")) {
-            rawUrl = rawUrl.substring(0, rawUrl.length() - "/chat/completions".length());
-          }
-          java.net.URI uri = java.net.URI.create(rawUrl);
-          if (!"https".equals(uri.getScheme())
-              || uri.getHost() == null
-              || uri.getUserInfo() != null
-              || uri.getQuery() != null
-              || uri.getFragment() != null) throw new IllegalArgumentException("请输入有效的 HTTPS 地址");
-          if (Ui.value(model).isEmpty()) throw new IllegalArgumentException("请填写模型名称");
-          if (clear.isChecked()) new SecretStore(a).save("");
-          else if (!Ui.value(key).isEmpty()) new SecretStore(a).save(Ui.value(key));
-          a.settings.put("endpoint", rawUrl);
-          a.settings.put("model", Ui.value(model));
-          a.settings.put("thinking", thinkingBox.isChecked() ? "1" : "0");
-          a.render();
-          a.toast("AI 服务配置已保存");
-        });
+
+    LinearLayout thinkingRow = Ui.row(a);
+    thinkingRow.setPadding(Ui.dp(a, 4), Ui.dp(a, 2), Ui.dp(a, 2), 0);
+    TextView thinkingLabel = Ui.text(a, "深度思考", 15f, Ui.ink(a));
+    Ui.emphasize(thinkingLabel, 500);
+    thinkingRow.addView(thinkingLabel, new LinearLayout.LayoutParams(0, -2, 1));
+    MaterialSwitch thinkingSwitch = new MaterialSwitch(a);
+    thinkingSwitch.setChecked(a.settings.thinking());
+    thinkingSwitch.setContentDescription("深度思考");
+    thinkingRow.addView(thinkingSwitch);
+    thinkingRow.setClickable(true);
+    thinkingRow.setOnClickListener(v -> thinkingSwitch.toggle());
+    box.addView(thinkingRow);
+
+    MaterialAlertDialogBuilder builder =
+        new MaterialAlertDialogBuilder(a)
+            .setTitle("DeepSeek AI 助手")
+            .setView(Ui.scroll(a, box))
+            .setNegativeButton("取消", null)
+            .setPositiveButton("保存", null);
+    if (hasSavedKey) {
+      builder.setNeutralButton(
+          "清除 Key",
+          (d, w) -> {
+            try {
+              new SecretStore(a).save("");
+              a.render();
+              a.toast("已清除 API Key");
+            } catch (Exception e) {
+              a.error(e);
+            }
+          });
+    }
+    var dialog = builder.create();
+    dialog.setOnShowListener(
+        d ->
+            dialog
+                .getButton(-1)
+                .setOnClickListener(
+                    v -> {
+                      try {
+                        if (!Ui.value(key).isEmpty()) new SecretStore(a).save(Ui.value(key));
+                        a.settings.put("endpoint", "https://api.deepseek.com");
+                        a.settings.put(
+                            "model",
+                            selectedTier[0] == 1 ? "deepseek-v4-pro" : "deepseek-flash");
+                        a.settings.put("thinking", thinkingSwitch.isChecked() ? "1" : "0");
+                        a.render();
+                        dialog.dismiss();
+                        a.toast("已保存");
+                      } catch (Exception e) {
+                        a.error(e);
+                      }
+                    }));
+    dialog.show();
   }
 
   private interface Save {

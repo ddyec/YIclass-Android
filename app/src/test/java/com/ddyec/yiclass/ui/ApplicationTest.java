@@ -151,7 +151,21 @@ public class ApplicationTest {
     capture(a, "agenda-light");
     a.page = 2;
     a.render();
+    assertFalse(hasTextInTree(a.body, "显示在课表页顶部的标题"));
+    assertFalse(hasTextInTree(a.body, "数据与密钥保护"));
+    assertTrue(hasTextInTree(a.body, "V4 Flash"));
     capture(a, "settings-light");
+    capture(a, "settings-v123");
+    android.widget.ScrollView settingsSv = findScrollView(a.body);
+    if (settingsSv != null) {
+      settingsSv.fullScroll(View.FOCUS_DOWN);
+      capture(a, "settings-bottom-v123");
+    }
+    View assistantLight = new AssistantSheet(a).buildRootView();
+    assertTrue(hasTextInTree(assistantLight, "我们应该安排什么？"));
+    assertTrue(hasTextInTree(assistantLight, "截图"));
+    assertTrue(hasTextInTree(assistantLight, "文件"));
+    captureView(assistantLight, 412, 915, "assistant-light");
     new Editors(a).edit(null, null, false);
     new SettingsScreen(a).term();
     new SettingsScreen(a).slots();
@@ -379,6 +393,17 @@ public class ApplicationTest {
     new AssistantSheet(a).show();
     org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
     controller.pause().stop().destroy();
+  }
+
+  private android.widget.ScrollView findScrollView(View view) {
+    if (view instanceof android.widget.ScrollView sv) return sv;
+    if (view instanceof android.view.ViewGroup group) {
+      for (int i = 0; i < group.getChildCount(); i++) {
+        android.widget.ScrollView found = findScrollView(group.getChildAt(i));
+        if (found != null) return found;
+      }
+    }
+    return null;
   }
 
   private boolean hasTextInTree(View view, String target) {

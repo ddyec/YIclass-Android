@@ -1,4 +1,6 @@
 -keep class com.ddyec.yiclass.core.** { *; }
+-keep class com.ddyec.yiclass.data.AssistantHistoryStore$** { *; }
+-keep class com.ddyec.yiclass.ai.AssistantClient$Turn { *; }
 -keepattributes Signature
 -dontwarn org.bouncycastle.**
 -dontwarn com.gemalto.jp2.**

@@ -279,19 +279,34 @@ final class Ui {
     int pad = dp(c, 3);
     track.setPadding(pad, pad, pad, pad);
     int thumbFill = isDark(c) ? 0xFF606168 : 0xFFFFFFFF;
+    TextView[] tabs = new TextView[labels.length];
+    int[] current = {checked};
+    Runnable paint =
+        () -> {
+          for (int i = 0; i < labels.length; i++) {
+            boolean active = i == current[0];
+            tabs[i].setTextColor(active ? ink(c) : (isDark(c) ? 0xFFD5D7E0 : muted(c)));
+            emphasize(tabs[i], active ? 700 : 500);
+            tabs[i].setBackground(active ? roundedBg(c, thumbFill, 999, 0, 0) : null);
+          }
+        };
     for (int i = 0; i < labels.length; i++) {
       final int idx = i;
-      boolean active = i == checked;
-      TextView tab = text(c, labels[i], 14, active ? ink(c) : (isDark(c) ? 0xFFD5D7E0 : muted(c)));
-      emphasize(tab, active ? 700 : 500);
+      TextView tab = text(c, labels[i], 14, muted(c));
       tab.setGravity(Gravity.CENTER);
-      if (active) tab.setBackground(roundedBg(c, thumbFill, 999, 0, 0));
       tab.setContentDescription(labels[i]);
       tab.setClickable(true);
       tab.setFocusable(true);
-      tab.setOnClickListener(v -> onPick.accept(idx));
+      tab.setOnClickListener(
+          v -> {
+            current[0] = idx;
+            paint.run();
+            onPick.accept(idx);
+          });
+      tabs[i] = tab;
       track.addView(tab, new LinearLayout.LayoutParams(0, -1, 1));
     }
+    paint.run();
     return track;
   }
 
@@ -478,8 +493,9 @@ final class Ui {
     card.setCardBackgroundColor(surfaceLowest(c));
     card.setShapeAppearanceModel(segment(c, position, count));
     LinearLayout row = row(c);
-    row.setMinimumHeight(dp(c, 64));
-    row.setPadding(dp(c, 16), dp(c, 12), dp(c, 16), dp(c, 12));
+    boolean hasSupporting = supporting != null && !supporting.isEmpty();
+    row.setMinimumHeight(dp(c, hasSupporting ? 64 : 56));
+    row.setPadding(dp(c, 16), dp(c, hasSupporting ? 12 : 10), dp(c, 16), dp(c, hasSupporting ? 12 : 10));
     if (iconRes != 0) {
       FrameLayout lead =
           shapeIcon(

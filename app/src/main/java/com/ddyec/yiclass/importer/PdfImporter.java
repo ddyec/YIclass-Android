@@ -38,4 +38,26 @@ public final class PdfImporter {
     }
     return new PdfTableParser().parse(glyphs);
   }
+
+  public String extractText(Context context, Uri uri, int maxChars) throws IOException {
+    byte[] data;
+    try (InputStream in = context.getContentResolver().openInputStream(uri)) {
+      if (in == null) throw new IOException("无法打开文件");
+      ByteArrayOutputStream out = new ByteArrayOutputStream();
+      byte[] buffer = new byte[8192];
+      int n;
+      while ((n = in.read(buffer)) != -1) {
+        if (out.size() + n > 20 * 1024 * 1024) throw new IOException("PDF 超过20MB");
+        out.write(buffer, 0, n);
+      }
+      data = out.toByteArray();
+    }
+    try (PDDocument document = PDDocument.load(data)) {
+      if (document.getNumberOfPages() > 40) throw new IOException("最多支持40页 PDF");
+      String text = new PDFTextStripper().getText(document);
+      if (text == null) return "";
+      text = text.trim();
+      return text.length() > maxChars ? text.substring(0, maxChars) : text;
+    }
+  }
 }
