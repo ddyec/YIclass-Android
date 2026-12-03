@@ -153,7 +153,7 @@ public class ApplicationTest {
     a.render();
     assertFalse(hasTextInTree(a.body, "显示在课表页顶部的标题"));
     assertFalse(hasTextInTree(a.body, "数据与密钥保护"));
-    assertTrue(hasTextInTree(a.body, "V4 Flash"));
+    assertTrue(hasTextInTree(a.body, "V4.1 Flash"));
     capture(a, "settings-light");
     capture(a, "settings-v123");
     android.widget.ScrollView settingsSv = findScrollView(a.body);

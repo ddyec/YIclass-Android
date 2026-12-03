@@ -27,7 +27,7 @@
   - 提供 **小号（2×2）**、**中号（4×2）**、**大号（4×3）** 三种支持自由缩放的桌面小组件：正在上课时独占展示当前课程，课前展示今日待上列表，晚间最后一节课结束后自动切换明日预告。
   - 支持在设置中开启**锁屏常驻课表卡片**，并支持长按桌面图标的快捷方式。
 - **AI 课表助手**：
-  - 采用与 iOS 版一致的极简全屏对话界面，内置 **DeepSeek V4 Flash / V4 Pro** 两档模型切换与**深度思考**开关。
+  - 采用与 iOS 版一致的极简全屏对话界面，内置 **DeepSeek V4.1 Flash / V4 Pro** 两档模型切换与**深度思考**开关。
   - 支持自然语言查询冲突、增删课程、单次调课、安排日程，以及附加**截图**或 **PDF / 文本文件**供 AI 识别整理。
   - 每次 AI 修改课表前自动保存恢复点，支持对话内一键撤销，也可在历史记录中切换对话或恢复到任意更改前的课表。
 - **本地 PDF 导入与备份**：
@@ -45,8 +45,8 @@
 
 | 版本 | 安装包 | 说明 |
 | --- | --- | --- |
-| **v1.2.3** | [app-release.apk](https://github.com/ddyec/YIclass-Android/releases/download/v1.2.3/app-release.apk) | 推荐下载，已开启 R8 优化与体积精简 |
-| **v1.2.3** | [app-debug.apk](https://github.com/ddyec/YIclass-Android/releases/download/v1.2.3/app-debug.apk) | 调试版本 |
+| **v1.2.4** | [app-release.apk](https://github.com/ddyec/YIclass-Android/releases/download/v1.2.4/app-release.apk) | 推荐下载，已开启 R8 优化与体积精简 |
+| **v1.2.4** | [app-debug.apk](https://github.com/ddyec/YIclass-Android/releases/download/v1.2.4/app-debug.apk) | 调试版本 |
 
 也可在 [Actions 页面](https://github.com/ddyec/YIclass-Android/actions) 获取每次提交自动构建的产物。
 

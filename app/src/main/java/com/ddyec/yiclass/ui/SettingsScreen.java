@@ -324,7 +324,7 @@ final class SettingsScreen {
   }
 
   private static String modelTierLabel(String model) {
-    return "deepseek-v4-pro".equals(model) ? "V4 Pro" : "V4 Flash";
+    return "deepseek-v4-pro".equals(model) ? "V4 Pro" : "V4.1 Flash";
   }
 
   private void pinWidget() {
@@ -656,7 +656,7 @@ final class SettingsScreen {
     int[] selectedTier = {"deepseek-v4-pro".equals(a.settings.model()) ? 1 : 0};
     LinearLayout tierPicker =
         Ui.segmentedControl(
-            a, new String[] {"V4 Flash", "V4 Pro"}, selectedTier[0], idx -> selectedTier[0] = idx);
+            a, new String[] {"V4.1 Flash", "V4 Pro"}, selectedTier[0], idx -> selectedTier[0] = idx);
     LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(-1, Ui.dp(a, 44));
     tlp.bottomMargin = Ui.dp(a, 14);
     box.addView(tierPicker, tlp);

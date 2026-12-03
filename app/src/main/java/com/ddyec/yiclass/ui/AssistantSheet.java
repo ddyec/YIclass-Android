@@ -14,8 +14,12 @@ import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.util.Base64;
 import android.view.*;
+import android.view.animation.Interpolator;
+import android.view.animation.PathInterpolator;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.*;
+import androidx.activity.ComponentDialog;
+import androidx.activity.OnBackPressedCallback;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
@@ -33,6 +37,9 @@ import java.util.*;
 
 final class AssistantSheet {
   private static final DateTimeFormatter HISTORY_FMT = DateTimeFormatter.ofPattern("MM-dd HH:mm");
+  private static final Interpolator EASE_OUT_SHEET = new PathInterpolator(0.22f, 1f, 0.36f, 1f);
+  private static final Interpolator EASE_IN_SHEET = new PathInterpolator(0.32f, 0f, 0.67f, 0f);
+  private static final Interpolator EASE_SCRIM = new PathInterpolator(0.2f, 0f, 0f, 1f);
 
   private final MainActivity a;
   private final AssistantHistoryStore historyStore;
@@ -42,7 +49,8 @@ final class AssistantSheet {
   private List<Item> lastUndoSnapshot;
   private int lastUndoMessageIndex = -1;
 
-  private Dialog dialog;
+  private ComponentDialog dialog;
+  private View scrimView;
   private LinearLayout sheetRoot;
   private ScrollView messageScroll;
   private LinearLayout messagesBox;
@@ -53,6 +61,7 @@ final class AssistantSheet {
   private View historyBtn;
 
   private boolean busy = false;
+  private boolean dismissing = false;
   private String activeRequestId = "";
 
   AssistantSheet(MainActivity a) {
@@ -62,7 +71,8 @@ final class AssistantSheet {
   }
 
   Dialog show() {
-    dialog = new Dialog(a, R.style.Theme_YIClass_AssistantDialog);
+    dismissing = false;
+    dialog = new ComponentDialog(a, R.style.Theme_YIClass_AssistantDialog);
     Window window = dialog.getWindow();
     if (window != null) {
       WindowCompat.setDecorFitsSystemWindows(window, false);
@@ -72,23 +82,118 @@ final class AssistantSheet {
 
     View content = buildRootView();
     dialog.setContentView(content);
+    dialog
+        .getOnBackPressedDispatcher()
+        .addCallback(
+            dialog,
+            new OnBackPressedCallback(true) {
+              @Override
+              public void handleOnBackPressed() {
+                dismissAnimated();
+              }
+            });
     dialog.setOnDismissListener(
         d -> {
           cancelActiveRequest(false);
           persistConversation();
         });
+
+    int screenH = a.getResources().getDisplayMetrics().heightPixels;
+    if (scrimView != null) scrimView.setAlpha(0f);
+    if (sheetRoot != null) sheetRoot.setTranslationY(screenH);
+    if (emptyState != null) {
+      emptyState.setAlpha(0f);
+      emptyState.setTranslationY(Ui.dp(a, 18));
+    }
+
     dialog.show();
     renderState();
+    playEnterAnimation(screenH);
     return dialog;
+  }
+
+  private void playEnterAnimation(int fallbackHeight) {
+    if (sheetRoot == null) return;
+    sheetRoot.post(
+        () -> {
+          if (dismissing) return;
+          float startY = sheetRoot.getHeight() > 0 ? sheetRoot.getHeight() : fallbackHeight;
+          sheetRoot.setTranslationY(startY);
+          if (scrimView != null) {
+            scrimView.animate().cancel();
+            scrimView.setAlpha(0f);
+            scrimView
+                .animate()
+                .alpha(1f)
+                .setDuration(260)
+                .setInterpolator(EASE_SCRIM)
+                .start();
+          }
+          sheetRoot.animate().cancel();
+          sheetRoot
+              .animate()
+              .translationY(0f)
+              .setDuration(350)
+              .setInterpolator(EASE_OUT_SHEET)
+              .start();
+          if (emptyState != null && emptyState.getVisibility() == View.VISIBLE) {
+            emptyState.animate().cancel();
+            emptyState
+                .animate()
+                .alpha(1f)
+                .translationY(0f)
+                .setStartDelay(70)
+                .setDuration(260)
+                .setInterpolator(EASE_OUT_SHEET)
+                .start();
+          }
+        });
+  }
+
+  void dismissAnimated() {
+    if (dismissing) return;
+    dismissing = true;
+    hideKeyboard();
+    cancelActiveRequest(false);
+    persistConversation();
+    if (dialog == null || !dialog.isShowing() || sheetRoot == null) {
+      if (dialog != null && dialog.isShowing()) dialog.dismiss();
+      return;
+    }
+    float targetY =
+        sheetRoot.getHeight() > 0
+            ? sheetRoot.getHeight() + Ui.dp(a, 24)
+            : a.getResources().getDisplayMetrics().heightPixels;
+    if (scrimView != null) {
+      scrimView.animate().cancel();
+      scrimView.animate().alpha(0f).setDuration(220).setInterpolator(EASE_SCRIM).start();
+    }
+    sheetRoot.animate().cancel();
+    sheetRoot
+        .animate()
+        .translationY(targetY)
+        .setDuration(240)
+        .setInterpolator(EASE_IN_SHEET)
+        .withEndAction(
+            () -> {
+              if (dialog != null && dialog.isShowing()) dialog.dismiss();
+            })
+        .start();
   }
 
   View buildRootView() {
     FrameLayout outer = new FrameLayout(a);
     outer.setLayoutParams(new ViewGroup.LayoutParams(-1, -1));
 
+    scrimView = new View(a);
+    scrimView.setBackgroundColor(0x38000000);
+    scrimView.setOnClickListener(v -> dismissAnimated());
+    outer.addView(scrimView, new FrameLayout.LayoutParams(-1, -1));
+
     sheetRoot = Ui.column(a);
     sheetRoot.setBackground(backdropDrawable());
     sheetRoot.setClipToOutline(true);
+    sheetRoot.setClickable(true);
 
     FrameLayout.LayoutParams sheetLp = new FrameLayout.LayoutParams(-1, -1);
     sheetLp.topMargin = Ui.dp(a, 12);
@@ -106,7 +211,9 @@ final class AssistantSheet {
           return insets;
         });
 
-    sheetRoot.addView(buildTopBar(), new LinearLayout.LayoutParams(-1, -2));
+    View topBar = buildTopBar();
+    attachSwipeDismiss(topBar);
+    sheetRoot.addView(topBar, new LinearLayout.LayoutParams(-1, -2));
 
     FrameLayout stage = new FrameLayout(a);
     messagesBox = Ui.column(a);
@@ -115,6 +222,7 @@ final class AssistantSheet {
     stage.addView(messageScroll, new FrameLayout.LayoutParams(-1, -1));
 
     emptyState = buildEmptyState();
+    attachSwipeDismiss(emptyState);
     stage.addView(emptyState, new FrameLayout.LayoutParams(-1, -1));
 
     sheetRoot.addView(stage, new LinearLayout.LayoutParams(-1, 0, 1));
@@ -122,6 +230,72 @@ final class AssistantSheet {
 
     renderState();
     return outer;
+  }
+
+  private void attachSwipeDismiss(View dragSurface) {
+    final float touchSlop = ViewConfiguration.get(a).getScaledTouchSlop();
+    final float dismissDist = Ui.dp(a, 110);
+    final float[] startRawY = {0f};
+    final long[] startTime = {0L};
+    final boolean[] dragging = {false};
+    dragSurface.setOnTouchListener(
+        (v, event) -> {
+          if (dismissing || sheetRoot == null) return false;
+          switch (event.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN -> {
+              startRawY[0] = event.getRawY();
+              startTime[0] = event.getEventTime();
+              dragging[0] = false;
+              return true;
+            }
+            case MotionEvent.ACTION_MOVE -> {
+              float dy = event.getRawY() - startRawY[0];
+              if (!dragging[0] && dy > touchSlop) {
+                dragging[0] = true;
+                hideKeyboard();
+              }
+              if (dragging[0]) {
+                float clamped = Math.max(0f, dy);
+                sheetRoot.setTranslationY(clamped);
+                if (scrimView != null && sheetRoot.getHeight() > 0) {
+                  float progress = Math.min(1f, clamped / sheetRoot.getHeight());
+                  scrimView.setAlpha(1f - progress);
+                }
+                return true;
+              }
+              return false;
+            }
+            case MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+              if (!dragging[0]) return false;
+              float dy = Math.max(0f, event.getRawY() - startRawY[0]);
+              long dt = Math.max(1L, event.getEventTime() - startTime[0]);
+              float velocity = (dy / dt) * 1000f;
+              dragging[0] = false;
+              if (dy > dismissDist || velocity > Ui.dp(a, 700)) {
+                dismissAnimated();
+              } else {
+                sheetRoot
+                    .animate()
+                    .translationY(0f)
+                    .setDuration(240)
+                    .setInterpolator(EASE_OUT_SHEET)
+                    .start();
+                if (scrimView != null) {
+                  scrimView
+                      .animate()
+                      .alpha(1f)
+                      .setDuration(200)
+                      .setInterpolator(EASE_SCRIM)
+                      .start();
+                }
+              }
+              return true;
+            }
+            default -> {
+              return false;
+            }
+          }
+        });
   }
 
   private GradientDrawable backdropDrawable() {
@@ -158,13 +332,7 @@ final class AssistantSheet {
     closeBtn.setContentDescription("关闭助手");
     closeBtn.setClickable(true);
     closeBtn.setFocusable(true);
-    closeBtn.setOnClickListener(
-        v -> {
-          hideKeyboard();
-          cancelActiveRequest(false);
-          persistConversation();
-          if (dialog != null) dialog.dismiss();
-        });
+    closeBtn.setOnClickListener(v -> dismissAnimated());
     bar.addView(closeBtn, new LinearLayout.LayoutParams(Ui.dp(a, 44), Ui.dp(a, 44)));
 
     bar.addView(new View(a), new LinearLayout.LayoutParams(0, 1, 1));

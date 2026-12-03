@@ -2,9 +2,24 @@ plugins { id 'com.android.application' }
 android {
     namespace 'com.ddyec.yiclass'
     compileSdk 35
-    defaultConfig { applicationId 'com.ddyec.yiclass'; minSdk 26; targetSdk 35; versionCode 105; versionName '1.2.3'; testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner' }
+    defaultConfig { applicationId 'com.ddyec.yiclass'; minSdk 26; targetSdk 35; versionCode 106; versionName '1.2.4'; testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner' }
     compileOptions { coreLibraryDesugaringEnabled true; sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
-    buildTypes { release { signingConfig signingConfigs.debug; minifyEnabled true; proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro' } }
+    signingConfigs {
+        def stableKeystore = new File(System.getenv('YICLASS_KEYSTORE') ?: '/home/ubuntu/.android/yiclass.keystore')
+        if (stableKeystore.exists()) {
+            stable {
+                storeFile stableKeystore
+                storePassword System.getenv('YICLASS_STORE_PASSWORD') ?: 'android'
+                keyAlias System.getenv('YICLASS_KEY_ALIAS') ?: 'androiddebugkey'
+                keyPassword System.getenv('YICLASS_KEY_PASSWORD') ?: 'android'
+            }
+        }
+    }
+    buildTypes {
+        def chosenSigning = signingConfigs.findByName('stable') ?: signingConfigs.debug
+        debug { signingConfig chosenSigning }
+        release { signingConfig chosenSigning; minifyEnabled true; proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro' }
+    }
     packaging { resources.excludes += ['META-INF/DEPENDENCIES', 'META-INF/LICENSE*', 'META-INF/NOTICE*'] }
     lint { abortOnError true }
     testOptions {
