@@ -45,7 +45,6 @@ import com.ddyec.yiclass.data.Backup
 import com.ddyec.yiclass.data.Store
 import com.ddyec.yiclass.ui.components.*
 import com.ddyec.yiclass.ui.theme.LocalYIColors
-import com.ddyec.yiclass.ui.theme.YICategory
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -156,94 +155,92 @@ fun CourseDetailSheetContent(
 
     Spacer(Modifier.height(14.dp))
 
-    // Semantic category-tinted metadata rows
-    data class RowSpec(val icon: Int, val cat: YICategory, val value: String, val label: String)
+    // Clean monochrome grouped metadata card
+    data class RowSpec(val icon: Int, val value: String, val label: String)
     val rows = buildList {
         if (item.date.isEmpty() && item.weeks.isNotEmpty()) {
-            add(RowSpec(R.drawable.ic_event, YICategory.BLUE, item.weeks, "上课周次"))
+            add(RowSpec(R.drawable.ic_event, item.weeks, "上课周次"))
         }
         val loc = YIFormat.cleanLocation(item.location)
         if (loc.isNotEmpty()) {
-            add(RowSpec(R.drawable.ic_location, YICategory.EMERALD, loc, "地点"))
+            add(RowSpec(R.drawable.ic_location, loc, "地点"))
         }
         if (item.teacher.isNotEmpty()) {
-            add(RowSpec(R.drawable.ic_person, YICategory.INDIGO, item.teacher, if (isEvent) "联系人" else "任课教师"))
+            add(RowSpec(R.drawable.ic_person, item.teacher, if (isEvent) "联系人" else "任课教师"))
         }
         val remStr = when {
             item.reminder < 0 -> "未开启"
             item.reminder == 0 -> "准点提醒"
             else -> "提前 ${item.reminder} 分钟"
         }
-        add(RowSpec(R.drawable.ic_notifications, YICategory.AMBER, remStr, "课前提醒"))
+        add(RowSpec(R.drawable.ic_notifications, remStr, "课前提醒"))
         val cleanNotes = item.notes?.trim().orEmpty().let {
             if (it.startsWith("由本地 PDF 导入") || it.startsWith("由本地PDF导入")) "" else it
         }
         if (cleanNotes.isNotEmpty()) {
-            add(RowSpec(R.drawable.ic_document, YICategory.TEAL, cleanNotes, "备注"))
+            add(RowSpec(R.drawable.ic_document, cleanNotes, "备注"))
         }
         if (item.excludedDates.isNotEmpty()) {
-            add(RowSpec(R.drawable.ic_event_available, YICategory.ROSE, item.excludedDates.joinToString("、"), "已跳过日期"))
+            add(RowSpec(R.drawable.ic_event_available, item.excludedDates.joinToString("、"), "已跳过日期"))
         }
     }
 
-    rows.forEachIndexed { i, r ->
-        SegmentedSettingRow(
-            iconRes = r.icon,
-            category = r.cat,
-            title = r.value,
-            subtitle = r.label,
-            index = i,
-            count = rows.size
-        )
+    SettingsGroupCard {
+        rows.forEachIndexed { i, r ->
+            CleanSettingRow(
+                iconRes = r.icon,
+                title = r.value,
+                subtitle = r.label,
+                showDivider = i < rows.lastIndex
+            )
+        }
     }
 
     Spacer(Modifier.height(18.dp))
 
     if (showEditScope && occurrenceDate != null && item.date.isEmpty()) {
         Text("选择编辑范围", style = MaterialTheme.typography.titleMedium, color = cs.onSurface)
-        Spacer(Modifier.height(8.dp))
-        SegmentedSettingRow(
-            iconRes = R.drawable.ic_today,
-            category = YICategory.BLUE,
-            title = "仅修改本次（$occurrenceDate）",
-            subtitle = "其他周次不受影响",
-            index = 0,
-            count = 2,
-            onClick = onEditOccurrence
-        )
-        SegmentedSettingRow(
-            iconRes = R.drawable.ic_school,
-            category = YICategory.INDIGO,
-            title = "修改整个循环课程",
-            subtitle = "同步更新所有周次",
-            index = 1,
-            count = 2,
-            onClick = onEditSeries
-        )
-    } else if (showDeleteScope) {
-        Text("确认删除方式", style = MaterialTheme.typography.titleMedium, color = cs.error)
-        Spacer(Modifier.height(8.dp))
-        val hasSingle = occurrenceDate != null && item.date.isEmpty()
-        if (hasSingle) {
-            SegmentedSettingRow(
+        Spacer(Modifier.height(10.dp))
+        SettingsGroupCard {
+            CleanSettingRow(
                 iconRes = R.drawable.ic_today,
-                category = YICategory.AMBER,
-                title = "仅删除本次（$occurrenceDate）",
-                subtitle = "仅跳过当天的这次课",
-                index = 0,
-                count = 2,
-                onClick = onDeleteOccurrence
+                title = "仅修改本次（$occurrenceDate）",
+                subtitle = "其他周次不受影响",
+                showDivider = true,
+                onClick = onEditOccurrence
+            )
+            CleanSettingRow(
+                iconRes = R.drawable.ic_school,
+                title = "修改整个循环课程",
+                subtitle = "同步更新所有周次",
+                showDivider = false,
+                onClick = onEditSeries
             )
         }
-        SegmentedSettingRow(
-            iconRes = R.drawable.ic_delete,
-            category = YICategory.ROSE,
-            title = if (hasSingle) "删除整个循环课程" else "删除这项安排",
-            subtitle = "删除后可通过已有的 JSON 备份恢复",
-            index = if (hasSingle) 1 else 0,
-            count = if (hasSingle) 2 else 1,
-            onClick = onDeleteSeries
-        )
+    } else if (showDeleteScope) {
+        Text("确认删除方式", style = MaterialTheme.typography.titleMedium, color = cs.error)
+        Spacer(Modifier.height(10.dp))
+        val hasSingle = occurrenceDate != null && item.date.isEmpty()
+        SettingsGroupCard {
+            if (hasSingle) {
+                CleanSettingRow(
+                    iconRes = R.drawable.ic_today,
+                    title = "仅删除本次（$occurrenceDate）",
+                    subtitle = "仅跳过当天的这次课",
+                    showDivider = true,
+                    onClick = onDeleteOccurrence
+                )
+            }
+            CleanSettingRow(
+                iconRes = R.drawable.ic_delete,
+                iconTint = cs.error,
+                titleColor = cs.error,
+                title = if (hasSingle) "删除整个循环课程" else "删除这项安排",
+                subtitle = "删除后可通过已有的 JSON 备份恢复",
+                showDivider = false,
+                onClick = onDeleteSeries
+            )
+        }
     } else {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -417,8 +414,8 @@ fun CourseEditorSheetContent(
                         .weight(1f)
                         .height(38.dp)
                         .clip(RoundedCornerShape(12.dp))
-                        .background(if (on) cs.primary else cs.surfaceContainerLowest)
-                        .border(if (on) 0.dp else 0.8.dp, cs.outlineVariant, RoundedCornerShape(12.dp))
+                        .background(if (on) cs.primary else ext.cardSurface)
+                        .border(if (on) 0.dp else 0.7.dp, ext.subtleDivider, RoundedCornerShape(12.dp))
                         .springClickable(pressedScale = 0.92f) { dayIdx = i },
                     contentAlignment = Alignment.Center
                 ) {
@@ -512,8 +509,8 @@ fun CourseEditorSheetContent(
             val on = curRem == mins
             Surface(
                 shape = CircleShape,
-                color = if (on) cs.primary else cs.surfaceContainerLowest,
-                border = if (on) null else BorderStroke(0.8.dp, cs.outlineVariant),
+                color = if (on) cs.primary else ext.cardSurface,
+                border = if (on) null else BorderStroke(0.7.dp, ext.subtleDivider),
                 modifier = Modifier.springClickable(pressedScale = 0.94f) {
                     reminderStr = mins.toString()
                 }
@@ -695,6 +692,7 @@ fun WeekPickerSheetContent(
     onJumpThisWeek: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
+    val ext = LocalYIColors.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -728,12 +726,12 @@ fun WeekPickerSheetContent(
                             when {
                                 selected -> cs.primary
                                 isThis -> cs.primaryContainer
-                                else -> cs.surfaceContainerLowest
+                                else -> ext.cardSurface
                             }
                         )
                         .border(
-                            width = if (selected) 0.dp else 0.9.dp,
-                            color = if (isThis) cs.primary else cs.outlineVariant,
+                            width = if (selected) 0.dp else 0.8.dp,
+                            color = if (isThis) cs.primary else ext.subtleDivider,
                             shape = RoundedCornerShape(14.dp)
                         )
                         .springClickable(pressedScale = 0.92f) { onSelectWeek(wk) }
@@ -784,32 +782,32 @@ fun ScheduleToolsSheetContent(
         color = MaterialTheme.colorScheme.onSurface,
         modifier = Modifier.padding(bottom = 12.dp)
     )
-    data class ToolItem(val icon: Int, val cat: YICategory, val title: String, val sub: String, val act: () -> Unit)
+    data class ToolItem(val icon: Int, val title: String, val sub: String, val act: () -> Unit)
     val list = listOf(
-        ToolItem(R.drawable.ic_upload_file, YICategory.BLUE, "从本地 PDF 导入课表", "自动识别课程、星期、节次与单双周", onImportPdf),
-        ToolItem(R.drawable.ic_edit, YICategory.INDIGO, "修改课表名称", "当前名称：$tableTitle", onRenameTable),
-        ToolItem(R.drawable.ic_school, YICategory.EMERALD, "设置学期首周", "当前首周：$termMonday", onEditTerm),
-        ToolItem(R.drawable.ic_schedule, YICategory.AMBER, "调整作息时间", "自定义 10 节课上下课钟点", onEditSlots),
-        ToolItem(R.drawable.ic_download, YICategory.TEAL, "导出 JSON 备份", "保存当前课表与作息，不含 API Key", onExportBackup),
-        ToolItem(R.drawable.ic_restore, YICategory.TEAL, "恢复 JSON 备份", "从本地备份文件还原课表", onRestoreBackup),
-        ToolItem(R.drawable.ic_pdf, YICategory.ROSE, "阅读本地 PDF", "应用内分页查看原始教务课表", onViewPdf)
+        ToolItem(R.drawable.ic_upload_file, "从本地 PDF 导入课表", "自动识别课程、星期、节次与单双周", onImportPdf),
+        ToolItem(R.drawable.ic_edit, "修改课表名称", "当前名称：$tableTitle", onRenameTable),
+        ToolItem(R.drawable.ic_school, "设置学期首周", "当前首周：$termMonday", onEditTerm),
+        ToolItem(R.drawable.ic_schedule, "调整作息时间", "自定义 10 节课上下课钟点", onEditSlots),
+        ToolItem(R.drawable.ic_download, "导出 JSON 备份", "保存当前课表与作息，不含 API Key", onExportBackup),
+        ToolItem(R.drawable.ic_restore, "恢复 JSON 备份", "从本地备份文件还原课表", onRestoreBackup),
+        ToolItem(R.drawable.ic_pdf, "阅读本地 PDF", "应用内分页查看原始教务课表", onViewPdf)
     )
-    list.forEachIndexed { i, it ->
-        SegmentedSettingRow(
-            iconRes = it.icon,
-            category = it.cat,
-            title = it.title,
-            subtitle = it.sub,
-            index = i,
-            count = list.size,
-            onClick = it.act
-        ) {
-            Icon(
-                painterResource(R.drawable.ic_chevron_right),
-                null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                modifier = Modifier.size(18.dp)
-            )
+    SettingsGroupCard {
+        list.forEachIndexed { i, it ->
+            CleanSettingRow(
+                iconRes = it.icon,
+                title = it.title,
+                subtitle = it.sub,
+                showDivider = i < list.lastIndex,
+                onClick = it.act
+            ) {
+                Icon(
+                    painterResource(R.drawable.ic_chevron_right),
+                    null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                    modifier = Modifier.size(17.dp)
+                )
+            }
         }
     }
 }
@@ -894,6 +892,7 @@ fun SlotsEditorSheetContent(
     onError: (String) -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
+    val ext = LocalYIColors.current
     val starts = remember { mutableStateListOf(*initialStarts.toTypedArray()) }
     val ends = remember { mutableStateListOf(*initialEnds.toTypedArray()) }
     var editing by remember { mutableStateOf<Pair<Int, Boolean>?>(null) } // (index, isStart)
@@ -930,32 +929,31 @@ fun SlotsEditorSheetContent(
             color = cs.onSurfaceVariant,
             modifier = Modifier.padding(top = 10.dp, bottom = 6.dp, start = 4.dp)
         )
-        val cnt = to - from
-        for (i in from until to) {
-            Surface(
-                shape = segmentedShape(i - from, cnt),
-                color = cs.surfaceContainerLowest,
-                border = BorderStroke(0.6.dp, cs.outlineVariant.copy(alpha = 0.5f)),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = if (i == to - 1) 0.dp else 2.dp)
-            ) {
+        SettingsGroupCard {
+            for (i in from until to) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
                         text = "第 ${i + 1} 节",
                         fontSize = 14.5.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        fontWeight = FontWeight.Medium,
                         color = cs.onSurface,
                         modifier = Modifier.weight(1f)
                     )
                     CompactPillButton(Schedule.time(starts[i]), false, { editing = i to true })
                     Text(" – ", color = cs.onSurfaceVariant, modifier = Modifier.padding(horizontal = 4.dp))
                     CompactPillButton(Schedule.time(ends[i]), false, { editing = i to false })
+                }
+                if (i < to - 1) {
+                    HorizontalDivider(
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                        thickness = 0.6.dp,
+                        color = ext.subtleDivider
+                    )
                 }
             }
         }
@@ -1042,15 +1040,15 @@ fun AiConfigSheetContent(
     )
     Spacer(Modifier.height(12.dp))
 
-    SegmentedSettingRow(
-        iconRes = R.drawable.ic_auto_awesome,
-        category = YICategory.INDIGO,
-        title = "深度思考",
-        subtitle = "开启更深入的冲突检测与排课规划",
-        index = 0,
-        count = 1,
-        onClick = { thinking = !thinking }
-    ) { Switch(checked = thinking, onCheckedChange = { thinking = it }) }
+    SettingsGroupCard {
+        CleanSettingRow(
+            iconRes = R.drawable.ic_auto_awesome,
+            title = "深度思考",
+            subtitle = "开启更深入的冲突检测与排课规划",
+            showDivider = false,
+            onClick = { thinking = !thinking }
+        ) { Switch(checked = thinking, onCheckedChange = { thinking = it }) }
+    }
 
     Spacer(Modifier.height(18.dp))
     Button(
@@ -1119,22 +1117,22 @@ fun WidgetPinSheetContent(onPickSize: (Int) -> Unit) {
         "中号 (4×2)" to "今日待上多节课程双行全宽卡片",
         "大号 (4×3)" to "全天课程完整列表 · 支持自由拉伸"
     )
-    sizes.forEachIndexed { idx, (t, s) ->
-        SegmentedSettingRow(
-            iconRes = R.drawable.ic_widgets,
-            category = YICategory.BLUE,
-            title = t,
-            subtitle = s,
-            index = idx,
-            count = sizes.size,
-            onClick = { onPickSize(idx) }
-        ) {
-            Icon(
-                painterResource(R.drawable.ic_add),
-                null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(20.dp)
-            )
+    SettingsGroupCard {
+        sizes.forEachIndexed { idx, (t, s) ->
+            CleanSettingRow(
+                iconRes = R.drawable.ic_widgets,
+                title = t,
+                subtitle = s,
+                showDivider = idx < sizes.lastIndex,
+                onClick = { onPickSize(idx) }
+            ) {
+                Icon(
+                    painterResource(R.drawable.ic_add),
+                    null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
         }
     }
 }
@@ -1184,6 +1182,7 @@ fun PdfImportReviewSheetContent(
     onError: (String) -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
+    val ext = LocalYIColors.current
     var termStr by remember { mutableStateOf(initialTerm.toString()) }
     val checked = remember(fresh) { mutableStateListOf(*Array(fresh.size) { true }) }
 
@@ -1212,19 +1211,13 @@ fun PdfImportReviewSheetContent(
     )
     Spacer(Modifier.height(12.dp))
 
-    fresh.forEachIndexed { idx, item ->
-        val shape = segmentedShape(idx, fresh.size)
-        Surface(
-            shape = shape,
-            color = cs.surfaceContainerLowest,
-            border = BorderStroke(0.6.dp, cs.outlineVariant.copy(alpha = 0.5f)),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = if (idx == fresh.lastIndex) 0.dp else 2.dp),
-            onClick = { checked[idx] = !checked[idx] }
-        ) {
+    SettingsGroupCard {
+        fresh.forEachIndexed { idx, item ->
             Row(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { checked[idx] = !checked[idx] }
+                    .padding(horizontal = 10.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Checkbox(checked = checked[idx], onCheckedChange = { checked[idx] = it })
@@ -1244,6 +1237,13 @@ fun PdfImportReviewSheetContent(
                         Text(meta, fontSize = 12.sp, color = cs.onSurfaceVariant)
                     }
                 }
+            }
+            if (idx < fresh.lastIndex) {
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    thickness = 0.6.dp,
+                    color = ext.subtleDivider
+                )
             }
         }
     }

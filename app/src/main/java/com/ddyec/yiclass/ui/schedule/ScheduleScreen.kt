@@ -2,6 +2,7 @@ package com.ddyec.yiclass.ui.schedule
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -31,13 +32,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -47,7 +51,7 @@ import com.ddyec.yiclass.core.Schedule
 import com.ddyec.yiclass.ui.components.*
 import com.ddyec.yiclass.ui.theme.LocalYIColors
 import com.ddyec.yiclass.ui.theme.YICategory
-import java.time.DayOfWeek
+import com.ddyec.yiclass.ui.theme.YIMotion
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.ZonedDateTime
@@ -105,7 +109,8 @@ fun ScheduleScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .navigationBarsPadding()
+                    .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 90.dp)
             ) {
                 ExpressiveEmptyState(
                     iconRes = R.drawable.ic_school,
@@ -179,55 +184,43 @@ private fun ScheduleTopBar(
     val cs = MaterialTheme.colorScheme
     val ext = LocalYIColors.current
 
+    // Generous top breathing room avoids cramping against status bar or window handles
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp),
+            .padding(start = 20.dp, end = 16.dp, top = 20.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // Frosted schedule selector pill
-        Surface(
-            shape = CircleShape,
-            color = cs.surfaceContainerLowest,
-            border = BorderStroke(0.85.dp, cs.outlineVariant.copy(alpha = 0.75f)),
-            shadowElevation = if (ext.isDark) 0.dp else 1.5.dp,
+        // Airy borderless editorial table selector
+        Row(
             modifier = Modifier
-                .height(38.dp)
+                .clip(RoundedCornerShape(12.dp))
                 .springClickable(
-                    pressedScale = 0.95f,
+                    pressedScale = 0.96f,
                     role = Role.Button,
                     description = "课表与导入",
                     onClick = onOpenTools
                 )
+                .padding(vertical = 4.dp, horizontal = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                modifier = Modifier.padding(start = 12.dp, end = 9.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_layers),
-                    contentDescription = null,
-                    tint = cs.primary,
-                    modifier = Modifier.size(17.dp)
-                )
-                Spacer(Modifier.width(7.dp))
-                Text(
-                    text = tableTitle,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = cs.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 150.dp)
-                )
-                Spacer(Modifier.width(2.dp))
-                Icon(
-                    painter = painterResource(R.drawable.ic_expand_more),
-                    contentDescription = null,
-                    tint = cs.onSurfaceVariant,
-                    modifier = Modifier.size(16.dp)
-                )
-            }
+            Text(
+                text = tableTitle,
+                fontSize = 22.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = (-0.3).sp,
+                color = cs.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 180.dp)
+            )
+            Spacer(Modifier.width(4.dp))
+            Icon(
+                painter = painterResource(R.drawable.ic_expand_more),
+                contentDescription = null,
+                tint = cs.onSurfaceVariant,
+                modifier = Modifier.size(19.dp)
+            )
         }
 
         Spacer(Modifier.weight(1f))
@@ -236,28 +229,17 @@ private fun ScheduleTopBar(
             text = if (mode == 1) "本日" else "本周",
             primary = false,
             onClick = onJumpToday,
-            modifier = Modifier.height(36.dp)
+            modifier = Modifier.height(34.dp)
         )
 
         Spacer(Modifier.width(8.dp))
 
-        // Expressive primary squircle add button
-        val addShape = RoundedCornerShape(13.dp)
+        val addShape = CircleShape
         Box(
             modifier = Modifier
-                .size(38.dp)
-                .shadow(
-                    elevation = if (ext.isDark) 3.dp else 4.dp,
-                    shape = addShape,
-                    ambientColor = cs.primary.copy(alpha = 0.35f),
-                    spotColor = cs.primary.copy(alpha = 0.3f)
-                )
+                .size(34.dp)
                 .clip(addShape)
-                .background(
-                    Brush.linearGradient(
-                        listOf(lerpColor(cs.primary, Color.White, 0.14f), cs.primary)
-                    )
-                )
+                .background(cs.primary)
                 .springClickable(
                     pressedScale = 0.90f,
                     role = Role.Button,
@@ -270,7 +252,7 @@ private fun ScheduleTopBar(
                 painter = painterResource(R.drawable.ic_add),
                 contentDescription = null,
                 tint = cs.onPrimary,
-                modifier = Modifier.size(21.dp)
+                modifier = Modifier.size(19.dp)
             )
         }
     }
@@ -292,7 +274,7 @@ private fun ScheduleNavigatorRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 10.dp, end = 16.dp, top = 2.dp, bottom = 6.dp),
+            .padding(start = 12.dp, end = 16.dp, top = 2.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
@@ -310,7 +292,7 @@ private fun ScheduleNavigatorRow(
                 painter = painterResource(R.drawable.ic_chevron_left),
                 contentDescription = null,
                 tint = cs.onSurfaceVariant,
-                modifier = Modifier.size(20.dp)
+                modifier = Modifier.size(19.dp)
             )
         }
 
@@ -343,8 +325,8 @@ private fun ScheduleNavigatorRow(
                 }
                 Text(
                     text = wkLabel,
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
                     color = cs.onSurface,
                     style = TextStyle(fontFeatureSettings = "tnum"),
                     maxLines = 1
@@ -377,7 +359,7 @@ private fun ScheduleNavigatorRow(
                 painter = painterResource(R.drawable.ic_chevron_right),
                 contentDescription = null,
                 tint = cs.onSurfaceVariant,
-                modifier = Modifier.size(20.dp)
+                modifier = Modifier.size(19.dp)
             )
         }
 
@@ -387,132 +369,10 @@ private fun ScheduleNavigatorRow(
             labels = listOf("周", "日", "列表"),
             selectedIndex = mode,
             onSelect = onModeChange,
-            height = 34.dp,
-            fontSize = 12.5.sp,
-            modifier = Modifier.width(126.dp)
+            height = 33.dp,
+            fontSize = 12.sp,
+            modifier = Modifier.width(122.dp)
         )
-    }
-}
-
-/** Compact live context strip directly above the Week Grid: shows live class, next class, or day pulse. */
-@Composable
-private fun LivePulseRibbon(
-    items: List<Item>,
-    selectedDate: LocalDate,
-    termMonday: LocalDate,
-    zone: ZoneId,
-    onOpenDetail: (Item, LocalDate) -> Unit
-) {
-    val cs = MaterialTheme.colorScheme
-    val ext = LocalYIColors.current
-    val now = ZonedDateTime.now(zone)
-    val today = now.toLocalDate()
-    val nowMin = now.hour * 60 + now.minute
-
-    val todayItems = remember(items, today, termMonday) {
-        Schedule.on(items, today, termMonday).filter { !it.done }
-    }
-    val activeNow = todayItems.firstOrNull { it.start <= nowMin && nowMin < it.end }
-    val nextToday = todayItems.firstOrNull { it.start > nowMin }
-    val selectedDayItems = remember(items, selectedDate, termMonday) {
-        Schedule.on(items, selectedDate, termMonday)
-    }
-
-    val targetItem = activeNow ?: nextToday ?: selectedDayItems.firstOrNull()
-    val targetDate = if (activeNow != null || nextToday != null) today else selectedDate
-
-    val dotColor: Color
-    val badgeLabel: String
-    val summary: String
-    val rightTag: String
-
-    when {
-        activeNow != null -> {
-            val tone = ext.course(activeNow.color)
-            dotColor = tone.accent
-            badgeLabel = "进行中"
-            val loc = YIFormat.cleanLocation(activeNow.location)
-            summary = activeNow.title + if (loc.isNotEmpty() && loc != "未排地点") " · $loc" else ""
-            rightTag = "剩 ${activeNow.end - nowMin}分"
-        }
-        nextToday != null -> {
-            val tone = ext.course(nextToday.color)
-            dotColor = tone.accent
-            badgeLabel = "下一节"
-            val loc = YIFormat.cleanLocation(nextToday.location)
-            summary = "${Schedule.time(nextToday.start)} ${nextToday.title}" +
-                if (loc.isNotEmpty() && loc != "未排地点") " · $loc" else ""
-            rightTag = YIFormat.durationLabel(nextToday.start - nowMin) + "后"
-        }
-        else -> {
-            val courses = selectedDayItems.count { it.type != "EVENT" }
-            val events = selectedDayItems.size - courses
-            dotColor = cs.primary
-            badgeLabel = YIFormat.dayName(selectedDate.dayOfWeek.value)
-            summary = when {
-                selectedDayItems.isEmpty() -> "当天暂无排课，自由安排学习节奏"
-                courses > 0 && events > 0 -> "共 $courses 节课程 · $events 项日程"
-                courses > 0 -> "共 $courses 节课程 · 首节 ${Schedule.time(selectedDayItems.first().start)}"
-                else -> "共 $events 项日程"
-            }
-            rightTag = if (selectedDayItems.isEmpty()) "空闲" else "${selectedDayItems.size} 项"
-        }
-    }
-
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 14.dp)
-            .padding(bottom = 8.dp)
-            .let { m ->
-                if (targetItem != null) {
-                    m.springClickable(pressedScale = 0.98f) { onOpenDetail(targetItem, targetDate) }
-                } else m
-            },
-        shape = RoundedCornerShape(14.dp),
-        color = cs.surfaceContainerLowest.copy(alpha = if (ext.isDark) 0.92f else 0.96f),
-        border = BorderStroke(0.75.dp, cs.outlineVariant.copy(alpha = 0.65f))
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 11.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(7.dp)
-                    .clip(CircleShape)
-                    .background(dotColor)
-            )
-            Spacer(Modifier.width(7.dp))
-            Text(
-                text = badgeLabel,
-                fontSize = 11.5.sp,
-                fontWeight = FontWeight.Bold,
-                color = dotColor,
-                maxLines = 1
-            )
-            Spacer(Modifier.width(7.dp))
-            Text(
-                text = summary,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-                color = cs.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            Spacer(Modifier.width(8.dp))
-            PillBadge(
-                text = rightTag,
-                containerColor = dotColor.copy(alpha = if (ext.isDark) 0.20f else 0.12f),
-                contentColor = dotColor,
-                fontSize = 10.5.sp,
-                horizontalPadding = 8.dp,
-                verticalPadding = 2.5.dp
-            )
-        }
     }
 }
 
@@ -533,10 +393,11 @@ private fun WeekGridStage(
 ) {
     val cs = MaterialTheme.colorScheme
     val ext = LocalYIColors.current
+    val density = LocalDensity.current
     val today = remember(zone) { LocalDate.now(zone) }
     val nowZdt = ZonedDateTime.now(zone)
     val nowMin = nowZdt.hour * 60 + nowZdt.minute
-    val axisW = 38.dp
+    val axisW = 36.dp
     val nightStart = if (starts.size > 8) starts[8] else 1140
 
     val hasNight = remember(items, selectedDate, termMonday, nightStart) {
@@ -544,360 +405,355 @@ private fun WeekGridStage(
     }
     val showEvening = eveningOverride == true
     val count = if (showEvening) 10 else 8
+    val navBottomDp = with(density) { WindowInsets.navigationBars.getBottom(this).toDp() }
+    val dockClearance = navBottomDp + 68.dp
 
     var dragAccum by remember { mutableFloatStateOf(0f) }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        LivePulseRibbon(
-            items = items,
-            selectedDate = selectedDate,
-            termMonday = termMonday,
-            zone = zone,
-            onOpenDetail = onOpenDetail
-        )
-
-        // Elevated editorial sheet hosting weekday bar + custom Canvas timetable
-        val sheetShape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
-                .pointerInput(monday) {
-                    detectHorizontalDragGestures(
-                        onDragStart = { dragAccum = 0f },
-                        onHorizontalDrag = { _, dragAmount -> dragAccum += dragAmount },
-                        onDragEnd = {
-                            if (abs(dragAccum) > 90f) {
-                                onShiftWeek(if (dragAccum < 0f) 1 else -1)
-                            }
-                            dragAccum = 0f
+    // Edge-to-edge full-height timetable sheet flowing seamlessly behind the floating dock
+    val sheetShape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)
+    Surface(
+        modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(monday) {
+                detectHorizontalDragGestures(
+                    onDragStart = { dragAccum = 0f },
+                    onHorizontalDrag = { _, dragAmount -> dragAccum += dragAmount },
+                    onDragEnd = {
+                        if (abs(dragAccum) > 90f) {
+                            onShiftWeek(if (dragAccum < 0f) 1 else -1)
                         }
-                    )
-                },
-            shape = sheetShape,
-            color = cs.surfaceContainerLowest,
-            border = BorderStroke(0.75.dp, ext.gridHairline)
-        ) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                // Weekday Header Strip with squircle active pill & colored workload dots
-                Row(
+                        dragAccum = 0f
+                    }
+                )
+            },
+        shape = sheetShape,
+        color = ext.sheetSurface,
+        border = BorderStroke(0.65.dp, ext.subtleDivider)
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Weekday Header Strip
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp, bottom = 6.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 6.dp, bottom = 6.dp, end = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .width(axisW)
+                        .height(48.dp),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .width(axisW)
-                            .height(50.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "${monday.monthValue}月",
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = cs.onSurfaceVariant,
-                            style = TextStyle(fontFeatureSettings = "tnum")
-                        )
+                    Text(
+                        text = "${monday.monthValue}月",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = cs.onSurfaceVariant,
+                        style = TextStyle(fontFeatureSettings = "tnum")
+                    )
+                }
+
+                for (d in 0 until 7) {
+                    val date = monday.plusDays(d.toLong())
+                    val isSelected = date == selectedDate
+                    val isToday = date == today
+                    val dayItems = remember(items, date, termMonday) {
+                        Schedule.on(items, date, termMonday)
                     }
 
-                    for (d in 0 until 7) {
-                        val date = monday.plusDays(d.toLong())
-                        val isSelected = date == selectedDate
-                        val isToday = date == today
-                        val dayItems = remember(items, date, termMonday) {
-                            Schedule.on(items, date, termMonday)
-                        }
-
-                        Column(
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onSelectDate(date) }
+                            .padding(vertical = 2.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = YIFormat.dayName(d + 1),
+                            fontSize = 10.sp,
+                            fontWeight = if (isSelected || isToday) FontWeight.Bold else FontWeight.Medium,
+                            color = if (isSelected || isToday) cs.primary else cs.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Box(
                             modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable { onSelectDate(date) }
-                                .padding(vertical = 2.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
+                                .size(25.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(
+                                    when {
+                                        isSelected -> cs.primary
+                                        isToday -> cs.primaryContainer
+                                        else -> Color.Transparent
+                                    }
+                                ),
+                            contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = YIFormat.dayName(d + 1),
-                                fontSize = 10.sp,
-                                fontWeight = if (isSelected || isToday) FontWeight.Bold else FontWeight.Medium,
-                                color = if (isSelected || isToday) cs.primary else cs.onSurfaceVariant
+                                text = date.dayOfMonth.toString(),
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = when {
+                                    isSelected -> cs.onPrimary
+                                    isToday -> cs.onPrimaryContainer
+                                    else -> cs.onSurface
+                                },
+                                style = TextStyle(fontFeatureSettings = "tnum")
                             )
-                            Spacer(Modifier.height(2.dp))
-                            Box(
-                                modifier = Modifier
-                                    .size(26.dp)
-                                    .clip(RoundedCornerShape(9.dp))
-                                    .background(
-                                        when {
-                                            isSelected -> cs.primary
-                                            isToday -> cs.primaryContainer
-                                            else -> Color.Transparent
-                                        }
-                                    ),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = date.dayOfMonth.toString(),
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = when {
-                                        isSelected -> cs.onPrimary
-                                        isToday -> cs.onPrimaryContainer
-                                        else -> cs.onSurface
-                                    },
-                                    style = TextStyle(fontFeatureSettings = "tnum")
+                        }
+                        Spacer(Modifier.height(3.dp))
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.height(3.5.dp)
+                        ) {
+                            dayItems.take(3).forEach { it ->
+                                Box(
+                                    modifier = Modifier
+                                        .size(3.5.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (isSelected) ext.course(it.color).accent
+                                            else ext.course(it.color).accent.copy(alpha = 0.68f)
+                                        )
                                 )
-                            }
-                            Spacer(Modifier.height(3.dp))
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.height(4.dp)
-                            ) {
-                                val dots = dayItems.take(3)
-                                dots.forEach { it ->
-                                    Box(
-                                        modifier = Modifier
-                                            .size(3.5.dp)
-                                            .clip(CircleShape)
-                                            .background(
-                                                if (isSelected) ext.course(it.color).accent
-                                                else ext.course(it.color).accent.copy(alpha = 0.72f)
-                                            )
-                                    )
-                                }
                             }
                         }
                     }
                 }
+            }
 
-                HorizontalDivider(thickness = 0.75.dp, color = ext.gridHairline)
+            HorizontalDivider(thickness = 0.65.dp, color = ext.subtleDivider)
 
-                // Exact viewport-measured timetable grid (ZERO overlap on any screen size!)
-                BoxWithConstraints(
+            // Adaptive auto-fit / auto-shrink timetable grid:
+            // - 8 periods expand generously to fill the exact viewport above the floating dock (0 overflow)
+            // - 10 periods smoothly auto-shrink so evening classes also fit cleanly on standard phones
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+            ) {
+                val breakH = 18.dp
+                val eveningStripH = 38.dp
+                val safeGridH = (maxHeight - dockClearance - eveningStripH).coerceAtLeast(360.dp)
+                val targetRowH = if (showEvening) {
+                    ((safeGridH - breakH * 2) / 10f).coerceIn(44.dp, 64.dp)
+                } else {
+                    ((safeGridH - breakH) / 8f).coerceIn(48.dp, 82.dp)
+                }
+                val rowH by animateDpAsState(
+                    targetValue = targetRowH,
+                    animationSpec = YIMotion.expressiveSpring(),
+                    label = "gridRowH"
+                )
+                val totalH = totalGridHeight(count, rowH, breakH)
+                val scrollState = rememberScrollState()
+
+                Column(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
+                        .fillMaxSize()
+                        .verticalScroll(scrollState)
                 ) {
-                    val capsuleReserve = 46.dp
-                    val breakH = 18.dp
-                    val availFor8 = (maxHeight - capsuleReserve - breakH).coerceAtLeast(380.dp)
-                    val rowH = (availFor8 / 8f).coerceIn(48.dp, 72.dp)
-                    val totalH = totalGridHeight(count, rowH, breakH)
-                    val scrollState = rememberScrollState()
-
-                    LaunchedEffect(showEvening) {
-                        if (showEvening) {
-                            scrollState.animateScrollTo(scrollState.maxValue)
-                        }
-                    }
-
                     Box(
                         modifier = Modifier
-                            .fillMaxSize()
-                            .verticalScroll(scrollState)
-                            .padding(end = 4.dp, bottom = if (showEvening) 54.dp else 46.dp)
+                            .fillMaxWidth()
+                            .padding(end = 4.dp)
+                            .height(totalH)
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(totalH)
-                        ) {
-                            // 1. Custom Canvas: column washes, crisp hairlines, vertical day dividers
-                            val selectedDayIndex = (0 until 7).firstOrNull {
-                                monday.plusDays(it.toLong()) == selectedDate
-                            } ?: -1
-                            val hairlineColor = ext.gridHairline
-                            val activeColTint = cs.primary.copy(alpha = if (ext.isDark) 0.065f else 0.042f)
+                        // 1. Custom Canvas: column tint & ultra-subtle hairlines
+                        val selectedDayIndex = (0 until 7).firstOrNull {
+                            monday.plusDays(it.toLong()) == selectedDate
+                        } ?: -1
+                        val hairlineColor = ext.gridHairline
+                        val activeColTint = cs.primary.copy(alpha = if (ext.isDark) 0.055f else 0.036f)
 
-                            Canvas(modifier = Modifier.fillMaxSize()) {
-                                val axisPx = axisW.toPx()
-                                val colW = (size.width - axisPx) / 7f
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val axisPx = axisW.toPx()
+                            val colW = (size.width - axisPx) / 7f
 
-                                if (selectedDayIndex >= 0) {
-                                    drawRect(
-                                        color = activeColTint,
-                                        topLeft = Offset(axisPx + selectedDayIndex * colW, 0f),
-                                        size = androidx.compose.ui.geometry.Size(colW, size.height)
-                                    )
-                                }
-
-                                // Subtle vertical column hairlines
-                                for (c in 1 until 7) {
-                                    val x = axisPx + c * colW
-                                    drawLine(
-                                        color = hairlineColor.copy(alpha = 0.42f),
-                                        start = Offset(x, 0f),
-                                        end = Offset(x, size.height),
-                                        strokeWidth = 0.75.dp.toPx()
-                                    )
-                                }
-
-                                // Horizontal period hairlines
-                                for (i in 1 until count) {
-                                    if (i == 4 || i == 8) continue
-                                    val y = periodTopDp(i, rowH, breakH).toPx()
-                                    drawLine(
-                                        color = hairlineColor.copy(alpha = 0.6f),
-                                        start = Offset(axisPx, y),
-                                        end = Offset(size.width, y),
-                                        strokeWidth = 0.75.dp.toPx()
-                                    )
-                                }
-                            }
-
-                            // 2. Break bands (4 + 4 + 2 academic rhythm)
-                            if (count > 4) {
-                                BreakBand(
-                                    label = "午 休",
-                                    topOffset = rowH * 4,
-                                    height = breakH,
-                                    axisW = axisW
-                                )
-                            }
-                            if (count > 8) {
-                                BreakBand(
-                                    label = "晚 间",
-                                    topOffset = rowH * 8 + breakH,
-                                    height = breakH,
-                                    axisW = axisW
+                            if (selectedDayIndex >= 0) {
+                                drawRect(
+                                    color = activeColTint,
+                                    topLeft = Offset(axisPx + selectedDayIndex * colW, 0f),
+                                    size = androidx.compose.ui.geometry.Size(colW, size.height)
                                 )
                             }
 
-                            // 3. Left period axis column
-                            for (i in 0 until count) {
-                                val y = periodTopDp(i, rowH, breakH)
-                                Column(
-                                    modifier = Modifier
-                                        .offset(y = y)
-                                        .width(axisW)
-                                        .height(rowH),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.Center
-                                ) {
+                            for (c in 1 until 7) {
+                                val x = axisPx + c * colW
+                                drawLine(
+                                    color = hairlineColor.copy(alpha = 0.36f),
+                                    start = Offset(x, 0f),
+                                    end = Offset(x, size.height),
+                                    strokeWidth = 0.65.dp.toPx()
+                                )
+                            }
+
+                            for (i in 1 until count) {
+                                if (i == 4 || i == 8) continue
+                                val y = periodTopDp(i, rowH, breakH).toPx()
+                                drawLine(
+                                    color = hairlineColor.copy(alpha = 0.52f),
+                                    start = Offset(axisPx, y),
+                                    end = Offset(size.width, y),
+                                    strokeWidth = 0.65.dp.toPx()
+                                )
+                            }
+                        }
+
+                        // 2. Seamless break bands harmonizing with both curated & dynamic color palettes
+                        if (count > 4) {
+                            BreakBand(
+                                label = "午 休",
+                                topOffset = rowH * 4,
+                                height = breakH,
+                                axisW = axisW
+                            )
+                        }
+                        if (count > 8) {
+                            BreakBand(
+                                label = "晚 间",
+                                topOffset = rowH * 8 + breakH,
+                                height = breakH,
+                                axisW = axisW
+                            )
+                        }
+
+                        // 3. Left period time axis
+                        for (i in 0 until count) {
+                            val y = periodTopDp(i, rowH, breakH)
+                            Column(
+                                modifier = Modifier
+                                    .offset(y = y)
+                                    .width(axisW)
+                                    .height(rowH),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
+                            ) {
+                                Text(
+                                    text = "${i + 1}",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = cs.onSurface,
+                                    style = TextStyle(fontFeatureSettings = "tnum")
+                                )
+                                if (i < starts.size && i < ends.size) {
                                     Text(
-                                        text = "${i + 1}",
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = cs.onSurface,
-                                        style = TextStyle(fontFeatureSettings = "tnum")
+                                        text = Schedule.time(starts[i]),
+                                        fontSize = 7.8.sp,
+                                        color = cs.onSurfaceVariant,
+                                        style = TextStyle(fontFeatureSettings = "tnum"),
+                                        lineHeight = 9.5.sp
                                     )
-                                    if (i < starts.size && i < ends.size) {
-                                        Text(
-                                            text = Schedule.time(starts[i]),
-                                            fontSize = 8.sp,
-                                            color = cs.onSurfaceVariant,
-                                            style = TextStyle(fontFeatureSettings = "tnum"),
-                                            lineHeight = 10.sp
-                                        )
+                                    if (rowH >= 48.dp) {
                                         Text(
                                             text = Schedule.time(ends[i]),
-                                            fontSize = 8.sp,
-                                            color = cs.onSurfaceVariant.copy(alpha = 0.65f),
+                                            fontSize = 7.8.sp,
+                                            color = cs.onSurfaceVariant.copy(alpha = 0.62f),
                                             style = TextStyle(fontFeatureSettings = "tnum"),
-                                            lineHeight = 10.sp
+                                            lineHeight = 9.5.sp
                                         )
                                     }
                                 }
                             }
+                        }
 
-                            // 4. 7 Day Columns with Editorial Course Cards
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(start = axisW)
-                            ) {
-                                for (d in 0 until 7) {
-                                    val date = monday.plusDays(d.toLong())
-                                    val dayItems = remember(items, date, termMonday, showEvening) {
-                                        Schedule.on(items, date, termMonday).filter { item ->
-                                            (showEvening || item.start < nightStart) &&
-                                                YIFormat.minutePosition(item.start, starts, ends) < count
-                                        }
+                        // 4. 7 Day Columns with Editorial Course Cards
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(start = axisW)
+                        ) {
+                            for (d in 0 until 7) {
+                                val date = monday.plusDays(d.toLong())
+                                val dayItems = remember(items, date, termMonday, showEvening) {
+                                    Schedule.on(items, date, termMonday).filter { item ->
+                                        (showEvening || item.start < nightStart) &&
+                                            YIFormat.minutePosition(item.start, starts, ends) < count
                                     }
-                                    val groups = remember(dayItems) { overlapGroups(dayItems) }
+                                }
+                                val groups = remember(dayItems) { overlapGroups(dayItems) }
 
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .fillMaxHeight()
-                                    ) {
-                                        groups.forEach { group ->
-                                            if (group.size == 1) {
-                                                val item = group[0]
-                                                val topDp = minuteToYDp(item.start, starts, ends, count, rowH, breakH)
-                                                val bottomDp = minuteToYDp(item.end, starts, ends, count, rowH, breakH)
-                                                val cardH = (bottomDp - topDp - 4.dp).coerceAtLeast(42.dp)
-                                                val live = date == today && !item.done && item.start <= nowMin && nowMin < item.end
-                                                GridCourseCard(
-                                                    item = item,
-                                                    conflict = false,
-                                                    live = live,
-                                                    compact = cardH < 58.dp,
-                                                    modifier = Modifier
-                                                        .offset(y = topDp + 2.dp)
-                                                        .fillMaxWidth()
-                                                        .height(cardH)
-                                                        .padding(horizontal = 2.dp),
-                                                    onClick = { onOpenDetail(item, date) }
-                                                )
-                                            } else {
-                                                val gStart = group.minOf { it.start }
-                                                val gEnd = group.maxOf { it.end }
-                                                val topDp = minuteToYDp(gStart, starts, ends, count, rowH, breakH)
-                                                val bottomDp = minuteToYDp(gEnd, starts, ends, count, rowH, breakH)
-                                                val cardH = (bottomDp - topDp - 4.dp).coerceAtLeast(42.dp)
-                                                Row(
-                                                    modifier = Modifier
-                                                        .offset(y = topDp + 2.dp)
-                                                        .fillMaxWidth()
-                                                        .height(cardH)
-                                                        .padding(horizontal = 1.dp),
-                                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
-                                                ) {
-                                                    group.forEach { item ->
-                                                        val live = date == today && !item.done && item.start <= nowMin && nowMin < item.end
-                                                        GridCourseCard(
-                                                            item = item,
-                                                            conflict = true,
-                                                            live = live,
-                                                            compact = cardH < 58.dp,
-                                                            modifier = Modifier
-                                                                .weight(1f)
-                                                                .fillMaxHeight(),
-                                                            onClick = { onOpenDetail(item, date) }
-                                                        )
-                                                    }
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight()
+                                ) {
+                                    groups.forEach { group ->
+                                        if (group.size == 1) {
+                                            val item = group[0]
+                                            val topDp = minuteToYDp(item.start, starts, ends, count, rowH, breakH)
+                                            val bottomDp = minuteToYDp(item.end, starts, ends, count, rowH, breakH)
+                                            val cardH = (bottomDp - topDp - 4.dp).coerceAtLeast(40.dp)
+                                            val live = date == today && !item.done && item.start <= nowMin && nowMin < item.end
+                                            GridCourseCard(
+                                                item = item,
+                                                conflict = false,
+                                                live = live,
+                                                compact = cardH < 58.dp,
+                                                modifier = Modifier
+                                                    .offset(y = topDp + 2.dp)
+                                                    .fillMaxWidth()
+                                                    .height(cardH)
+                                                    .padding(horizontal = 2.dp),
+                                                onClick = { onOpenDetail(item, date) }
+                                            )
+                                        } else {
+                                            val gStart = group.minOf { it.start }
+                                            val gEnd = group.maxOf { it.end }
+                                            val topDp = minuteToYDp(gStart, starts, ends, count, rowH, breakH)
+                                            val bottomDp = minuteToYDp(gEnd, starts, ends, count, rowH, breakH)
+                                            val cardH = (bottomDp - topDp - 4.dp).coerceAtLeast(40.dp)
+                                            Row(
+                                                modifier = Modifier
+                                                    .offset(y = topDp + 2.dp)
+                                                    .fillMaxWidth()
+                                                    .height(cardH)
+                                                    .padding(horizontal = 1.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                            ) {
+                                                group.forEach { item ->
+                                                    val live = date == today && !item.done && item.start <= nowMin && nowMin < item.end
+                                                    GridCourseCard(
+                                                        item = item,
+                                                        conflict = true,
+                                                        live = live,
+                                                        compact = cardH < 58.dp,
+                                                        modifier = Modifier
+                                                            .weight(1f)
+                                                            .fillMaxHeight(),
+                                                        onClick = { onOpenDetail(item, date) }
+                                                    )
                                                 }
                                             }
                                         }
+                                    }
 
-                                        // Live glowing current-time indicator on today's column
-                                        if (date == today && starts.isNotEmpty() &&
-                                            nowMin >= starts[0] &&
-                                            nowMin <= ends[(count - 1).coerceAtMost(ends.lastIndex)]
+                                    // Live current-time indicator on today's column
+                                    if (date == today && starts.isNotEmpty() &&
+                                        nowMin >= starts[0] &&
+                                        nowMin <= ends[(count - 1).coerceAtMost(ends.lastIndex)]
+                                    ) {
+                                        val nowY = minuteToYDp(nowMin, starts, ends, count, rowH, breakH)
+                                        Row(
+                                            modifier = Modifier
+                                                .offset(y = (nowY - 3.dp).coerceAtLeast(0.dp))
+                                                .fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            val nowY = minuteToYDp(nowMin, starts, ends, count, rowH, breakH)
-                                            Row(
+                                            Box(
                                                 modifier = Modifier
-                                                    .offset(y = (nowY - 3.dp).coerceAtLeast(0.dp))
-                                                    .fillMaxWidth(),
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(6.dp)
-                                                        .clip(CircleShape)
-                                                        .background(cs.error)
-                                                )
-                                                Box(
-                                                    modifier = Modifier
-                                                        .weight(1f)
-                                                        .height(1.5.dp)
-                                                        .background(cs.error)
-                                                )
-                                            }
+                                                    .size(6.dp)
+                                                    .clip(CircleShape)
+                                                    .background(cs.error)
+                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .height(1.5.dp)
+                                                    .background(cs.error)
+                                            )
                                         }
                                     }
                                 }
@@ -905,48 +761,51 @@ private fun WeekGridStage(
                         }
                     }
 
-                    // Anchored Evening Toggle Capsule
+                    // Quiet inline evening strip nestled cleanly below the grid (never overlaps Period 8)
                     val highlightCapsule = hasNight || showEvening
                     val capLabel = when {
                         showEvening -> (if (hasNight) "夜间有课" else "夜间无课") + " · 点击收起"
                         hasNight -> "夜间有课 · 点击展开"
                         else -> "夜间无课"
                     }
-                    Surface(
+                    Box(
                         modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(bottom = 8.dp)
-                            .springClickable(pressedScale = 0.94f) { onToggleEvening(!showEvening) },
-                        shape = CircleShape,
-                        color = if (highlightCapsule) cs.primaryContainer else cs.surfaceContainerLow,
-                        border = BorderStroke(
-                            0.9.dp,
-                            if (highlightCapsule) cs.primary.copy(alpha = 0.45f) else cs.outlineVariant
-                        ),
-                        shadowElevation = if (highlightCapsule) 3.dp else 1.5.dp
+                            .fillMaxWidth()
+                            .height(eveningStripH),
+                        contentAlignment = Alignment.Center
                     ) {
+                        val capTint = if (highlightCapsule) cs.primary else cs.onSurfaceVariant.copy(alpha = 0.78f)
                         Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(
+                                    if (highlightCapsule) cs.primaryContainer.copy(alpha = if (ext.isDark) 0.52f else 0.72f)
+                                    else Color.Transparent
+                                )
+                                .springClickable(pressedScale = 0.94f) { onToggleEvening(!showEvening) }
+                                .padding(horizontal = 13.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            val capTint = if (highlightCapsule) cs.onPrimaryContainer else cs.onSurfaceVariant
                             Icon(
                                 painter = painterResource(
                                     if (showEvening) R.drawable.ic_expand_less else R.drawable.ic_bedtime
                                 ),
                                 contentDescription = null,
                                 tint = capTint,
-                                modifier = Modifier.size(14.dp)
+                                modifier = Modifier.size(13.5.dp)
                             )
                             Spacer(Modifier.width(5.dp))
                             Text(
                                 text = capLabel,
                                 fontSize = 11.5.sp,
-                                fontWeight = if (highlightCapsule) FontWeight.Bold else FontWeight.SemiBold,
+                                fontWeight = if (highlightCapsule) FontWeight.SemiBold else FontWeight.Medium,
                                 color = capTint
                             )
                         }
                     }
+
+                    // Smooth bottom clearance so scrolled evening content stays clear above floating dock
+                    Spacer(Modifier.height(dockClearance))
                 }
             }
         }
@@ -967,27 +826,28 @@ private fun BreakBand(label: String, topOffset: Dp, height: Dp, axisW: Dp) {
         val dashColor = ext.gridHairline
         Canvas(modifier = Modifier.fillMaxSize().padding(start = axisW)) {
             val cy = size.height / 2f
-            val effect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f)
+            val effect = PathEffect.dashPathEffect(floatArrayOf(5f, 6f), 0f)
             drawLine(
-                color = dashColor.copy(alpha = 0.72f),
-                start = Offset(8f, cy),
+                color = dashColor.copy(alpha = 0.62f),
+                start = Offset(10f, cy),
                 end = Offset(size.width * 0.42f, cy),
-                strokeWidth = 1f,
+                strokeWidth = 0.85f,
                 pathEffect = effect
             )
             drawLine(
-                color = dashColor.copy(alpha = 0.72f),
+                color = dashColor.copy(alpha = 0.62f),
                 start = Offset(size.width * 0.58f, cy),
-                end = Offset(size.width - 8f, cy),
-                strokeWidth = 1f,
+                end = Offset(size.width - 10f, cy),
+                strokeWidth = 0.85f,
                 pathEffect = effect
             )
         }
         Text(
             text = label,
             fontSize = 9.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = cs.onSurfaceVariant.copy(alpha = 0.72f),
+            fontWeight = FontWeight.Medium,
+            letterSpacing = 1.sp,
+            color = cs.onSurfaceVariant.copy(alpha = 0.62f),
             modifier = Modifier
                 .align(Alignment.Center)
                 .padding(start = axisW)
@@ -1011,24 +871,24 @@ private fun GridCourseCard(
     Box(
         modifier = modifier
             .let { m ->
-                if (live) m.shadow(4.dp, shape, ambientColor = tone.accent.copy(alpha = 0.4f))
+                if (live) m.shadow(4.dp, shape, ambientColor = tone.accent.copy(alpha = 0.38f))
                 else m
             }
             .clip(shape)
             .background(Brush.verticalGradient(listOf(tone.fillTop, tone.fillBottom)))
             .border(
-                width = if (live) 1.5.dp else 0.85.dp,
+                width = if (live) 1.4.dp else 0.75.dp,
                 color = if (live) tone.accent else tone.stroke,
                 shape = shape
             )
             .springClickable(pressedScale = 0.95f, onClick = onClick)
             .padding(
-                horizontal = if (conflict) 3.dp else 4.5.dp,
-                vertical = if (compact) 3.dp else 4.5.dp
+                horizontal = if (conflict) 3.dp else 5.dp,
+                vertical = if (compact) 3.dp else 5.dp
             )
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Sleek top edge accent pill cap
+            // Sleek top edge accent bar
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1037,44 +897,48 @@ private fun GridCourseCard(
                     .clip(CircleShape)
                     .background(tone.accent)
             )
-            Spacer(Modifier.height(if (compact) 2.5.dp else 3.5.dp))
+            Spacer(Modifier.height(if (compact) 2.dp else 4.5.dp))
 
+            // Crisp course title
             Text(
                 text = item.title,
-                fontSize = if (conflict) 9.sp else 10.sp,
-                lineHeight = if (conflict) 11.sp else 12.5.sp,
+                fontSize = when {
+                    conflict -> 9.sp
+                    compact -> 9.5.sp
+                    else -> 10.5.sp
+                },
+                lineHeight = when {
+                    conflict -> 11.sp
+                    compact -> 11.5.sp
+                    else -> 13.sp
+                },
                 fontWeight = FontWeight.Bold,
-                color = tone.ink.copy(alpha = if (item.done) 0.58f else 1f),
+                color = tone.ink.copy(alpha = if (item.done) 0.56f else 1f),
                 textDecoration = if (item.done) TextDecoration.LineThrough else TextDecoration.None,
                 maxLines = if (compact) 2 else 3,
                 overflow = TextOverflow.Ellipsis
             )
 
+            // High-anchored, crisp location directly beneath the title (no dead gap or muddy dark box)
             val loc = YIFormat.cleanLocation(item.location)
-            val hideEventPlaceholder = item.type == "EVENT" && loc == "未排地点"
-            if (!compact && loc.isNotEmpty() && !hideEventPlaceholder) {
-                Spacer(Modifier.weight(1f, fill = true))
-                val isUnset = loc == "未排地点"
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(5.dp))
-                        .background(if (isUnset) Color.Transparent else tone.chipBg)
-                        .padding(
-                            horizontal = if (isUnset) 0.dp else 3.dp,
-                            vertical = if (isUnset) 0.dp else 2.dp
-                        )
-                ) {
-                    Text(
-                        text = loc,
-                        fontSize = if (conflict) 8.sp else 8.5.sp,
-                        lineHeight = 10.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = tone.ink.copy(alpha = if (isUnset) 0.48f else 0.84f),
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
+            val hasLoc = loc.isNotEmpty() && loc != "未排地点"
+            if (hasLoc) {
+                Spacer(Modifier.height(if (compact) 2.dp else 4.5.dp))
+                val locText = buildAnnotatedString {
+                    withStyle(SpanStyle(color = tone.accent, fontWeight = FontWeight.Bold)) {
+                        append("@")
+                    }
+                    withStyle(SpanStyle(color = tone.ink.copy(alpha = 0.86f), fontWeight = FontWeight.Medium)) {
+                        append(loc)
+                    }
                 }
+                Text(
+                    text = locText,
+                    fontSize = if (conflict) 8.sp else 9.sp,
+                    lineHeight = if (conflict) 10.sp else 11.5.sp,
+                    maxLines = if (compact) 1 else 3,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }
@@ -1096,6 +960,8 @@ private fun DayTimelineStage(
 ) {
     val cs = MaterialTheme.colorScheme
     val ext = LocalYIColors.current
+    val density = LocalDensity.current
+    val navBottomDp = with(density) { WindowInsets.navigationBars.getBottom(this).toDp() }
     val today = remember(zone) { LocalDate.now(zone) }
     val nowZdt = ZonedDateTime.now(zone)
     val nowMin = nowZdt.hour * 60 + nowZdt.minute
@@ -1125,8 +991,8 @@ private fun DayTimelineStage(
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 10.dp),
             shape = RoundedCornerShape(20.dp),
-            color = cs.surfaceContainerLowest,
-            border = BorderStroke(0.75.dp, ext.gridHairline)
+            color = ext.cardSurface,
+            border = BorderStroke(0.65.dp, ext.subtleDivider)
         ) {
             Row(
                 modifier = Modifier
@@ -1205,7 +1071,7 @@ private fun DayTimelineStage(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 24.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 2.dp, bottom = navBottomDp + 86.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             // Daily Rhythm Hero Card
@@ -1218,8 +1084,8 @@ private fun DayTimelineStage(
 
                 Surface(
                     shape = RoundedCornerShape(20.dp),
-                    color = cs.surfaceContainerLowest,
-                    border = BorderStroke(0.75.dp, ext.gridHairline),
+                    color = ext.cardSurface,
+                    border = BorderStroke(0.65.dp, ext.subtleDivider),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(16.dp)) {
@@ -1321,7 +1187,7 @@ private fun DaySlotSegment(label: String, count: Int, accent: Color, modifier: M
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(5.dp)
+                .height(4.5.dp)
                 .clip(CircleShape)
                 .background(if (count > 0) accent.copy(alpha = 0.82f) else cs.surfaceContainer)
         )
@@ -1377,7 +1243,6 @@ private fun TimelineEntryRow(
             .fillMaxWidth()
             .height(IntrinsicSize.Min)
     ) {
-        // Left tabular time column
         Column(
             modifier = Modifier
                 .width(52.dp)
@@ -1400,7 +1265,6 @@ private fun TimelineEntryRow(
             )
         }
 
-        // Continuous timeline spine
         Column(
             modifier = Modifier
                 .width(18.dp)
@@ -1430,14 +1294,13 @@ private fun TimelineEntryRow(
 
         Spacer(Modifier.width(8.dp))
 
-        // Editorial gradient card
         val shape = RoundedCornerShape(18.dp)
         Box(
             modifier = Modifier
                 .weight(1f)
                 .clip(shape)
                 .background(Brush.verticalGradient(listOf(tone.fillTop, tone.fillBottom)))
-                .border(if (live) 1.5.dp else 0.9.dp, if (live) tone.accent else tone.stroke, shape)
+                .border(if (live) 1.5.dp else 0.85.dp, if (live) tone.accent else tone.stroke, shape)
                 .springClickable(pressedScale = 0.98f, onClick = onClick)
                 .padding(horizontal = 15.dp, vertical = 13.dp)
         ) {
@@ -1491,7 +1354,7 @@ private fun TimelineEntryRow(
                 )
 
                 val loc = YIFormat.cleanLocation(item.location)
-                val showLoc = loc.isNotEmpty() && !(item.type == "EVENT" && loc == "未排地点")
+                val showLoc = loc.isNotEmpty() && loc != "未排地点"
                 val showTeacher = item.teacher.isNotEmpty()
                 if (showLoc || showTeacher) {
                     Spacer(Modifier.height(7.dp))
@@ -1507,7 +1370,7 @@ private fun TimelineEntryRow(
                             Text(
                                 text = loc,
                                 fontSize = 12.5.sp,
-                                color = tone.ink.copy(alpha = 0.84f),
+                                color = tone.ink.copy(alpha = 0.86f),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f, fill = showTeacher)
@@ -1525,7 +1388,7 @@ private fun TimelineEntryRow(
                             Text(
                                 text = item.teacher,
                                 fontSize = 12.5.sp,
-                                color = tone.ink.copy(alpha = 0.84f),
+                                color = tone.ink.copy(alpha = 0.86f),
                                 maxLines = 1
                             )
                         }
@@ -1545,8 +1408,10 @@ private fun CatalogListStage(
 ) {
     val cs = MaterialTheme.colorScheme
     val ext = LocalYIColors.current
+    val density = LocalDensity.current
+    val navBottomDp = with(density) { WindowInsets.navigationBars.getBottom(this).toDp() }
     var query by remember { mutableStateOf("") }
-    var filterTab by remember { mutableIntStateOf(0) } // 0=全部, 1=课程, 2=日程
+    var filterTab by remember { mutableIntStateOf(0) }
 
     val filtered = remember(items, query, filterTab) {
         val q = query.trim().lowercase()
@@ -1570,14 +1435,13 @@ private fun CatalogListStage(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 24.dp)
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 2.dp, bottom = navBottomDp + 86.dp)
     ) {
-        // Compact search + filter bar
         item {
             Surface(
                 shape = RoundedCornerShape(16.dp),
-                color = cs.surfaceContainerLowest,
-                border = BorderStroke(0.75.dp, ext.gridHairline),
+                color = ext.cardSurface,
+                border = BorderStroke(0.65.dp, ext.subtleDivider),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(bottom = 10.dp)
@@ -1585,16 +1449,16 @@ private fun CatalogListStage(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 13.dp, vertical = 10.dp),
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
                         painter = painterResource(R.drawable.ic_school),
                         contentDescription = null,
-                        tint = cs.primary,
+                        tint = cs.onSurfaceVariant,
                         modifier = Modifier.size(18.dp)
                     )
-                    Spacer(Modifier.width(9.dp))
+                    Spacer(Modifier.width(10.dp))
                     Box(modifier = Modifier.weight(1f)) {
                         if (query.isEmpty()) {
                             Text(
@@ -1641,8 +1505,8 @@ private fun CatalogListStage(
                     val on = filterTab == idx
                     Surface(
                         shape = CircleShape,
-                        color = if (on) cs.primary else cs.surfaceContainerLowest,
-                        border = if (on) null else BorderStroke(0.75.dp, ext.gridHairline),
+                        color = if (on) cs.primary else ext.cardSurface,
+                        border = if (on) null else BorderStroke(0.65.dp, ext.subtleDivider),
                         modifier = Modifier.springClickable(pressedScale = 0.94f) { filterTab = idx }
                     ) {
                         Text(
@@ -1658,10 +1522,10 @@ private fun CatalogListStage(
                 val wk = Schedule.week(monday, termMonday)
                 if (wk in 1..30) {
                     Text(
-                        text = "当前第 $wk 周",
+                        text = "第 $wk 周",
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = cs.primary
+                        color = cs.onSurfaceVariant
                     )
                 }
             }
@@ -1672,101 +1536,99 @@ private fun CatalogListStage(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 4.dp, end = 4.dp, top = 12.dp, bottom = 6.dp),
+                        .padding(start = 6.dp, end = 6.dp, top = 14.dp, bottom = 7.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
                         text = YIFormat.dayName(day),
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = cs.primary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = cs.onSurfaceVariant,
                         modifier = Modifier.weight(1f)
                     )
                     Text(
                         text = "${list.size} 项",
-                        fontSize = 12.sp,
-                        color = cs.onSurfaceVariant
+                        fontSize = 11.5.sp,
+                        color = cs.onSurfaceVariant.copy(alpha = 0.72f)
                     )
                 }
             }
-            itemsIndexed(list, key = { idx, it -> "cat_${day}_${it.id}_$idx" }) { idx, item ->
-                val tone = ext.course(item.color)
-                val shape = segmentedShape(idx, list.size)
-                Surface(
-                    shape = shape,
-                    color = cs.surfaceContainerLowest,
-                    border = BorderStroke(0.6.dp, ext.gridHairline.copy(alpha = 0.65f)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = if (idx == list.lastIndex) 0.dp else 2.dp),
-                    onClick = { onOpenDetail(item) }
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .width(4.dp)
-                                .height(40.dp)
-                                .clip(CircleShape)
-                                .background(tone.accent)
-                        )
-                        Spacer(Modifier.width(12.dp))
-                        Column(modifier = Modifier.width(48.dp)) {
-                            Text(
-                                text = Schedule.time(item.start),
-                                fontSize = 13.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = cs.onSurface,
-                                style = TextStyle(fontFeatureSettings = "tnum")
-                            )
-                            Text(
-                                text = Schedule.time(item.end),
-                                fontSize = 11.sp,
-                                color = cs.onSurfaceVariant,
-                                style = TextStyle(fontFeatureSettings = "tnum")
-                            )
-                        }
-                        Spacer(Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = (if (item.done) "✓ " else "") + item.title,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = cs.onSurface.copy(alpha = if (item.done) 0.6f else 1f),
-                                textDecoration = if (item.done) TextDecoration.LineThrough else TextDecoration.None,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            val loc = YIFormat.cleanLocation(item.location)
-                            val meta = listOfNotNull(
-                                loc.takeIf { it.isNotEmpty() },
-                                item.teacher.takeIf { it.isNotEmpty() }
-                            ).joinToString(" · ")
-                            if (meta.isNotEmpty()) {
-                                Spacer(Modifier.height(2.dp))
+            item(key = "grp_$day") {
+                SettingsGroupCard {
+                    list.forEachIndexed { idx, item ->
+                        val tone = ext.course(item.color)
+                        Column {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onOpenDetail(item) }
+                                    .padding(horizontal = 16.dp, vertical = 13.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(3.5.dp)
+                                        .height(36.dp)
+                                        .clip(CircleShape)
+                                        .background(tone.accent)
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.width(46.dp)) {
+                                    Text(
+                                        text = Schedule.time(item.start),
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = cs.onSurface,
+                                        style = TextStyle(fontFeatureSettings = "tnum")
+                                    )
+                                    Text(
+                                        text = Schedule.time(item.end),
+                                        fontSize = 11.sp,
+                                        color = cs.onSurfaceVariant,
+                                        style = TextStyle(fontFeatureSettings = "tnum")
+                                    )
+                                }
+                                Spacer(Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = (if (item.done) "✓ " else "") + item.title,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = cs.onSurface.copy(alpha = if (item.done) 0.6f else 1f),
+                                        textDecoration = if (item.done) TextDecoration.LineThrough else TextDecoration.None,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    val loc = YIFormat.cleanLocation(item.location).takeIf { it.isNotEmpty() && it != "未排地点" }
+                                    val meta = listOfNotNull(loc, item.teacher.takeIf { it.isNotEmpty() }).joinToString(" · ")
+                                    if (meta.isNotEmpty()) {
+                                        Spacer(Modifier.height(2.dp))
+                                        Text(
+                                            text = meta,
+                                            fontSize = 12.sp,
+                                            color = cs.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                val badge = if (item.date.isEmpty()) item.weeks else item.date.takeLast(5)
                                 Text(
-                                    text = meta,
-                                    fontSize = 12.sp,
-                                    color = cs.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    text = badge,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = cs.onSurfaceVariant
+                                )
+                            }
+                            if (idx < list.lastIndex) {
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(start = 32.dp, end = 16.dp),
+                                    thickness = 0.6.dp,
+                                    color = ext.subtleDivider
                                 )
                             }
                         }
-                        Spacer(Modifier.width(8.dp))
-                        val badge = if (item.date.isEmpty()) item.weeks else item.date.takeLast(5)
-                        PillBadge(
-                            text = badge,
-                            containerColor = tone.fillBottom,
-                            contentColor = tone.accent,
-                            fontSize = 11.sp,
-                            horizontalPadding = 9.dp,
-                            verticalPadding = 3.5.dp
-                        )
                     }
                 }
             }

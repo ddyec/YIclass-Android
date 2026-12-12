@@ -33,6 +33,10 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.unit.dp
 import androidx.core.app.NotificationManagerCompat
 import com.ddyec.yiclass.ai.AssistantClient
@@ -303,6 +307,24 @@ class MainActivity : AppCompatActivity() {
         val pendingEvents = remember(itemsState) {
             itemsState.count { it.type == "EVENT" && !it.done }
         }
+        var dockCompact by remember { mutableStateOf(false) }
+
+        LaunchedEffect(pageState, modeState) {
+            dockCompact = false
+        }
+
+        val dockScrollConnection = remember {
+            object : NestedScrollConnection {
+                override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                    if (available.y < -8f && !dockCompact) {
+                        dockCompact = true
+                    } else if (available.y > 8f && dockCompact) {
+                        dockCompact = false
+                    }
+                    return Offset.Zero
+                }
+            }
+        }
 
         LaunchedEffect(snackbarMessageState) {
             val msg = snackbarMessageState ?: return@LaunchedEffect
@@ -315,17 +337,17 @@ class MainActivity : AppCompatActivity() {
         }
 
         AmbientCanvas {
-            Column(modifier = Modifier.fillMaxSize()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                ) {
-                    AnimatedContent(
-                        targetState = pageState,
-                        transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
-                        label = "mainPage"
-                    ) { p ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .nestedScroll(dockScrollConnection)
+            ) {
+                AnimatedContent(
+                    targetState = pageState,
+                    transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
+                    label = "mainPage",
+                    modifier = Modifier.fillMaxSize()
+                ) { p ->
                         when (p) {
                             0 -> ScheduleScreen(
                                 tableTitle = tableTitleState,
@@ -452,22 +474,24 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
 
-                    SnackbarHost(
-                        hostState = snackbarHostState,
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(horizontal = 16.dp, vertical = 8.dp)
-                    )
-                }
+                SnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(start = 16.dp, end = 16.dp, bottom = 72.dp)
+                )
 
                 FloatingGlassDock(
                     selectedPage = pageState,
                     pendingEventCount = pendingEvents,
+                    compact = dockCompact,
                     onSelectPage = { pageState = it },
                     onOpenAssistant = {
                         archiveState = historyStore.load()
                         showAssistantState = true
-                    }
+                    },
+                    modifier = Modifier.align(Alignment.BottomCenter)
                 )
             }
 

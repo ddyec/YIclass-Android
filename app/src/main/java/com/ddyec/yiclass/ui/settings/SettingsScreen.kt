@@ -1,10 +1,10 @@
 package com.ddyec.yiclass.ui.settings
 
 import android.os.Build
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
@@ -13,11 +13,10 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -29,7 +28,6 @@ import com.ddyec.yiclass.core.Schedule
 import com.ddyec.yiclass.ui.components.*
 import com.ddyec.yiclass.ui.theme.LocalYIColors
 import com.ddyec.yiclass.ui.theme.YIAccentPresets
-import com.ddyec.yiclass.ui.theme.YICategory
 import com.google.android.material.color.DynamicColors
 import java.time.DayOfWeek
 import java.time.LocalDate
@@ -70,112 +68,94 @@ fun SettingsScreen(
 ) {
     val cs = MaterialTheme.colorScheme
     val ext = LocalYIColors.current
+    val density = LocalDensity.current
+    val navBottomDp = with(density) { WindowInsets.navigationBars.getBottom(this).toDp() }
     val courseCount = items.count { it.type != "EVENT" }
     val eventCount = items.size - courseCount
     val currentWeek = Schedule.week(LocalDate.now(zone).with(DayOfWeek.MONDAY), termMonday)
     val dynamicAvailable = DynamicColors.isDynamicColorAvailable()
+    val activePreset = YIAccentPresets.getOrElse(accentPreset) { YIAccentPresets[0] }
 
-    Column(
+    LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .statusBarsPadding()
+            .statusBarsPadding(),
+        contentPadding = PaddingValues(
+            start = 16.dp,
+            end = 16.dp,
+            top = 32.dp,
+            bottom = navBottomDp + 92.dp
+        )
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
+        // Generous editorial page header with calm top breathing room
+        item(key = "header") {
             Text(
                 text = "设置",
-                style = MaterialTheme.typography.headlineMedium,
-                color = cs.onSurface
+                style = MaterialTheme.typography.displaySmall,
+                color = cs.onSurface,
+                modifier = Modifier.padding(start = 6.dp, bottom = 18.dp)
             )
         }
 
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp)
-        ) {
-            // Sculptural Brand Hero Card
-            item(key = "brand") {
-                val shape = RoundedCornerShape(24.dp)
-                Box(
+        // Understated, architectural Brand Card
+        item(key = "brand") {
+            SettingsGroupCard {
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(shape)
-                        .background(
-                            Brush.linearGradient(
-                                listOf(cs.primaryContainer, cs.surfaceContainerLowest)
-                            )
-                        )
-                        .border(
-                            0.85.dp,
-                            cs.primary.copy(alpha = if (ext.isDark) 0.30f else 0.18f),
-                            shape
-                        )
-                        .padding(horizontal = 18.dp, vertical = 16.dp)
+                        .padding(horizontal = 18.dp, vertical = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Image(
-                            painter = painterResource(R.drawable.brand_logo),
-                            contentDescription = "YIClass",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .size(54.dp)
-                                .shadow(3.dp, RoundedCornerShape(15.dp))
-                                .clip(RoundedCornerShape(15.dp))
+                    Image(
+                        painter = painterResource(R.drawable.brand_logo),
+                        contentDescription = "YIClass",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(13.dp))
+                    )
+                    Spacer(Modifier.width(14.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "YIClass",
+                            fontSize = 17.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = cs.onSurface
                         )
-                        Spacer(Modifier.width(14.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    text = "YIClass",
-                                    fontSize = 19.5.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = cs.onPrimaryContainer
-                                )
-                                if (currentWeek in 1..30) {
-                                    Spacer(Modifier.width(8.dp))
-                                    PillBadge(
-                                        text = "第 $currentWeek 周",
-                                        containerColor = cs.primary.copy(alpha = if (ext.isDark) 0.28f else 0.14f),
-                                        contentColor = cs.onPrimaryContainer,
-                                        fontSize = 11.sp,
-                                        horizontalPadding = 8.dp,
-                                        verticalPadding = 2.5.dp
-                                    )
-                                }
-                            }
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                text = "$tableTitle · $courseCount 项课程" +
-                                    if (eventCount > 0) " · $eventCount 项日程" else "",
-                                fontSize = 13.sp,
-                                color = cs.onPrimaryContainer.copy(alpha = 0.82f)
-                            )
-                        }
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            text = "$tableTitle · $courseCount 项课程" +
+                                if (eventCount > 0) " · $eventCount 项日程" else "",
+                            fontSize = 12.5.sp,
+                            color = cs.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (currentWeek in 1..30) {
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = "第 $currentWeek 周",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = cs.primary
+                        )
                     }
                 }
             }
+        }
 
-            // Inline Expressive Theme & Palette Studio
-            item(key = "theme_studio") {
-                SectionLabel("外观与主题色")
-                Surface(
-                    shape = RoundedCornerShape(22.dp),
-                    color = cs.surfaceContainerLowest,
-                    border = BorderStroke(0.7.dp, ext.gridHairline.copy(alpha = 0.7f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
-                        val themeIdx = when (themeMode) {
-                            1 -> 1
-                            2 -> 2
-                            else -> 0
-                        }
+        // Restrained, high-craft Appearance & Color Studio
+        item(key = "theme_studio") {
+            SectionLabel("外观")
+            SettingsGroupCard {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    val themeIdx = when (themeMode) {
+                        1 -> 1
+                        2 -> 2
+                        else -> 0
+                    }
+                    Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
                         ExpressiveSegmentedControl(
                             labels = listOf("跟随系统", "浅色", "深色"),
                             selectedIndex = themeIdx,
@@ -187,264 +167,249 @@ fun SettingsScreen(
                                 }
                                 onChangeThemeMode(mode)
                             },
-                            height = 38.dp,
+                            height = 36.dp,
                             fontSize = 13.sp,
                             modifier = Modifier.fillMaxWidth()
                         )
+                    }
 
-                        Spacer(Modifier.height(14.dp))
+                    HorizontalDivider(
+                        modifier = Modifier.padding(horizontal = 18.dp),
+                        thickness = 0.6.dp,
+                        color = ext.subtleDivider
+                    )
 
+                    // Sleek single-row pigment swatch bar (zero giant neon buttons or rainbow text labels)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "主题色调",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = cs.onSurface
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = if (dynamicColor) "跟随系统壁纸" else activePreset.name,
+                                fontSize = 12.sp,
+                                color = cs.onSurfaceVariant
+                            )
+                        }
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.alpha(if (dynamicColor) 0.45f else 1f)
                         ) {
                             YIAccentPresets.forEach { preset ->
                                 val selected = !dynamicColor && accentPreset == preset.id
                                 val swatchColor = if (ext.isDark) preset.swatchDark else preset.swatchLight
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                Box(
                                     modifier = Modifier
-                                        .weight(1f)
-                                        .springClickable(pressedScale = 0.92f) {
+                                        .size(28.dp)
+                                        .let { m ->
+                                            if (selected) m.border(1.75.dp, swatchColor, CircleShape) else m
+                                        }
+                                        .springClickable(
+                                            pressedScale = 0.88f,
+                                            description = preset.name
+                                        ) {
                                             if (dynamicColor) onToggleDynamicColor(false)
                                             onChangeAccentPreset(preset.id)
-                                        }
+                                        },
+                                    contentAlignment = Alignment.Center
                                 ) {
                                     Box(
                                         modifier = Modifier
-                                            .size(38.dp)
-                                            .let { m ->
-                                                if (selected) m.border(2.dp, swatchColor, CircleShape) else m
-                                            },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(if (selected) 30.dp else 32.dp)
-                                                .clip(CircleShape)
-                                                .background(swatchColor),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            if (selected) {
-                                                Icon(
-                                                    painter = painterResource(R.drawable.ic_check),
-                                                    contentDescription = preset.name,
-                                                    tint = if (ext.isDark) preset.onPrimaryDark else preset.onPrimaryLight,
-                                                    modifier = Modifier.size(15.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-                                    Spacer(Modifier.height(4.dp))
-                                    Text(
-                                        text = preset.name,
-                                        fontSize = 10.5.sp,
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                        color = if (selected) swatchColor else cs.onSurfaceVariant,
-                                        maxLines = 1
+                                            .size(if (selected) 20.dp else 22.dp)
+                                            .clip(CircleShape)
+                                            .background(swatchColor)
                                     )
                                 }
                             }
                         }
+                    }
 
-                        if (dynamicAvailable) {
-                            HorizontalDivider(
-                                modifier = Modifier.padding(vertical = 10.dp),
-                                thickness = 0.7.dp,
-                                color = ext.gridHairline.copy(alpha = 0.6f)
-                            )
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .springClickable(pressedScale = 0.98f) {
-                                        onToggleDynamicColor(!dynamicColor)
-                                    },
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                SquircleIconBadge(
-                                    iconRes = R.drawable.ic_palette,
-                                    category = YICategory.INDIGO,
-                                    size = 32.dp,
-                                    iconSize = 17.dp
-                                )
-                                Spacer(Modifier.width(10.dp))
+                    if (dynamicAvailable) {
+                        HorizontalDivider(
+                            modifier = Modifier.padding(horizontal = 18.dp),
+                            thickness = 0.6.dp,
+                            color = ext.subtleDivider
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onToggleDynamicColor(!dynamicColor) }
+                                .padding(horizontal = 18.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = "动态配色",
-                                    fontSize = 14.5.sp,
+                                    fontSize = 15.sp,
                                     fontWeight = FontWeight.Medium,
-                                    color = cs.onSurface,
-                                    modifier = Modifier.weight(1f)
+                                    color = cs.onSurface
                                 )
-                                Switch(
-                                    checked = dynamicColor,
-                                    onCheckedChange = onToggleDynamicColor
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = "自动适配 Material You 系统壁纸色系",
+                                    fontSize = 12.sp,
+                                    color = cs.onSurfaceVariant
                                 )
                             }
+                            Switch(
+                                checked = dynamicColor,
+                                onCheckedChange = onToggleDynamicColor
+                            )
                         }
                     }
                 }
             }
+        }
 
-            // Schedule & Time
-            item(key = "sec_schedule") {
-                SectionLabel("课表与时间")
-                SegmentedSettingRow(
+        // Schedule & Time — single unified card with calm monochrome icons & inset dividers
+        item(key = "sec_schedule") {
+            SectionLabel("课表与时间")
+            SettingsGroupCard {
+                CleanSettingRow(
                     iconRes = R.drawable.ic_edit,
-                    category = YICategory.BLUE,
                     title = "课表名称",
-                    index = 0,
-                    count = 4,
+                    showDivider = true,
                     onClick = onRenameTable
                 ) { ValueChevron(tableTitle) }
-                SegmentedSettingRow(
+                CleanSettingRow(
                     iconRes = R.drawable.ic_school,
-                    category = YICategory.BLUE,
                     title = "学期首周",
-                    index = 1,
-                    count = 4,
+                    showDivider = true,
                     onClick = onEditTerm
                 ) { ValueChevron(termMonday.toString()) }
-                SegmentedSettingRow(
+                CleanSettingRow(
                     iconRes = R.drawable.ic_schedule,
-                    category = YICategory.BLUE,
                     title = "作息时间",
-                    index = 2,
-                    count = 4,
+                    showDivider = true,
                     onClick = onEditSlots
                 ) { ValueChevron("10 节") }
-                SegmentedSettingRow(
+                CleanSettingRow(
                     iconRes = R.drawable.ic_public,
-                    category = YICategory.TEAL,
                     title = "时区",
-                    index = 3,
-                    count = 4,
+                    showDivider = false,
                     onClick = onEditZone
                 ) { ValueChevron(zone.id) }
             }
+        }
 
-            // Reminders & Widgets
-            item(key = "sec_reminders") {
-                SectionLabel("提醒与小组件")
-                val hasExactRow = Build.VERSION.SDK_INT >= 31
-                val total = if (hasExactRow) 6 else 5
-                var pos = 0
-
-                SegmentedSettingRow(
+        // Reminders & Widgets
+        item(key = "sec_reminders") {
+            SectionLabel("提醒与小组件")
+            val hasExactRow = Build.VERSION.SDK_INT >= 31
+            SettingsGroupCard {
+                CleanSettingRow(
                     iconRes = R.drawable.ic_notifications,
-                    category = YICategory.EMERALD,
                     title = "课程与日程通知",
-                    index = pos++,
-                    count = total,
+                    showDivider = true,
                     onClick = onRequestNotification
                 ) {
-                    if (notificationsEnabled) {
-                        PillBadge("已开启", ext.successBg, ext.successFg, fontSize = 12.sp)
-                    } else {
-                        CompactPillButton("开启", primary = true, onClick = onRequestNotification)
-                    }
+                    StatusTrailing(
+                        active = notificationsEnabled,
+                        activeLabel = "已开启",
+                        actionLabel = "去开启"
+                    )
                 }
 
                 if (hasExactRow) {
-                    SegmentedSettingRow(
+                    CleanSettingRow(
                         iconRes = R.drawable.ic_alarm,
-                        category = YICategory.AMBER,
                         title = "精确时间唤醒",
-                        index = pos++,
-                        count = total,
+                        showDivider = true,
                         onClick = onRequestExactAlarm
                     ) {
-                        if (exactAlarmEnabled) {
-                            PillBadge("已开启", ext.successBg, ext.successFg, fontSize = 12.sp)
-                        } else {
-                            CompactPillButton("开启", primary = true, onClick = onRequestExactAlarm)
-                        }
+                        StatusTrailing(
+                            active = exactAlarmEnabled,
+                            activeLabel = "已开启",
+                            actionLabel = "去开启"
+                        )
                     }
                 }
 
-                SegmentedSettingRow(
+                CleanSettingRow(
                     iconRes = R.drawable.ic_widgets,
-                    category = YICategory.BLUE,
                     title = "桌面课表小组件",
-                    index = pos++,
-                    count = total,
+                    showDivider = true,
                     onClick = onPinWidget
-                ) { CompactPillButton("添加", primary = false, onClick = onPinWidget) }
+                ) {
+                    ActionChevron("添加")
+                }
 
-                SegmentedSettingRow(
+                CleanSettingRow(
                     iconRes = R.drawable.ic_auto_awesome,
-                    category = YICategory.AMBER,
                     title = "小组件调试：明日课程",
-                    index = pos++,
-                    count = total,
+                    showDivider = true,
                     onClick = { onToggleDebugTomorrow(!widgetDebugTomorrow) }
-                ) { Switch(checked = widgetDebugTomorrow, onCheckedChange = onToggleDebugTomorrow) }
+                ) {
+                    Switch(checked = widgetDebugTomorrow, onCheckedChange = onToggleDebugTomorrow)
+                }
 
-                SegmentedSettingRow(
+                CleanSettingRow(
                     iconRes = R.drawable.ic_event_available,
-                    category = YICategory.EMERALD,
                     title = "锁屏常驻课表卡片",
-                    index = pos++,
-                    count = total,
+                    showDivider = true,
                     onClick = { onToggleLiveCard(!liveNotificationCard) }
-                ) { Switch(checked = liveNotificationCard, onCheckedChange = onToggleLiveCard) }
+                ) {
+                    Switch(checked = liveNotificationCard, onCheckedChange = onToggleLiveCard)
+                }
 
-                SegmentedSettingRow(
+                CleanSettingRow(
                     iconRes = R.drawable.ic_privacy_tip,
-                    category = YICategory.TEAL,
                     title = "权限与隐私说明",
-                    index = pos,
-                    count = total,
+                    showDivider = false,
                     onClick = onShowPermissionGuide
                 ) { ChevronIcon() }
             }
+        }
 
-            // AI Assistant
-            item(key = "sec_ai") {
-                SectionLabel("AI 助手")
-                SegmentedSettingRow(
+        // AI Assistant
+        item(key = "sec_ai") {
+            SectionLabel("AI 助手")
+            SettingsGroupCard {
+                CleanSettingRow(
                     iconRes = R.drawable.ic_book,
-                    category = YICategory.BLUE,
                     title = "DeepSeek AI 助手",
-                    index = 0,
-                    count = 1,
+                    showDivider = false,
                     onClick = onConfigureAi
                 ) { ValueChevron(modelTierLabel) }
             }
+        }
 
-            // Data & Backup
-            item(key = "sec_data") {
-                SectionLabel("数据与备份")
-                SegmentedSettingRow(
+        // Data & Backup
+        item(key = "sec_data") {
+            SectionLabel("数据与备份")
+            SettingsGroupCard {
+                CleanSettingRow(
                     iconRes = R.drawable.ic_upload_file,
-                    category = YICategory.TEAL,
                     title = "从本地 PDF 导入",
-                    index = 0,
-                    count = 4,
+                    showDivider = true,
                     onClick = onImportPdf
                 ) { ChevronIcon() }
-                SegmentedSettingRow(
+                CleanSettingRow(
                     iconRes = R.drawable.ic_download,
-                    category = YICategory.TEAL,
                     title = "导出 JSON 备份",
-                    index = 1,
-                    count = 4,
+                    showDivider = true,
                     onClick = onExportBackup
                 ) { ChevronIcon() }
-                SegmentedSettingRow(
+                CleanSettingRow(
                     iconRes = R.drawable.ic_restore,
-                    category = YICategory.TEAL,
                     title = "恢复 JSON 备份",
-                    index = 2,
-                    count = 4,
+                    showDivider = true,
                     onClick = onRestoreBackup
                 ) { ChevronIcon() }
-                SegmentedSettingRow(
+                CleanSettingRow(
                     iconRes = R.drawable.ic_pdf,
-                    category = YICategory.ROSE,
                     title = "阅读本地 PDF",
-                    index = 3,
-                    count = 4,
+                    showDivider = false,
                     onClick = onViewPdf
                 ) { ChevronIcon() }
             }
@@ -459,8 +424,52 @@ private fun SectionLabel(text: String) {
         fontSize = 12.5.sp,
         fontWeight = FontWeight.SemiBold,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(start = 6.dp, top = 16.dp, bottom = 7.dp)
+        modifier = Modifier.padding(start = 8.dp, top = 22.dp, bottom = 8.dp)
     )
+}
+
+@Composable
+private fun StatusTrailing(active: Boolean, activeLabel: String, actionLabel: String) {
+    val cs = MaterialTheme.colorScheme
+    val ext = LocalYIColors.current
+    if (active) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(ext.successFg)
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = activeLabel,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                color = cs.onSurfaceVariant
+            )
+        }
+    } else {
+        ActionChevron(actionLabel)
+    }
+}
+
+@Composable
+private fun ActionChevron(label: String) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            text = label,
+            fontSize = 13.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.primary
+        )
+        Spacer(Modifier.width(2.dp))
+        Icon(
+            painter = painterResource(R.drawable.ic_chevron_right),
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.72f),
+            modifier = Modifier.size(16.dp)
+        )
+    }
 }
 
 @Composable
@@ -470,11 +479,11 @@ private fun ValueChevron(value: String) {
         Text(
             text = value,
             fontSize = 13.5.sp,
-            fontWeight = FontWeight.Medium,
+            fontWeight = FontWeight.Normal,
             color = cs.onSurfaceVariant,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.widthIn(max = 140.dp)
+            modifier = Modifier.widthIn(max = 148.dp)
         )
         Spacer(Modifier.width(4.dp))
         ChevronIcon()
@@ -486,7 +495,7 @@ private fun ChevronIcon() {
     Icon(
         painter = painterResource(R.drawable.ic_chevron_right),
         contentDescription = null,
-        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-        modifier = Modifier.size(18.dp)
+        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.48f),
+        modifier = Modifier.size(17.dp)
     )
 }

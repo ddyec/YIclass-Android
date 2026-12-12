@@ -301,6 +301,24 @@ class ApplicationTest {
             composeRule.waitForIdle()
             captureActivity(scenario, 360, 800, "week-dark")
 
+            // Verify auto-shrunk 10-period evening fit on compact 360x800 screen
+            scenario.onActivity { a ->
+                a.selectedDateState = LocalDate.of(2026, 11, 11)
+                a.eveningState = true
+            }
+            composeRule.waitForIdle()
+            captureActivity(scenario, 360, 800, "week-evening-dark")
+
+            // Verify dynamic color mode (break band + surfaces + dock cohesion)
+            scenario.onActivity { a ->
+                a.eveningState = null
+                a.dynamicColorState = true
+                a.selectedDateState = LocalDate.of(2026, 11, 9)
+            }
+            composeRule.waitForIdle()
+            captureActivity(scenario, 360, 800, "week-dynamic-dark")
+            scenario.onActivity { a -> a.dynamicColorState = false }
+
             scenario.onActivity { a -> a.modeState = 1 }
             composeRule.waitForIdle()
             captureActivity(scenario, 360, 800, "day-dark")
@@ -308,6 +326,18 @@ class ApplicationTest {
             scenario.onActivity { a -> a.pageState = 1 }
             composeRule.waitForIdle()
             captureActivity(scenario, 360, 800, "agenda-dark")
+
+            // Verify empty Agenda + permission nudge (matching real-device screenshot scenario)
+            scenario.onActivity { a ->
+                a.itemsState = sampleSchedule()
+                a.notificationsEnabledState = false
+            }
+            composeRule.waitForIdle()
+            captureActivity(scenario, 360, 800, "agenda-empty-dark")
+            scenario.onActivity { a ->
+                a.itemsState = items
+                a.notificationsEnabledState = true
+            }
 
             scenario.onActivity { a -> a.pageState = 2 }
             composeRule.waitForIdle()

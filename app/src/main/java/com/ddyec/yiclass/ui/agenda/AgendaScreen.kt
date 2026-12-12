@@ -6,9 +6,9 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -16,13 +16,12 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
@@ -55,6 +54,8 @@ fun AgendaScreen(
 ) {
     val cs = MaterialTheme.colorScheme
     val ext = LocalYIColors.current
+    val density = LocalDensity.current
+    val navBottomDp = with(density) { WindowInsets.navigationBars.getBottom(this).toDp() }
     val today = remember(zone) { LocalDate.now(zone) }
 
     val events = remember(items) {
@@ -65,180 +66,177 @@ fun AgendaScreen(
     val done = remember(events) { events.filter { it.done } }
     var filter by remember { mutableIntStateOf(0) } // 0=全部, 1=待完成, 2=已完成
 
-    Column(
+    LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .statusBarsPadding()
+            .statusBarsPadding(),
+        contentPadding = PaddingValues(
+            start = 16.dp,
+            end = 16.dp,
+            top = 32.dp,
+            bottom = navBottomDp + 92.dp
+        ),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Architectural Display Header
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 20.dp, end = 16.dp, top = 12.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "日程",
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = cs.onSurface
-                )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = when {
-                        events.isEmpty() -> "集中管理考试、自习与重要待办"
-                        done.isEmpty() -> "${open.size} 项待完成"
-                        else -> "${open.size} 项待完成 · ${done.size} 项已完成"
-                    },
-                    fontSize = 12.5.sp,
-                    color = cs.onSurfaceVariant
-                )
-            }
-            val addShape = RoundedCornerShape(14.dp)
-            Box(
+        // Generous editorial header with calm top breathing room
+        item(key = "header") {
+            Row(
                 modifier = Modifier
-                    .size(40.dp)
-                    .shadow(
-                        elevation = if (ext.isDark) 3.dp else 4.dp,
-                        shape = addShape,
-                        ambientColor = cs.primary.copy(alpha = 0.35f)
-                    )
-                    .clip(addShape)
-                    .background(
-                        Brush.linearGradient(
-                            listOf(lerpColor(cs.primary, Color.White, 0.14f), cs.primary)
-                        )
-                    )
-                    .springClickable(
-                        pressedScale = 0.90f,
-                        role = Role.Button,
-                        description = "新建日程",
-                        onClick = onAddEvent
-                    ),
-                contentAlignment = Alignment.Center
+                    .fillMaxWidth()
+                    .padding(start = 6.dp, end = 2.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_add),
-                    contentDescription = null,
-                    tint = cs.onPrimary,
-                    modifier = Modifier.size(21.dp)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "日程",
+                        style = MaterialTheme.typography.displaySmall,
+                        color = cs.onSurface
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = when {
+                            events.isEmpty() -> "集中管理考试、自习与重要待办"
+                            done.isEmpty() -> "${open.size} 项待完成"
+                            else -> "${open.size} 项待完成 · ${done.size} 项已完成"
+                        },
+                        fontSize = 13.sp,
+                        color = cs.onSurfaceVariant
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(cs.primary)
+                        .springClickable(
+                            pressedScale = 0.90f,
+                            role = Role.Button,
+                            description = "新建日程",
+                            onClick = onAddEvent
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_add),
+                        contentDescription = null,
+                        tint = cs.onPrimary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+        }
+
+        // Focus Progress Dashboard Hero Card
+        if (events.isNotEmpty()) {
+            item(key = "hero") {
+                FocusProgressCard(
+                    total = events.size,
+                    completed = done.size,
+                    nextEvent = open.firstOrNull(),
+                    onAddEvent = onAddEvent
                 )
             }
         }
 
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            // Focus Progress Dashboard Hero Card
-            if (events.isNotEmpty()) {
-                item(key = "hero") {
-                    FocusProgressCard(
-                        total = events.size,
-                        completed = done.size,
-                        nextEvent = open.firstOrNull(),
-                        onAddEvent = onAddEvent
-                    )
-                }
+        // Quiet box-free permission nudge
+        if (!notificationsEnabled || !exactAlarmEnabled) {
+            item(key = "perm") {
+                PermissionNudgeCard(
+                    notificationsEnabled = notificationsEnabled,
+                    onEnable = onRequestPermission
+                )
             }
+        }
 
-            // Compact non-intrusive permission nudge
-            if (!notificationsEnabled || !exactAlarmEnabled) {
-                item(key = "perm") {
-                    PermissionNudgeCard(
-                        notificationsEnabled = notificationsEnabled,
-                        onEnable = onRequestPermission
-                    )
-                }
+        if (events.isEmpty()) {
+            item(key = "empty") {
+                ExpressiveEmptyState(
+                    iconRes = R.drawable.ic_edit_calendar,
+                    title = "暂无日程安排",
+                    subtitle = "添加考试、自习、会议或待办事项，与课表共用冲突检测与准点提醒。",
+                    actionLabel = "新建日程",
+                    actionIcon = R.drawable.ic_add,
+                    onAction = onAddEvent
+                )
             }
-
-            if (events.isEmpty()) {
-                item(key = "empty") {
-                    ExpressiveEmptyState(
-                        iconRes = R.drawable.ic_edit_calendar,
-                        title = "暂无日程安排",
-                        subtitle = "添加考试、自习、会议或待办事项，与课表共用冲突检测与准点提醒。",
-                        actionLabel = "新建日程",
-                        actionIcon = R.drawable.ic_add,
-                        onAction = onAddEvent
+        } else {
+            // Animated Filter Chips
+            item(key = "filters") {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(top = 2.dp)
+                ) {
+                    val labels = listOf(
+                        "全部 ${events.size}",
+                        "待完成 ${open.size}",
+                        "已完成 ${done.size}"
                     )
-                }
-            } else {
-                // Animated Filter Chips
-                item(key = "filters") {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.padding(top = 2.dp)
-                    ) {
-                        val labels = listOf(
-                            "全部 ${events.size}",
-                            "待完成 ${open.size}",
-                            "已完成 ${done.size}"
-                        )
-                        labels.forEachIndexed { idx, label ->
-                            val on = filter == idx
-                            Surface(
-                                shape = CircleShape,
-                                color = if (on) cs.primary else cs.surfaceContainerLowest,
-                                border = if (on) null else BorderStroke(0.75.dp, ext.gridHairline),
-                                modifier = Modifier.springClickable(pressedScale = 0.94f) { filter = idx }
-                            ) {
-                                Text(
-                                    text = label,
-                                    fontSize = 12.sp,
-                                    fontWeight = if (on) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (on) cs.onPrimary else cs.onSurfaceVariant,
-                                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 6.dp)
-                                )
-                            }
+                    labels.forEachIndexed { idx, label ->
+                        val on = filter == idx
+                        Surface(
+                            shape = CircleShape,
+                            color = if (on) cs.primary else ext.cardSurface,
+                            border = if (on) null else BorderStroke(0.65.dp, ext.subtleDivider),
+                            modifier = Modifier.springClickable(pressedScale = 0.94f) { filter = idx }
+                        ) {
+                            Text(
+                                text = label,
+                                fontSize = 12.sp,
+                                fontWeight = if (on) FontWeight.Bold else FontWeight.Medium,
+                                color = if (on) cs.onPrimary else cs.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 13.dp, vertical = 6.dp)
+                            )
                         }
                     }
                 }
+            }
 
-                if ((filter == 0 || filter == 1) && open.isNotEmpty()) {
-                    item(key = "hdr_open") {
-                        Text(
-                            text = "待完成 · ${open.size}",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = cs.primary,
-                            modifier = Modifier.padding(start = 4.dp, top = 4.dp)
-                        )
-                    }
-                    itemsIndexed(open, key = { _, it -> "open_${it.id}" }) { idx, item ->
-                        AgendaTaskCard(
-                            item = item,
-                            today = today,
-                            index = idx,
-                            count = open.size,
-                            onToggle = { onToggleDone(item) },
-                            onClick = { onOpenDetail(item) }
-                        )
+            if ((filter == 0 || filter == 1) && open.isNotEmpty()) {
+                item(key = "hdr_open") {
+                    Text(
+                        text = "待完成 · ${open.size}",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = cs.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 8.dp, top = 4.dp)
+                    )
+                }
+                item(key = "grp_open") {
+                    SettingsGroupCard {
+                        open.forEachIndexed { idx, item ->
+                            AgendaTaskRow(
+                                item = item,
+                                today = today,
+                                showDivider = idx < open.lastIndex,
+                                onToggle = { onToggleDone(item) },
+                                onClick = { onOpenDetail(item) }
+                            )
+                        }
                     }
                 }
+            }
 
-                if ((filter == 0 || filter == 2) && done.isNotEmpty()) {
-                    item(key = "hdr_done") {
-                        Text(
-                            text = "已完成 · ${done.size}",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = cs.onSurfaceVariant,
-                            modifier = Modifier.padding(start = 4.dp, top = 6.dp)
-                        )
-                    }
-                    itemsIndexed(done, key = { _, it -> "done_${it.id}" }) { idx, item ->
-                        AgendaTaskCard(
-                            item = item,
-                            today = today,
-                            index = idx,
-                            count = done.size,
-                            onToggle = { onToggleDone(item) },
-                            onClick = { onOpenDetail(item) }
-                        )
+            if ((filter == 0 || filter == 2) && done.isNotEmpty()) {
+                item(key = "hdr_done") {
+                    Text(
+                        text = "已完成 · ${done.size}",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = cs.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 8.dp, top = 6.dp)
+                    )
+                }
+                item(key = "grp_done") {
+                    SettingsGroupCard {
+                        done.forEachIndexed { idx, item ->
+                            AgendaTaskRow(
+                                item = item,
+                                today = today,
+                                showDivider = idx < done.lastIndex,
+                                onToggle = { onToggleDone(item) },
+                                onClick = { onOpenDetail(item) }
+                            )
+                        }
                     }
                 }
             }
@@ -261,7 +259,7 @@ private fun FocusProgressCard(
         animationSpec = YIMotion.expressiveSpring(),
         label = "ringSweep"
     )
-    val shape = RoundedCornerShape(24.dp)
+    val shape = RoundedCornerShape(22.dp)
 
     Box(
         modifier = Modifier
@@ -270,24 +268,24 @@ private fun FocusProgressCard(
             .background(
                 Brush.linearGradient(
                     listOf(
-                        cs.primaryContainer.copy(alpha = if (ext.isDark) 0.72f else 0.65f),
-                        cs.surfaceContainerLowest
+                        cs.primaryContainer.copy(alpha = if (ext.isDark) 0.45f else 0.55f),
+                        ext.cardSurface
                     )
                 )
             )
-            .border(0.85.dp, cs.primary.copy(alpha = if (ext.isDark) 0.28f else 0.16f), shape)
-            .padding(16.dp)
+            .border(0.65.dp, ext.subtleDivider, shape)
+            .padding(18.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             // Animated Circular Progress Ring drawn via Canvas
             Box(
-                modifier = Modifier.size(64.dp),
+                modifier = Modifier.size(62.dp),
                 contentAlignment = Alignment.Center
             ) {
-                val trackColor = cs.primary.copy(alpha = if (ext.isDark) 0.20f else 0.15f)
+                val trackColor = cs.primary.copy(alpha = if (ext.isDark) 0.20f else 0.14f)
                 val arcColor = cs.primary
                 Canvas(modifier = Modifier.fillMaxSize()) {
-                    val strokePx = 6.5.dp.toPx()
+                    val strokePx = 6.dp.toPx()
                     val inset = strokePx / 2f
                     val arcSize = Size(size.width - strokePx, size.height - strokePx)
                     drawArc(
@@ -314,20 +312,20 @@ private fun FocusProgressCard(
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
                         text = "$completed/$total",
-                        fontSize = 14.5.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = cs.onPrimaryContainer,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = cs.onSurface,
                         style = TextStyle(fontFeatureSettings = "tnum")
                     )
                     Text(
                         text = "已完成",
                         fontSize = 9.5.sp,
-                        color = cs.onPrimaryContainer.copy(alpha = 0.72f)
+                        color = cs.onSurfaceVariant
                     )
                 }
             }
 
-            Spacer(Modifier.width(15.dp))
+            Spacer(Modifier.width(16.dp))
 
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -348,7 +346,7 @@ private fun FocusProgressCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(9.dp))
                 CompactPillButton(
                     text = "＋ 快速新建日程",
                     primary = false,
@@ -367,28 +365,33 @@ private fun PermissionNudgeCard(
     val cs = MaterialTheme.colorScheme
     val ext = LocalYIColors.current
     Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = cs.surfaceContainerLowest,
-        border = BorderStroke(0.75.dp, ext.gridHairline),
-        modifier = Modifier.fillMaxWidth()
+        shape = RoundedCornerShape(20.dp),
+        color = ext.cardSurface,
+        border = BorderStroke(0.65.dp, ext.subtleDivider),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onEnable)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+                .padding(horizontal = 18.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            SquircleIconBadge(
-                iconRes = if (!notificationsEnabled) R.drawable.ic_notifications else R.drawable.ic_alarm,
-                category = YICategory.AMBER,
-                size = 38.dp
+            Icon(
+                painter = painterResource(
+                    if (!notificationsEnabled) R.drawable.ic_notifications else R.drawable.ic_alarm
+                ),
+                contentDescription = null,
+                tint = cs.primary,
+                modifier = Modifier.size(20.dp)
             )
-            Spacer(Modifier.width(12.dp))
+            Spacer(Modifier.width(14.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = if (!notificationsEnabled) "通知权限未开启" else "精确提醒权限待开启",
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.Medium,
                     color = cs.onSurface
                 )
                 Spacer(Modifier.height(2.dp))
@@ -400,48 +403,52 @@ private fun PermissionNudgeCard(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            Spacer(Modifier.width(8.dp))
-            CompactPillButton(text = "去开启", primary = false, onClick = onEnable)
+            Spacer(Modifier.width(10.dp))
+            Text(
+                text = "去开启",
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = cs.primary
+            )
+            Spacer(Modifier.width(2.dp))
+            Icon(
+                painter = painterResource(R.drawable.ic_chevron_right),
+                contentDescription = null,
+                tint = cs.primary.copy(alpha = 0.72f),
+                modifier = Modifier.size(16.dp)
+            )
         }
     }
 }
 
 @Composable
-private fun AgendaTaskCard(
+private fun AgendaTaskRow(
     item: Item,
     today: LocalDate,
-    index: Int,
-    count: Int,
+    showDivider: Boolean,
     onToggle: () -> Unit,
     onClick: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
     val ext = LocalYIColors.current
     val tone = ext.course(item.color)
-    val shape = segmentedShape(index, count)
 
     val checkBg by animateColorAsState(
         targetValue = if (item.done) tone.accent else tone.accent.copy(alpha = 0.08f),
         label = "checkBg"
     )
 
-    Surface(
-        shape = shape,
-        color = cs.surfaceContainerLowest,
-        border = BorderStroke(0.7.dp, ext.gridHairline.copy(alpha = 0.75f)),
-        modifier = Modifier.fillMaxWidth(),
-        onClick = onClick
-    ) {
+    Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 14.dp),
+                .clickable(onClick = onClick)
+                .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // In-card tactile circular check button
             Box(
                 modifier = Modifier
-                    .size(32.dp)
+                    .size(30.dp)
                     .springClickable(
                         pressedScale = 0.84f,
                         role = Role.Checkbox,
@@ -452,10 +459,10 @@ private fun AgendaTaskCard(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(24.dp)
+                        .size(22.dp)
                         .clip(CircleShape)
                         .background(checkBg)
-                        .border(2.dp, tone.accent, CircleShape),
+                        .border(1.8.dp, tone.accent, CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
                     if (item.done) {
@@ -463,21 +470,21 @@ private fun AgendaTaskCard(
                             painter = painterResource(R.drawable.ic_check),
                             contentDescription = null,
                             tint = tone.onAccent,
-                            modifier = Modifier.size(14.dp)
+                            modifier = Modifier.size(13.dp)
                         )
                     }
                 }
             }
 
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(12.dp))
 
             Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = item.title,
-                        fontSize = 15.5.sp,
+                        fontSize = 15.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = cs.onSurface.copy(alpha = if (item.done) 0.52f else 1f),
+                        color = cs.onSurface.copy(alpha = if (item.done) 0.50f else 1f),
                         textDecoration = if (item.done) TextDecoration.LineThrough else TextDecoration.None,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
@@ -487,7 +494,7 @@ private fun AgendaTaskCard(
                     RelativeDatePill(item = item, today = today)
                 }
 
-                Spacer(Modifier.height(5.dp))
+                Spacer(Modifier.height(4.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
                         painter = painterResource(R.drawable.ic_schedule),
@@ -499,7 +506,7 @@ private fun AgendaTaskCard(
                     Text(
                         text = "${Schedule.time(item.start)}–${Schedule.time(item.end)}",
                         fontSize = 12.5.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        fontWeight = FontWeight.Medium,
                         color = if (item.done) cs.onSurfaceVariant else tone.accent,
                         style = TextStyle(fontFeatureSettings = "tnum")
                     )
@@ -525,6 +532,13 @@ private fun AgendaTaskCard(
                 }
             }
         }
+        if (showDivider) {
+            HorizontalDivider(
+                modifier = Modifier.padding(start = 58.dp, end = 16.dp),
+                thickness = 0.6.dp,
+                color = ext.subtleDivider
+            )
+        }
     }
 }
 
@@ -536,14 +550,14 @@ private fun RelativeDatePill(item: Item, today: LocalDate) {
     val parsed = runCatching { LocalDate.parse(item.date) }.getOrNull() ?: return
     val diff = ChronoUnit.DAYS.between(today, parsed)
     val (label, bg, fg) = when {
-        item.done -> Triple("${parsed.monthValue}月${parsed.dayOfMonth}日", cs.surfaceContainerLow, cs.onSurfaceVariant)
+        item.done -> Triple("${parsed.monthValue}月${parsed.dayOfMonth}日", cs.surfaceContainer, cs.onSurfaceVariant)
         diff < 0 -> Triple("已过期", cs.errorContainer, cs.onErrorContainer)
         diff == 0L -> Triple("今天", cs.primaryContainer, cs.onPrimaryContainer)
         diff == 1L -> {
             val em = ext.category(YICategory.EMERALD)
             Triple("明天", em.bg, em.fg)
         }
-        else -> Triple("${parsed.monthValue}月${parsed.dayOfMonth}日", cs.surfaceContainerLow, cs.onSurfaceVariant)
+        else -> Triple("${parsed.monthValue}月${parsed.dayOfMonth}日", cs.surfaceContainer, cs.onSurfaceVariant)
     }
     PillBadge(
         text = label,

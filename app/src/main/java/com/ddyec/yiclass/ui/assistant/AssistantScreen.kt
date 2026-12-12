@@ -41,7 +41,6 @@ import com.ddyec.yiclass.ai.AssistantClient
 import com.ddyec.yiclass.data.AssistantHistoryStore
 import com.ddyec.yiclass.ui.components.*
 import com.ddyec.yiclass.ui.theme.LocalYIColors
-import com.ddyec.yiclass.ui.theme.YICategory
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -84,8 +83,8 @@ fun AssistantOverlay(
         }
     }
 
-    val glassBg = if (ext.isDark) Color(0xE8161E2F) else Color(0xF5FFFFFF)
-    val glassStroke = if (ext.isDark) Color(0xFF2B3850) else Color(0xFFDCE3F1)
+    val glassBg = ext.cardSurface.copy(alpha = if (ext.isDark) 0.90f else 0.95f)
+    val glassStroke = ext.dockBorder
 
     Box(
         modifier = Modifier
@@ -97,18 +96,18 @@ fun AssistantOverlay(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
-                .padding(top = 8.dp)
+                .padding(top = 18.dp)
                 .clip(sheetShape)
-                .background(if (ext.isDark) Color(0xFF0B101B) else Color(0xFFF3F6FC))
+                .background(cs.surface)
         ) {
-            // Ethereal Multi-Orb Ambient Aurora Backdrop
+            // Ethereal Multi-Orb Ambient Aurora Backdrop (harmonizes with Dynamic Color)
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val w = size.width
                 val h = size.height
                 drawRect(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            ext.ambientPrimary.copy(alpha = if (ext.isDark) 0.22f else 0.12f),
+                            ext.ambientPrimary.copy(alpha = if (ext.isDark) 0.18f else 0.10f),
                             Color.Transparent
                         ),
                         center = Offset(w * 0.2f, h * 0.12f),
@@ -118,7 +117,7 @@ fun AssistantOverlay(
                 drawRect(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            ext.ambientSecondary.copy(alpha = if (ext.isDark) 0.16f else 0.08f),
+                            ext.ambientSecondary.copy(alpha = if (ext.isDark) 0.13f else 0.07f),
                             Color.Transparent
                         ),
                         center = Offset(w * 0.85f, h * 0.42f),
@@ -128,7 +127,7 @@ fun AssistantOverlay(
                 drawRect(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            ext.category(YICategory.EMERALD).fg.copy(alpha = if (ext.isDark) 0.11f else 0.05f),
+                            cs.primary.copy(alpha = if (ext.isDark) 0.08f else 0.04f),
                             Color.Transparent
                         ),
                         center = Offset(w * 0.25f, h * 0.88f),
@@ -143,14 +142,14 @@ fun AssistantOverlay(
                     .navigationBarsPadding()
                     .imePadding()
             ) {
-                // Grabber pill
+                // Grabber pill with generous top breathing room
                 Box(
                     modifier = Modifier
-                        .padding(top = 8.dp)
+                        .padding(top = 12.dp)
                         .width(36.dp)
                         .height(4.dp)
                         .clip(CircleShape)
-                        .background(cs.onSurfaceVariant.copy(alpha = 0.36f))
+                        .background(cs.onSurfaceVariant.copy(alpha = 0.34f))
                         .align(Alignment.CenterHorizontally)
                 )
 
@@ -158,7 +157,7 @@ fun AssistantOverlay(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                        .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Surface(
@@ -538,39 +537,15 @@ private fun AssistantEmptyStage(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
-        Box(
-            modifier = Modifier
-                .size(82.dp)
-                .shadow(
-                    elevation = if (ext.isDark) 6.dp else 8.dp,
-                    shape = RoundedCornerShape(26.dp),
-                    ambientColor = cs.primary.copy(alpha = 0.25f)
-                )
-                .clip(RoundedCornerShape(26.dp))
-                .background(
-                    Brush.linearGradient(
-                        listOf(
-                            cs.primaryContainer.copy(alpha = if (ext.isDark) 0.9f else 0.95f),
-                            glassBg
-                        )
-                    )
-                )
-                .border(
-                    1.dp,
-                    cs.primary.copy(alpha = if (ext.isDark) 0.35f else 0.22f),
-                    RoundedCornerShape(26.dp)
-                ),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                painterResource(R.drawable.ic_book),
-                contentDescription = null,
-                tint = cs.primary,
-                modifier = Modifier.size(42.dp)
-            )
-        }
+        // Pure, frameless YIClass AI mark sitting directly over the soft aurora backdrop
+        Icon(
+            painter = painterResource(R.drawable.ic_book),
+            contentDescription = "YIClass AI",
+            tint = cs.primary,
+            modifier = Modifier.size(58.dp)
+        )
 
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(22.dp))
         Text(
             text = "我们应该安排什么？",
             fontSize = 23.sp,
@@ -834,24 +809,24 @@ private fun AssistantHistorySheetContent(
         if (archive.conversations.isEmpty()) {
             Text("暂无历史对话", fontSize = 13.5.sp, color = cs.onSurfaceVariant, modifier = Modifier.padding(vertical = 6.dp))
         } else {
-            archive.conversations.forEachIndexed { idx, c ->
-                val time = Instant.ofEpochMilli(c.updatedAt).atZone(zone).format(HISTORY_FMT)
-                SegmentedSettingRow(
-                    iconRes = R.drawable.ic_book,
-                    category = YICategory.BLUE,
-                    title = if (c.title.isNullOrEmpty()) "新对话" else c.title,
-                    subtitle = time,
-                    index = idx,
-                    count = archive.conversations.size,
-                    onClick = { onOpenConversation(c) }
-                ) {
-                    IconButton(onClick = { onDeleteConversation(c.id) }) {
-                        Icon(
-                            painterResource(R.drawable.ic_delete),
-                            "删除对话",
-                            tint = cs.onSurfaceVariant.copy(alpha = 0.7f),
-                            modifier = Modifier.size(18.dp)
-                        )
+            SettingsGroupCard {
+                archive.conversations.forEachIndexed { idx, c ->
+                    val time = Instant.ofEpochMilli(c.updatedAt).atZone(zone).format(HISTORY_FMT)
+                    CleanSettingRow(
+                        iconRes = R.drawable.ic_book,
+                        title = if (c.title.isNullOrEmpty()) "新对话" else c.title,
+                        subtitle = time,
+                        showDivider = idx < archive.conversations.lastIndex,
+                        onClick = { onOpenConversation(c) }
+                    ) {
+                        IconButton(onClick = { onDeleteConversation(c.id) }) {
+                            Icon(
+                                painterResource(R.drawable.ic_delete),
+                                "删除对话",
+                                tint = cs.onSurfaceVariant.copy(alpha = 0.7f),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -863,19 +838,24 @@ private fun AssistantHistorySheetContent(
         if (archive.revisions.isEmpty()) {
             Text("暂无恢复记录", fontSize = 13.5.sp, color = cs.onSurfaceVariant, modifier = Modifier.padding(vertical = 6.dp))
         } else {
-            archive.revisions.forEachIndexed { idx, rev ->
-                val sub = Instant.ofEpochMilli(rev.createdAt).atZone(zone).format(HISTORY_FMT) +
-                    " · ${rev.items.size} 项安排"
-                SegmentedSettingRow(
-                    iconRes = R.drawable.ic_restore,
-                    category = YICategory.TEAL,
-                    title = "${rev.title} · 更改前",
-                    subtitle = sub,
-                    index = idx,
-                    count = archive.revisions.size,
-                    onClick = { confirmRev = rev }
-                ) {
-                    PillBadge("恢复", cs.primaryContainer, cs.onPrimaryContainer, fontSize = 11.5.sp)
+            SettingsGroupCard {
+                archive.revisions.forEachIndexed { idx, rev ->
+                    val sub = Instant.ofEpochMilli(rev.createdAt).atZone(zone).format(HISTORY_FMT) +
+                        " · ${rev.items.size} 项安排"
+                    CleanSettingRow(
+                        iconRes = R.drawable.ic_restore,
+                        title = "${rev.title} · 更改前",
+                        subtitle = sub,
+                        showDivider = idx < archive.revisions.lastIndex,
+                        onClick = { confirmRev = rev }
+                    ) {
+                        Text(
+                            text = "恢复",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = cs.primary
+                        )
+                    }
                 }
             }
         }
