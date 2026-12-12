@@ -3,19 +3,23 @@
 package com.ddyec.yiclass.ui.assistant
 
 import android.graphics.Bitmap
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -28,8 +32,13 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.isTraversalGroup
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -41,6 +50,7 @@ import com.ddyec.yiclass.ai.AssistantClient
 import com.ddyec.yiclass.data.AssistantHistoryStore
 import com.ddyec.yiclass.ui.components.*
 import com.ddyec.yiclass.ui.theme.LocalYIColors
+import com.ddyec.yiclass.ui.theme.YIMotion
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -85,21 +95,77 @@ fun AssistantOverlay(
 
     val glassBg = ext.cardSurface.copy(alpha = if (ext.isDark) 0.90f else 0.95f)
     val glassStroke = ext.dockBorder
+    val density = LocalDensity.current
+    val dismissThresholdPx = with(density) { 110.dp.toPx() }
+    var rawDragY by remember { mutableFloatStateOf(0f) }
+    var draggingSheet by remember { mutableStateOf(false) }
+    val sheetOffsetY by animateFloatAsState(
+        targetValue = if (draggingSheet) rawDragY else 0f,
+        animationSpec = YIMotion.expressiveSpring(),
+        label = "assistantDragY"
+    )
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.24f))
+            .semantics { isTraversalGroup = true }
     ) {
+        // Layer 1: Scrim & full-screen touch/scroll shield — intercepts ALL stray pointer/drag
+        // events so touches and vertical/horizontal swipes NEVER pass through to underlying screens.
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.24f))
+                .pointerInput(onClose) {
+                    val slop = viewConfiguration.touchSlop
+                    awaitPointerEventScope {
+                        while (true) {
+                            val ev0 = awaitPointerEvent()
+                            val down = ev0.changes.firstOrNull { it.pressed } ?: continue
+                            val startPos = down.position
+                            ev0.changes.forEach { it.consume() }
+                            var moved = false
+                            while (true) {
+                                val ev = awaitPointerEvent()
+                                ev.changes.forEach { it.consume() }
+                                val active = ev.changes.firstOrNull { it.id == down.id }
+                                if (active == null || !active.pressed) {
+                                    if (!moved) onClose()
+                                    break
+                                }
+                                if ((active.position - startPos).getDistance() > slop) {
+                                    moved = true
+                                }
+                            }
+                        }
+                    }
+                }
+        )
+
         val sheetShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
                 .padding(top = 18.dp)
+                .graphicsLayer { translationY = sheetOffsetY.coerceAtLeast(0f) }
                 .clip(sheetShape)
                 .background(cs.surface)
         ) {
+            // Sheet-level sibling touch/scroll absorber (sits BEHIND sheet children so interactive
+            // controls & LazyColumn work undisturbed, while any unhit area absorbs every pointer event)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                awaitPointerEvent().changes.forEach { it.consume() }
+                            }
+                        }
+                    }
+            )
+
             // Ethereal Multi-Orb Ambient Aurora Backdrop (harmonizes with Dynamic Color)
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val w = size.width
@@ -142,24 +208,51 @@ fun AssistantOverlay(
                     .navigationBarsPadding()
                     .imePadding()
             ) {
-                // Grabber pill with generous top breathing room
-                Box(
-                    modifier = Modifier
-                        .padding(top = 12.dp)
-                        .width(36.dp)
-                        .height(4.dp)
-                        .clip(CircleShape)
-                        .background(cs.onSurfaceVariant.copy(alpha = 0.34f))
-                        .align(Alignment.CenterHorizontally)
-                )
-
-                // Frosted floating top controls
-                Row(
+                // Pull-down-to-dismiss header zone (grabber + top controls)
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .pointerInput(onClose, dismissThresholdPx) {
+                            detectVerticalDragGestures(
+                                onDragStart = {
+                                    draggingSheet = true
+                                    rawDragY = 0f
+                                },
+                                onVerticalDrag = { change, dragAmount ->
+                                    change.consume()
+                                    rawDragY = (rawDragY + dragAmount).coerceAtLeast(0f)
+                                },
+                                onDragEnd = {
+                                    val shouldClose = rawDragY > dismissThresholdPx
+                                    draggingSheet = false
+                                    rawDragY = 0f
+                                    if (shouldClose) onClose()
+                                },
+                                onDragCancel = {
+                                    draggingSheet = false
+                                    rawDragY = 0f
+                                }
+                            )
+                        }
                 ) {
+                    // Grabber pill with generous top breathing room
+                    Box(
+                        modifier = Modifier
+                            .padding(top = 12.dp)
+                            .width(36.dp)
+                            .height(4.dp)
+                            .clip(CircleShape)
+                            .background(cs.onSurfaceVariant.copy(alpha = 0.34f))
+                            .align(Alignment.CenterHorizontally)
+                    )
+
+                    // Frosted floating top controls
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                     Surface(
                         shape = CircleShape,
                         color = glassBg,
@@ -274,6 +367,7 @@ fun AssistantOverlay(
                             }
                         }
                     }
+                }
                 }
 
                 // Main Content Stage
@@ -533,7 +627,8 @@ private fun AssistantEmptyStage(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 22.dp),
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 22.dp, vertical = 16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {

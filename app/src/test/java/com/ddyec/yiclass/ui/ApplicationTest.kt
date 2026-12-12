@@ -11,6 +11,11 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.swipeUp
 import androidx.test.core.app.ActivityScenario
 import com.ddyec.yiclass.R
 import com.ddyec.yiclass.core.Item
@@ -99,6 +104,63 @@ class ApplicationTest {
                 color = r[7] as Int
             }
         }.toMutableList()
+    }
+
+    @Test
+    fun assistantDrawerBlocksTouchAndScrollPassThroughToUnderlyingScreens() {
+        val settings = Settings(context)
+        settings.put("term", "2026-08-31")
+        Store(context).use { db -> db.replace(0, sampleSchedule()) }
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            // 1. On Week Grid: open Assistant and perform horizontal + vertical swipes;
+            // underlying displayed Monday must NOT shift weeks!
+            val initialMonday = LocalDate.of(2026, 11, 9)
+            scenario.onActivity { a ->
+                a.pageState = 0
+                a.modeState = 0
+                a.selectedDateState = initialMonday
+                a.mondayState = initialMonday
+                a.showAssistantState = true
+            }
+            composeRule.waitForIdle()
+            composeRule.onNodeWithText("我们应该安排什么？").assertIsDisplayed()
+
+            composeRule.onRoot().performTouchInput { swipeLeft() }
+            composeRule.onRoot().performTouchInput { swipeUp() }
+            composeRule.waitForIdle()
+
+            scenario.onActivity { a ->
+                assertEquals("Swipe on Assistant leaked to Week Grid!", initialMonday, a.mondayState)
+                assertTrue(a.showAssistantState)
+            }
+
+            // 2. On scrollable Settings screen: open Assistant and swipe up repeatedly;
+            // Settings top header "设置" must stay at top (not scrolled away behind Assistant)!
+            scenario.onActivity { a ->
+                a.pageState = 2
+                a.showAssistantState = true
+            }
+            composeRule.waitForIdle()
+            repeat(3) {
+                composeRule.onRoot().performTouchInput { swipeUp() }
+            }
+            composeRule.waitForIdle()
+            scenario.onActivity { a -> a.showAssistantState = false }
+            composeRule.waitForIdle()
+            composeRule.onNodeWithText("外观").assertIsDisplayed()
+
+            // 3. Pulling down on top header dismisses Assistant cleanly
+            scenario.onActivity { a -> a.showAssistantState = true }
+            composeRule.waitForIdle()
+            composeRule.onNodeWithText("V4.1 Flash").performTouchInput {
+                swipeDown(startY = centerY, endY = centerY + 320f)
+            }
+            composeRule.waitForIdle()
+            scenario.onActivity { a ->
+                assertFalse("Pull-down on Assistant header should dismiss drawer", a.showAssistantState)
+            }
+        }
     }
 
     @Test
