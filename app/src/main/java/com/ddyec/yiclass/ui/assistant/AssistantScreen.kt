@@ -1,0 +1,898 @@
+@file:OptIn(ExperimentalMaterial3Api::class)
+
+package com.ddyec.yiclass.ui.assistant
+
+import android.graphics.Bitmap
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.ddyec.yiclass.R
+import com.ddyec.yiclass.ai.AssistantClient
+import com.ddyec.yiclass.data.AssistantHistoryStore
+import com.ddyec.yiclass.ui.components.*
+import com.ddyec.yiclass.ui.theme.LocalYIColors
+import com.ddyec.yiclass.ui.theme.YICategory
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
+private val HISTORY_FMT = DateTimeFormatter.ofPattern("MM-dd HH:mm")
+
+@Composable
+fun AssistantOverlay(
+    modelBadge: String,
+    messages: List<AssistantHistoryStore.Message>,
+    busy: Boolean,
+    pendingAttachment: AssistantClient.Attachment?,
+    pendingThumbnail: Bitmap?,
+    lastUndoMessageIndex: Int,
+    canUndo: Boolean,
+    archive: AssistantHistoryStore.Archive,
+    zone: ZoneId,
+    onClose: () -> Unit,
+    onOpenModelConfig: () -> Unit,
+    onNewChat: () -> Unit,
+    onOpenConversation: (AssistantHistoryStore.Conversation) -> Unit,
+    onDeleteConversation: (String) -> Unit,
+    onRestoreRevision: (AssistantHistoryStore.Revision) -> Unit,
+    onPickImage: () -> Unit,
+    onPickFile: () -> Unit,
+    onClearAttachment: () -> Unit,
+    onSend: (String) -> Unit,
+    onCancelBusy: () -> Unit,
+    onUndoLastChange: () -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    val ext = LocalYIColors.current
+    var inputText by remember { mutableStateOf("") }
+    var showHistory by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
+
+    LaunchedEffect(messages.size, busy) {
+        if (messages.isNotEmpty()) {
+            listState.animateScrollToItem((messages.size - 1).coerceAtLeast(0))
+        }
+    }
+
+    val glassBg = if (ext.isDark) Color(0xE8161E2F) else Color(0xF5FFFFFF)
+    val glassStroke = if (ext.isDark) Color(0xFF2B3850) else Color(0xFFDCE3F1)
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.24f))
+    ) {
+        val sheetShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .padding(top = 8.dp)
+                .clip(sheetShape)
+                .background(if (ext.isDark) Color(0xFF0B101B) else Color(0xFFF3F6FC))
+        ) {
+            // Ethereal Multi-Orb Ambient Aurora Backdrop
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val w = size.width
+                val h = size.height
+                drawRect(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            ext.ambientPrimary.copy(alpha = if (ext.isDark) 0.22f else 0.12f),
+                            Color.Transparent
+                        ),
+                        center = Offset(w * 0.2f, h * 0.12f),
+                        radius = w * 0.9f
+                    )
+                )
+                drawRect(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            ext.ambientSecondary.copy(alpha = if (ext.isDark) 0.16f else 0.08f),
+                            Color.Transparent
+                        ),
+                        center = Offset(w * 0.85f, h * 0.42f),
+                        radius = w * 0.78f
+                    )
+                )
+                drawRect(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            ext.category(YICategory.EMERALD).fg.copy(alpha = if (ext.isDark) 0.11f else 0.05f),
+                            Color.Transparent
+                        ),
+                        center = Offset(w * 0.25f, h * 0.88f),
+                        radius = w * 0.75f
+                    )
+                )
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .navigationBarsPadding()
+                    .imePadding()
+            ) {
+                // Grabber pill
+                Box(
+                    modifier = Modifier
+                        .padding(top = 8.dp)
+                        .width(36.dp)
+                        .height(4.dp)
+                        .clip(CircleShape)
+                        .background(cs.onSurfaceVariant.copy(alpha = 0.36f))
+                        .align(Alignment.CenterHorizontally)
+                )
+
+                // Frosted floating top controls
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = glassBg,
+                        border = BorderStroke(0.9.dp, glassStroke),
+                        shadowElevation = 2.dp,
+                        modifier = Modifier
+                            .size(42.dp)
+                            .springClickable(
+                                pressedScale = 0.91f,
+                                description = "关闭助手",
+                                onClick = onClose
+                            )
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                painterResource(R.drawable.ic_close),
+                                contentDescription = null,
+                                tint = cs.primary,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier.weight(1f),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = glassBg,
+                            border = BorderStroke(0.9.dp, glassStroke),
+                            shadowElevation = 1.5.dp,
+                            modifier = Modifier.springClickable(
+                                pressedScale = 0.95f,
+                                description = "切换 AI 模型",
+                                onClick = onOpenModelConfig
+                            )
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    painterResource(R.drawable.ic_auto_awesome),
+                                    contentDescription = null,
+                                    tint = cs.primary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    text = modelBadge,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = cs.onSurface,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+
+                    Surface(
+                        shape = CircleShape,
+                        color = glassBg,
+                        border = BorderStroke(0.9.dp, glassStroke),
+                        shadowElevation = 2.dp,
+                        modifier = Modifier.height(42.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .springClickable(
+                                        pressedScale = 0.90f,
+                                        description = "新对话",
+                                        onClick = {
+                                            inputText = ""
+                                            onNewChat()
+                                        }
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    painterResource(R.drawable.ic_new_chat),
+                                    contentDescription = null,
+                                    tint = cs.primary,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .alpha(if (busy) 0.35f else 1f)
+                                    .springClickable(
+                                        enabled = !busy,
+                                        pressedScale = 0.90f,
+                                        description = "历史记录",
+                                        onClick = { showHistory = true }
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    painterResource(R.drawable.ic_history),
+                                    contentDescription = null,
+                                    tint = cs.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Main Content Stage
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                ) {
+                    if (messages.isEmpty() && !busy) {
+                        AssistantEmptyStage(
+                            glassBg = glassBg,
+                            glassStroke = glassStroke,
+                            onPickSuggestion = { prompt ->
+                                if (prompt == "__PICK_IMAGE__") onPickImage()
+                                else inputText = prompt
+                            }
+                        )
+                    } else {
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            itemsIndexed(messages) { idx, msg ->
+                                MessageBubble(
+                                    msg = msg,
+                                    glassBg = glassBg,
+                                    glassStroke = glassStroke,
+                                    showUndo = canUndo && idx == lastUndoMessageIndex,
+                                    onUndo = onUndoLastChange
+                                )
+                            }
+                            if (busy) {
+                                item(key = "busy") {
+                                    Surface(
+                                        shape = RoundedCornerShape(18.dp),
+                                        color = glassBg,
+                                        border = BorderStroke(0.9.dp, glassStroke),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(20.dp),
+                                                strokeWidth = 2.5.dp
+                                            )
+                                            Spacer(Modifier.width(12.dp))
+                                            Text(
+                                                text = "正在整理课表方案…",
+                                                fontSize = 13.5.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                color = cs.onSurface,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Text(
+                                                text = "取消",
+                                                fontSize = 13.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = cs.primary,
+                                                modifier = Modifier.clickable { onCancelBusy() }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Floating Frosted Glass Composer
+                Surface(
+                    shape = RoundedCornerShape(26.dp),
+                    color = glassBg,
+                    border = BorderStroke(0.95.dp, glassStroke),
+                    shadowElevation = if (ext.isDark) 4.dp else 6.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .padding(top = 6.dp, bottom = 14.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(
+                            start = 16.dp,
+                            end = 12.dp,
+                            top = 13.dp,
+                            bottom = 10.dp
+                        )
+                    ) {
+                        if (pendingAttachment != null) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 8.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(cs.surfaceContainerLow)
+                                    .border(0.75.dp, cs.outlineVariant, RoundedCornerShape(12.dp))
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (pendingThumbnail != null) {
+                                    Image(
+                                        bitmap = pendingThumbnail.asImageBitmap(),
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(24.dp)
+                                            .clip(RoundedCornerShape(6.dp))
+                                    )
+                                } else {
+                                    Icon(
+                                        painterResource(R.drawable.ic_document),
+                                        null,
+                                        tint = cs.primary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                val lbl = if (pendingAttachment.base64Image() != null) {
+                                    "已附截图 · ${pendingAttachment.name()}"
+                                } else pendingAttachment.name()
+                                Text(
+                                    text = lbl,
+                                    fontSize = 12.5.sp,
+                                    color = cs.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = "移除",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = cs.primary,
+                                    modifier = Modifier
+                                        .padding(start = 8.dp)
+                                        .clickable { onClearAttachment() }
+                                )
+                            }
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 8.dp)
+                        ) {
+                            if (inputText.isEmpty()) {
+                                Text(
+                                    text = "说说你的安排...",
+                                    fontSize = 15.5.sp,
+                                    color = cs.onSurfaceVariant.copy(alpha = 0.62f)
+                                )
+                            }
+                            BasicTextField(
+                                value = inputText,
+                                onValueChange = { inputText = it },
+                                textStyle = TextStyle(color = cs.onSurface, fontSize = 15.5.sp, lineHeight = 22.sp),
+                                cursorBrush = SolidColor(cs.primary),
+                                maxLines = 5,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            ComposerChip(
+                                iconRes = R.drawable.ic_photo,
+                                label = "截图",
+                                enabled = !busy,
+                                onClick = onPickImage
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            ComposerChip(
+                                iconRes = R.drawable.ic_document,
+                                label = "文件",
+                                enabled = !busy,
+                                onClick = onPickFile
+                            )
+                            Spacer(Modifier.weight(1f))
+
+                            val canSend = !busy && (inputText.isNotBlank() || pendingAttachment != null)
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .alpha(if (canSend) 1f else if (ext.isDark) 0.34f else 0.24f)
+                                    .clip(CircleShape)
+                                    .background(cs.primary)
+                                    .springClickable(
+                                        enabled = canSend,
+                                        pressedScale = 0.88f,
+                                        description = "发送",
+                                        onClick = {
+                                            val toSend = inputText.trim()
+                                            inputText = ""
+                                            onSend(toSend)
+                                        }
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    painterResource(R.drawable.ic_arrow_up),
+                                    contentDescription = null,
+                                    tint = cs.onPrimary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showHistory) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showHistory = false },
+            sheetState = sheetState,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            containerColor = cs.surface
+        ) {
+            AssistantHistorySheetContent(
+                archive = archive,
+                zone = zone,
+                onNewChat = {
+                    showHistory = false
+                    inputText = ""
+                    onNewChat()
+                },
+                onOpenConversation = { conv ->
+                    showHistory = false
+                    onOpenConversation(conv)
+                },
+                onDeleteConversation = onDeleteConversation,
+                onRestoreRevision = { rev ->
+                    showHistory = false
+                    onRestoreRevision(rev)
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun AssistantEmptyStage(
+    glassBg: Color,
+    glassStroke: Color,
+    onPickSuggestion: (String) -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    val ext = LocalYIColors.current
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 22.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Box(
+            modifier = Modifier
+                .size(82.dp)
+                .shadow(
+                    elevation = if (ext.isDark) 6.dp else 8.dp,
+                    shape = RoundedCornerShape(26.dp),
+                    ambientColor = cs.primary.copy(alpha = 0.25f)
+                )
+                .clip(RoundedCornerShape(26.dp))
+                .background(
+                    Brush.linearGradient(
+                        listOf(
+                            cs.primaryContainer.copy(alpha = if (ext.isDark) 0.9f else 0.95f),
+                            glassBg
+                        )
+                    )
+                )
+                .border(
+                    1.dp,
+                    cs.primary.copy(alpha = if (ext.isDark) 0.35f else 0.22f),
+                    RoundedCornerShape(26.dp)
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                painterResource(R.drawable.ic_book),
+                contentDescription = null,
+                tint = cs.primary,
+                modifier = Modifier.size(42.dp)
+            )
+        }
+
+        Spacer(Modifier.height(20.dp))
+        Text(
+            text = "我们应该安排什么？",
+            fontSize = 23.sp,
+            fontWeight = FontWeight.ExtraBold,
+            color = cs.onSurface,
+            textAlign = TextAlign.Center
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = "自然语言查课调课，或附带课表截图 / PDF 智能整理",
+            fontSize = 13.sp,
+            color = cs.onSurfaceVariant,
+            textAlign = TextAlign.Center
+        )
+        Spacer(Modifier.height(26.dp))
+
+        val prompts = listOf(
+            Triple(R.drawable.ic_today, "查看明日课程", "明天有什么课？帮我按时间列出来"),
+            Triple(R.drawable.ic_event_available, "检查时间冲突", "帮我检查本周课表有没有时间冲突"),
+            Triple(R.drawable.ic_edit_calendar, "快速添加自习", "帮我在周五晚上 19:00-21:00 加一节自习日程"),
+            Triple(R.drawable.ic_photo, "识别课表截图", "__PICK_IMAGE__")
+        )
+        for (r in 0 until 2) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                for (c in 0 until 2) {
+                    val (iconRes, label, prompt) = prompts[r * 2 + c]
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = glassBg,
+                        border = BorderStroke(0.9.dp, glassStroke),
+                        shadowElevation = if (ext.isDark) 1.dp else 2.dp,
+                        modifier = Modifier
+                            .weight(1f)
+                            .springClickable(pressedScale = 0.95f) { onPickSuggestion(prompt) }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 13.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                painterResource(iconRes),
+                                contentDescription = null,
+                                tint = cs.primary,
+                                modifier = Modifier.size(17.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = label,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = cs.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MessageBubble(
+    msg: AssistantHistoryStore.Message,
+    glassBg: Color,
+    glassStroke: Color,
+    showUndo: Boolean,
+    onUndo: () -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    val ext = LocalYIColors.current
+    val isUser = msg.role == "user"
+
+    Box(
+        modifier = Modifier.fillMaxWidth(),
+        contentAlignment = if (isUser) Alignment.CenterEnd else Alignment.CenterStart
+    ) {
+        val bubbleShape = if (isUser) {
+            RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp)
+        } else {
+            RoundedCornerShape(20.dp, 20.dp, 20.dp, 6.dp)
+        }
+        val bg = if (isUser) {
+            if (ext.isDark) cs.primaryContainer else cs.primary
+        } else glassBg
+        val fg = if (isUser) {
+            if (ext.isDark) cs.onPrimaryContainer else cs.onPrimary
+        } else cs.onSurface
+
+        Surface(
+            shape = bubbleShape,
+            color = bg,
+            border = if (isUser) null else BorderStroke(0.9.dp, glassStroke),
+            shadowElevation = if (isUser) 2.dp else 1.dp,
+            modifier = Modifier.padding(
+                start = if (isUser) 44.dp else 0.dp,
+                end = if (isUser) 0.dp else 22.dp
+            )
+        ) {
+            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp)) {
+                if (!msg.attachmentLabel.isNullOrEmpty()) {
+                    Text(
+                        text = msg.attachmentLabel,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (isUser) fg.copy(alpha = 0.85f) else cs.primary
+                    )
+                    Spacer(Modifier.height(4.dp))
+                }
+                Text(
+                    text = msg.content,
+                    fontSize = 14.5.sp,
+                    lineHeight = 21.sp,
+                    color = fg
+                )
+
+                if (!isUser && !msg.summaryLines.isNullOrEmpty()) {
+                    Spacer(Modifier.height(10.dp))
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(cs.surfaceContainerLow)
+                            .border(0.75.dp, ext.gridHairline, RoundedCornerShape(14.dp))
+                            .padding(horizontal = 11.dp, vertical = 9.dp)
+                    ) {
+                        Text(
+                            text = "已应用课表变更",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = cs.primary
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        msg.summaryLines.forEach { line ->
+                            Text(
+                                text = "• $line",
+                                fontSize = 12.5.sp,
+                                color = cs.onSurface,
+                                modifier = Modifier.padding(vertical = 1.5.dp)
+                            )
+                        }
+                    }
+
+                    if (!msg.conflicts.isNullOrEmpty()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = "时间冲突：\n" + msg.conflicts.joinToString("\n"),
+                            fontSize = 12.5.sp,
+                            color = cs.onErrorContainer,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(cs.errorContainer)
+                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                        )
+                    }
+
+                    if (showUndo) {
+                        Spacer(Modifier.height(10.dp))
+                        Surface(
+                            shape = CircleShape,
+                            color = cs.surfaceContainerLow,
+                            border = BorderStroke(0.85.dp, cs.outlineVariant),
+                            modifier = Modifier.springClickable(pressedScale = 0.94f, onClick = onUndo)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    painterResource(R.drawable.ic_restore),
+                                    null,
+                                    tint = cs.primary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    text = "撤销本次修改",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = cs.onSurface
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ComposerChip(
+    iconRes: Int,
+    label: String,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier
+            .clip(CircleShape)
+            .springClickable(enabled = enabled, pressedScale = 0.94f, onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            painterResource(iconRes),
+            contentDescription = null,
+            tint = cs.primary,
+            modifier = Modifier.size(18.dp)
+        )
+        Spacer(Modifier.width(5.dp))
+        Text(
+            text = label,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Medium,
+            color = cs.primary
+        )
+    }
+}
+
+@Composable
+private fun AssistantHistorySheetContent(
+    archive: AssistantHistoryStore.Archive,
+    zone: ZoneId,
+    onNewChat: () -> Unit,
+    onOpenConversation: (AssistantHistoryStore.Conversation) -> Unit,
+    onDeleteConversation: (String) -> Unit,
+    onRestoreRevision: (AssistantHistoryStore.Revision) -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    var confirmRev by remember { mutableStateOf<AssistantHistoryStore.Revision?>(null) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(horizontal = 18.dp)
+            .padding(bottom = 24.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            Text(
+                text = "历史记录",
+                style = MaterialTheme.typography.headlineSmall,
+                color = cs.onSurface,
+                modifier = Modifier.weight(1f)
+            )
+            CompactPillButton("新对话", primary = false, onClick = onNewChat)
+        }
+        Spacer(Modifier.height(12.dp))
+
+        Text("对话记录", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = cs.onSurfaceVariant)
+        Spacer(Modifier.height(6.dp))
+        if (archive.conversations.isEmpty()) {
+            Text("暂无历史对话", fontSize = 13.5.sp, color = cs.onSurfaceVariant, modifier = Modifier.padding(vertical = 6.dp))
+        } else {
+            archive.conversations.forEachIndexed { idx, c ->
+                val time = Instant.ofEpochMilli(c.updatedAt).atZone(zone).format(HISTORY_FMT)
+                SegmentedSettingRow(
+                    iconRes = R.drawable.ic_book,
+                    category = YICategory.BLUE,
+                    title = if (c.title.isNullOrEmpty()) "新对话" else c.title,
+                    subtitle = time,
+                    index = idx,
+                    count = archive.conversations.size,
+                    onClick = { onOpenConversation(c) }
+                ) {
+                    IconButton(onClick = { onDeleteConversation(c.id) }) {
+                        Icon(
+                            painterResource(R.drawable.ic_delete),
+                            "删除对话",
+                            tint = cs.onSurfaceVariant.copy(alpha = 0.7f),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+        Text("课表恢复点", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = cs.onSurfaceVariant)
+        Spacer(Modifier.height(6.dp))
+        if (archive.revisions.isEmpty()) {
+            Text("暂无恢复记录", fontSize = 13.5.sp, color = cs.onSurfaceVariant, modifier = Modifier.padding(vertical = 6.dp))
+        } else {
+            archive.revisions.forEachIndexed { idx, rev ->
+                val sub = Instant.ofEpochMilli(rev.createdAt).atZone(zone).format(HISTORY_FMT) +
+                    " · ${rev.items.size} 项安排"
+                SegmentedSettingRow(
+                    iconRes = R.drawable.ic_restore,
+                    category = YICategory.TEAL,
+                    title = "${rev.title} · 更改前",
+                    subtitle = sub,
+                    index = idx,
+                    count = archive.revisions.size,
+                    onClick = { confirmRev = rev }
+                ) {
+                    PillBadge("恢复", cs.primaryContainer, cs.onPrimaryContainer, fontSize = 11.5.sp)
+                }
+            }
+        }
+    }
+
+    confirmRev?.let { rev ->
+        AlertDialog(
+            onDismissRequest = { confirmRev = null },
+            title = { Text("恢复课表？") },
+            text = { Text("将恢复到此操作前的 ${rev.items.size} 项安排。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmRev = null
+                    onRestoreRevision(rev)
+                }) { Text("恢复") }
+            },
+            dismissButton = { TextButton(onClick = { confirmRev = null }) { Text("取消") } }
+        )
+    }
+}

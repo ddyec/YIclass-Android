@@ -1,0 +1,1353 @@
+@file:OptIn(ExperimentalMaterial3Api::class)
+
+package com.ddyec.yiclass.ui.sheets
+
+import android.graphics.Bitmap
+import android.graphics.Color as AndroidColor
+import android.graphics.pdf.PdfRenderer
+import android.net.Uri
+import android.os.ParcelFileDescriptor
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.ddyec.yiclass.R
+import com.ddyec.yiclass.core.Item
+import com.ddyec.yiclass.core.PdfTableParser
+import com.ddyec.yiclass.core.Schedule
+import com.ddyec.yiclass.data.Backup
+import com.ddyec.yiclass.data.Store
+import com.ddyec.yiclass.ui.components.*
+import com.ddyec.yiclass.ui.theme.LocalYIColors
+import com.ddyec.yiclass.ui.theme.YICategory
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.time.DayOfWeek
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.ZoneOffset
+import java.util.UUID
+
+private val COURSE_COLOR_NAMES = listOf("玫瑰", "鸢尾", "翡翠", "琥珀", "紫藤", "霁蓝")
+
+@Composable
+fun YIModalSheet(
+    onDismiss: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = state,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = MaterialTheme.colorScheme.surface,
+        dragHandle = { BottomSheetDefaults.DragHandle() }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
+            content = content
+        )
+    }
+}
+
+@Composable
+fun CourseDetailSheetContent(
+    item: Item,
+    occurrenceDate: LocalDate?,
+    starts: IntArray,
+    ends: IntArray,
+    onToggleDone: () -> Unit,
+    onEditOccurrence: () -> Unit,
+    onEditSeries: () -> Unit,
+    onDeleteOccurrence: () -> Unit,
+    onDeleteSeries: () -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    val ext = LocalYIColors.current
+    val tone = ext.course(item.color)
+    val isEvent = item.type == "EVENT"
+    var showEditScope by remember { mutableStateOf(false) }
+    var showDeleteScope by remember { mutableStateOf(false) }
+
+    // Hero gradient course card
+    val heroShape = RoundedCornerShape(22.dp)
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(heroShape)
+            .background(Brush.verticalGradient(listOf(tone.fillTop, tone.fillBottom)))
+            .border(1.dp, tone.stroke, heroShape)
+            .padding(horizontal = 18.dp, vertical = 16.dp)
+    ) {
+        Column {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                PillBadge(
+                    text = if (isEvent) "单次日程" else if (item.date.isEmpty()) "循环课程" else "单次课程",
+                    containerColor = tone.accent.copy(alpha = 0.16f),
+                    contentColor = tone.accent,
+                    fontSize = 11.5.sp
+                )
+                val period = if (isEvent) "" else YIFormat.periodBadge(item.start, item.end, starts, ends)
+                if (period.isNotEmpty()) {
+                    PillBadge(
+                        text = period,
+                        containerColor = tone.ink.copy(alpha = 0.08f),
+                        contentColor = tone.ink,
+                        fontSize = 11.5.sp
+                    )
+                }
+                if (isEvent && item.done) {
+                    PillBadge("已完成", tone.accent, tone.onAccent, fontSize = 11.5.sp)
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = item.title,
+                fontSize = 21.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = tone.ink
+            )
+            Spacer(Modifier.height(5.dp))
+            val timeStr = (if (item.date.isEmpty()) YIFormat.dayName(item.day) else item.date) +
+                " · ${Schedule.time(item.start)}–${Schedule.time(item.end)}" +
+                "（${YIFormat.durationLabel(item.end - item.start)}）"
+            Text(
+                text = timeStr,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = tone.ink.copy(alpha = 0.82f),
+                style = TextStyle(fontFeatureSettings = "tnum")
+            )
+        }
+    }
+
+    Spacer(Modifier.height(14.dp))
+
+    // Semantic category-tinted metadata rows
+    data class RowSpec(val icon: Int, val cat: YICategory, val value: String, val label: String)
+    val rows = buildList {
+        if (item.date.isEmpty() && item.weeks.isNotEmpty()) {
+            add(RowSpec(R.drawable.ic_event, YICategory.BLUE, item.weeks, "上课周次"))
+        }
+        val loc = YIFormat.cleanLocation(item.location)
+        if (loc.isNotEmpty()) {
+            add(RowSpec(R.drawable.ic_location, YICategory.EMERALD, loc, "地点"))
+        }
+        if (item.teacher.isNotEmpty()) {
+            add(RowSpec(R.drawable.ic_person, YICategory.INDIGO, item.teacher, if (isEvent) "联系人" else "任课教师"))
+        }
+        val remStr = when {
+            item.reminder < 0 -> "未开启"
+            item.reminder == 0 -> "准点提醒"
+            else -> "提前 ${item.reminder} 分钟"
+        }
+        add(RowSpec(R.drawable.ic_notifications, YICategory.AMBER, remStr, "课前提醒"))
+        val cleanNotes = item.notes?.trim().orEmpty().let {
+            if (it.startsWith("由本地 PDF 导入") || it.startsWith("由本地PDF导入")) "" else it
+        }
+        if (cleanNotes.isNotEmpty()) {
+            add(RowSpec(R.drawable.ic_document, YICategory.TEAL, cleanNotes, "备注"))
+        }
+        if (item.excludedDates.isNotEmpty()) {
+            add(RowSpec(R.drawable.ic_event_available, YICategory.ROSE, item.excludedDates.joinToString("、"), "已跳过日期"))
+        }
+    }
+
+    rows.forEachIndexed { i, r ->
+        SegmentedSettingRow(
+            iconRes = r.icon,
+            category = r.cat,
+            title = r.value,
+            subtitle = r.label,
+            index = i,
+            count = rows.size
+        )
+    }
+
+    Spacer(Modifier.height(18.dp))
+
+    if (showEditScope && occurrenceDate != null && item.date.isEmpty()) {
+        Text("选择编辑范围", style = MaterialTheme.typography.titleMedium, color = cs.onSurface)
+        Spacer(Modifier.height(8.dp))
+        SegmentedSettingRow(
+            iconRes = R.drawable.ic_today,
+            category = YICategory.BLUE,
+            title = "仅修改本次（$occurrenceDate）",
+            subtitle = "其他周次不受影响",
+            index = 0,
+            count = 2,
+            onClick = onEditOccurrence
+        )
+        SegmentedSettingRow(
+            iconRes = R.drawable.ic_school,
+            category = YICategory.INDIGO,
+            title = "修改整个循环课程",
+            subtitle = "同步更新所有周次",
+            index = 1,
+            count = 2,
+            onClick = onEditSeries
+        )
+    } else if (showDeleteScope) {
+        Text("确认删除方式", style = MaterialTheme.typography.titleMedium, color = cs.error)
+        Spacer(Modifier.height(8.dp))
+        val hasSingle = occurrenceDate != null && item.date.isEmpty()
+        if (hasSingle) {
+            SegmentedSettingRow(
+                iconRes = R.drawable.ic_today,
+                category = YICategory.AMBER,
+                title = "仅删除本次（$occurrenceDate）",
+                subtitle = "仅跳过当天的这次课",
+                index = 0,
+                count = 2,
+                onClick = onDeleteOccurrence
+            )
+        }
+        SegmentedSettingRow(
+            iconRes = R.drawable.ic_delete,
+            category = YICategory.ROSE,
+            title = if (hasSingle) "删除整个循环课程" else "删除这项安排",
+            subtitle = "删除后可通过已有的 JSON 备份恢复",
+            index = if (hasSingle) 1 else 0,
+            count = if (hasSingle) 2 else 1,
+            onClick = onDeleteSeries
+        )
+    } else {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (isEvent) {
+                FilledTonalButton(
+                    onClick = onToggleDone,
+                    shape = CircleShape,
+                    modifier = Modifier.weight(1f).height(46.dp)
+                ) {
+                    Icon(painterResource(R.drawable.ic_check), null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text(if (item.done) "标为待办" else "标为完成", fontWeight = FontWeight.SemiBold)
+                }
+            }
+            Button(
+                onClick = {
+                    if (occurrenceDate != null && item.date.isEmpty()) showEditScope = true
+                    else onEditSeries()
+                },
+                shape = CircleShape,
+                modifier = Modifier.weight(1f).height(46.dp)
+            ) {
+                Icon(painterResource(R.drawable.ic_edit), null, Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("编辑", fontWeight = FontWeight.SemiBold)
+            }
+            OutlinedButton(
+                onClick = { showDeleteScope = true },
+                shape = CircleShape,
+                border = BorderStroke(1.dp, cs.error.copy(alpha = 0.4f)),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = cs.error),
+                modifier = Modifier.height(46.dp)
+            ) {
+                Icon(painterResource(R.drawable.ic_delete), null, Modifier.size(18.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("删除", fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+}
+
+@Composable
+fun CourseEditorSheetContent(
+    original: Item?,
+    occurrenceDate: LocalDate?,
+    initialEvent: Boolean,
+    selectedDate: LocalDate,
+    starts: IntArray,
+    ends: IntArray,
+    onSave: (Item) -> Unit,
+    onCancel: () -> Unit,
+    onError: (String) -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    val ext = LocalYIColors.current
+
+    val initDraft = remember(original, occurrenceDate, initialEvent) {
+        if (original == null) {
+            Item().apply {
+                type = if (initialEvent) "EVENT" else "COURSE"
+                day = selectedDate.dayOfWeek.value
+                if (initialEvent) date = (occurrenceDate ?: selectedDate).toString()
+            }
+        } else {
+            Store.JSON.fromJson(Store.JSON.toJson(original), Item::class.java).apply {
+                if (occurrenceDate != null) date = occurrenceDate.toString()
+            }
+        }
+    }
+
+    var typeIdx by remember { mutableIntStateOf(if (initDraft.type == "EVENT") 1 else 0) }
+    var title by remember { mutableStateOf(initDraft.title.orEmpty()) }
+    var location by remember { mutableStateOf(YIFormat.cleanLocation(initDraft.location)) }
+    var teacher by remember { mutableStateOf(initDraft.teacher.orEmpty()) }
+    var dateStr by remember { mutableStateOf(initDraft.date.orEmpty()) }
+    var dayIdx by remember { mutableIntStateOf((initDraft.day - 1).coerceIn(0, 6)) }
+    var weeks by remember { mutableStateOf(initDraft.weeks.orEmpty()) }
+    var startStr by remember { mutableStateOf(Schedule.time(initDraft.start)) }
+    var endStr by remember { mutableStateOf(Schedule.time(initDraft.end)) }
+    var reminderStr by remember { mutableStateOf(initDraft.reminder.toString()) }
+    var colorIdx by remember { mutableIntStateOf(Math.floorMod(initDraft.color, 6)) }
+    var notes by remember { mutableStateOf(initDraft.notes.orEmpty()) }
+
+    var showDatePicker by remember { mutableStateOf(false) }
+    var timePickerTarget by remember { mutableStateOf<String?>(null) } // "start" or "end"
+
+    val heading = when {
+        original == null && initialEvent -> "新建日程"
+        original == null -> "添加课程"
+        occurrenceDate != null -> "编辑本次课程"
+        else -> "编辑安排"
+    }
+
+    Text(heading, style = MaterialTheme.typography.headlineSmall, color = cs.onSurface)
+    if (occurrenceDate != null && original != null) {
+        Spacer(Modifier.height(4.dp))
+        Text("仅修改 $occurrenceDate，其他周次不受影响。", fontSize = 13.sp, color = cs.onSurfaceVariant)
+    }
+    Spacer(Modifier.height(12.dp))
+
+    ExpressiveSegmentedControl(
+        labels = listOf("课程", "日程"),
+        selectedIndex = typeIdx,
+        onSelect = { typeIdx = it },
+        height = 40.dp,
+        fontSize = 14.sp,
+        modifier = Modifier.fillMaxWidth()
+    )
+    Spacer(Modifier.height(14.dp))
+
+    OutlinedTextField(
+        value = title,
+        onValueChange = { title = it },
+        label = { Text("名称") },
+        singleLine = true,
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth()
+    )
+    Spacer(Modifier.height(10.dp))
+
+    OutlinedTextField(
+        value = location,
+        onValueChange = { location = it },
+        label = { Text("地点") },
+        leadingIcon = { Icon(painterResource(R.drawable.ic_location), null, Modifier.size(19.dp)) },
+        singleLine = true,
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth()
+    )
+    Spacer(Modifier.height(10.dp))
+
+    OutlinedTextField(
+        value = teacher,
+        onValueChange = { teacher = it },
+        label = { Text("教师 / 联系人") },
+        leadingIcon = { Icon(painterResource(R.drawable.ic_person), null, Modifier.size(19.dp)) },
+        singleLine = true,
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth()
+    )
+    Spacer(Modifier.height(10.dp))
+
+    OutlinedTextField(
+        value = dateStr,
+        onValueChange = { dateStr = it },
+        label = { Text("指定日期 YYYY-MM-DD（循环课留空）") },
+        trailingIcon = {
+            IconButton(onClick = { showDatePicker = true }) {
+                Icon(painterResource(R.drawable.ic_event), "选择日期", Modifier.size(20.dp))
+            }
+        },
+        singleLine = true,
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth()
+    )
+
+    if (typeIdx == 0) {
+        Spacer(Modifier.height(12.dp))
+        Text("上课星期", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = cs.onSurfaceVariant)
+        Spacer(Modifier.height(6.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            listOf("一", "二", "三", "四", "五", "六", "日").forEachIndexed { i, lbl ->
+                val on = i == dayIdx
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(38.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (on) cs.primary else cs.surfaceContainerLowest)
+                        .border(if (on) 0.dp else 0.8.dp, cs.outlineVariant, RoundedCornerShape(12.dp))
+                        .springClickable(pressedScale = 0.92f) { dayIdx = i },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = lbl,
+                        fontSize = 13.5.sp,
+                        fontWeight = if (on) FontWeight.Bold else FontWeight.Medium,
+                        color = if (on) cs.onPrimary else cs.onSurface
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        OutlinedTextField(
+            value = weeks,
+            onValueChange = { weeks = it },
+            label = { Text("循环周次，例如 1-16 或 1-15(单)") },
+            singleLine = true,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth()
+        )
+        Spacer(Modifier.height(12.dp))
+        Text("快捷节次", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = cs.onSurfaceVariant)
+        Spacer(Modifier.height(6.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            listOf(0 to 1, 2 to 3, 4 to 5, 6 to 7, 8 to 9).forEach { (s, e) ->
+                if (e < starts.size && e < ends.size) {
+                    CompactPillButton(
+                        text = "第 ${s + 1}–${e + 1} 节",
+                        primary = false,
+                        onClick = {
+                            startStr = Schedule.time(starts[s])
+                            endStr = Schedule.time(ends[e])
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    Spacer(Modifier.height(12.dp))
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        OutlinedTextField(
+            value = startStr,
+            onValueChange = { startStr = it },
+            label = { Text("开始 HH:mm") },
+            trailingIcon = {
+                IconButton(onClick = { timePickerTarget = "start" }) {
+                    Icon(painterResource(R.drawable.ic_schedule), "选择开始时间", Modifier.size(19.dp))
+                }
+            },
+            singleLine = true,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.weight(1f)
+        )
+        OutlinedTextField(
+            value = endStr,
+            onValueChange = { endStr = it },
+            label = { Text("结束 HH:mm") },
+            trailingIcon = {
+                IconButton(onClick = { timePickerTarget = "end" }) {
+                    Icon(painterResource(R.drawable.ic_schedule), "选择结束时间", Modifier.size(19.dp))
+                }
+            },
+            singleLine = true,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.weight(1f)
+        )
+    }
+
+    Spacer(Modifier.height(12.dp))
+    Text("提前提醒", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = cs.onSurfaceVariant)
+    Spacer(Modifier.height(6.dp))
+    val remPresets = listOf(-1 to "不提醒", 5 to "5分前", 10 to "10分前", 15 to "15分前", 30 to "30分前")
+    val curRem = reminderStr.toIntOrNull()
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        remPresets.forEach { (mins, lbl) ->
+            val on = curRem == mins
+            Surface(
+                shape = CircleShape,
+                color = if (on) cs.primary else cs.surfaceContainerLowest,
+                border = if (on) null else BorderStroke(0.8.dp, cs.outlineVariant),
+                modifier = Modifier.springClickable(pressedScale = 0.94f) {
+                    reminderStr = mins.toString()
+                }
+            ) {
+                Text(
+                    text = lbl,
+                    fontSize = 12.5.sp,
+                    fontWeight = if (on) FontWeight.Bold else FontWeight.Medium,
+                    color = if (on) cs.onPrimary else cs.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                )
+            }
+        }
+    }
+    Spacer(Modifier.height(8.dp))
+    OutlinedTextField(
+        value = reminderStr,
+        onValueChange = { reminderStr = it },
+        label = { Text("提前提醒（分钟，-1为关闭）") },
+        leadingIcon = { Icon(painterResource(R.drawable.ic_notifications), null, Modifier.size(19.dp)) },
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+        singleLine = true,
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth()
+    )
+
+    Spacer(Modifier.height(14.dp))
+    Text("卡片配色", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = cs.onSurfaceVariant)
+    Spacer(Modifier.height(8.dp))
+    Row(modifier = Modifier.fillMaxWidth()) {
+        for (i in 0 until 6) {
+            val tone = ext.course(i)
+            val on = i == colorIdx
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier
+                    .weight(1f)
+                    .springClickable(pressedScale = 0.90f) { colorIdx = i }
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(tone.accent)
+                        .let { m ->
+                            if (on) m.border(3.dp, tone.fillTop, CircleShape) else m
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (on) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_check),
+                            contentDescription = COURSE_COLOR_NAMES[i],
+                            tint = tone.onAccent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = COURSE_COLOR_NAMES[i],
+                    fontSize = 10.5.sp,
+                    fontWeight = if (on) FontWeight.Bold else FontWeight.Medium,
+                    color = if (on) tone.accent else cs.onSurfaceVariant
+                )
+            }
+        }
+    }
+
+    Spacer(Modifier.height(12.dp))
+    OutlinedTextField(
+        value = notes,
+        onValueChange = { notes = it },
+        label = { Text("备注") },
+        minLines = 2,
+        maxLines = 4,
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth()
+    )
+
+    Spacer(Modifier.height(18.dp))
+    Button(
+        onClick = {
+            try {
+                val out = Store.JSON.fromJson(Store.JSON.toJson(initDraft), Item::class.java)
+                out.title = title.trim()
+                out.location = location.trim()
+                out.teacher = teacher.trim()
+                out.notes = notes.trim()
+                out.type = if (typeIdx == 0) "COURSE" else "EVENT"
+                out.date = dateStr.trim()
+                out.day = dayIdx + 1
+                out.weeks = weeks.trim()
+                out.start = Schedule.minute(startStr.trim())
+                out.end = Schedule.minute(endStr.trim())
+                out.reminder = reminderStr.trim().toInt()
+                out.color = colorIdx
+                if (out.type == "EVENT" && out.date.isEmpty()) {
+                    throw IllegalArgumentException("日程需要指定日期")
+                }
+                if (out.date.isNotEmpty()) {
+                    out.day = LocalDate.parse(out.date).dayOfWeek.value
+                }
+                out.validate()
+                onSave(out)
+            } catch (e: Exception) {
+                onError(e.message ?: "请检查输入格式")
+            }
+        },
+        shape = CircleShape,
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(50.dp)
+    ) {
+        Icon(painterResource(R.drawable.ic_check), null, Modifier.size(19.dp))
+        Spacer(Modifier.width(6.dp))
+        Text("保存", fontSize = 15.5.sp, fontWeight = FontWeight.Bold)
+    }
+    TextButton(
+        onClick = onCancel,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Text("取消")
+    }
+
+    if (showDatePicker) {
+        val initialMillis = runCatching { LocalDate.parse(dateStr.trim()) }
+            .getOrDefault(selectedDate)
+            .atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+        val dpState = rememberDatePickerState(initialSelectedDateMillis = initialMillis)
+        DatePickerDialog(
+            onDismissRequest = { showDatePicker = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    dpState.selectedDateMillis?.let { ms ->
+                        dateStr = Instant.ofEpochMilli(ms).atZone(ZoneOffset.UTC).toLocalDate().toString()
+                    }
+                    showDatePicker = false
+                }) { Text("确定") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDatePicker = false }) { Text("取消") }
+            }
+        ) { DatePicker(state = dpState) }
+    }
+
+    timePickerTarget?.let { target ->
+        val initMin = runCatching {
+            Schedule.minute(if (target == "start") startStr else endStr)
+        }.getOrDefault(510)
+        val tpState = rememberTimePickerState(
+            initialHour = initMin / 60,
+            initialMinute = initMin % 60,
+            is24Hour = true
+        )
+        AlertDialog(
+            onDismissRequest = { timePickerTarget = null },
+            title = { Text(if (target == "start") "开始时间" else "结束时间") },
+            text = { TimePicker(state = tpState) },
+            confirmButton = {
+                TextButton(onClick = {
+                    val formatted = Schedule.time(tpState.hour * 60 + tpState.minute)
+                    if (target == "start") startStr = formatted else endStr = formatted
+                    timePickerTarget = null
+                }) { Text("确定") }
+            },
+            dismissButton = {
+                TextButton(onClick = { timePickerTarget = null }) { Text("取消") }
+            }
+        )
+    }
+}
+
+@Composable
+fun WeekPickerSheetContent(
+    currentViewing: Int,
+    realCurrent: Int,
+    onSelectWeek: (Int) -> Unit,
+    onJumpThisWeek: () -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = "快速跳转周次",
+            style = MaterialTheme.typography.headlineSmall,
+            color = cs.onSurface,
+            modifier = Modifier.weight(1f)
+        )
+        CompactPillButton("回到本周", primary = false, onClick = onJumpThisWeek)
+    }
+    for (r in 0 until 4) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            for (c in 0 until 5) {
+                val wk = r * 5 + c + 1
+                val selected = wk == currentViewing
+                val isThis = wk == realCurrent
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(
+                            when {
+                                selected -> cs.primary
+                                isThis -> cs.primaryContainer
+                                else -> cs.surfaceContainerLowest
+                            }
+                        )
+                        .border(
+                            width = if (selected) 0.dp else 0.9.dp,
+                            color = if (isThis) cs.primary else cs.outlineVariant,
+                            shape = RoundedCornerShape(14.dp)
+                        )
+                        .springClickable(pressedScale = 0.92f) { onSelectWeek(wk) }
+                        .padding(vertical = 10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = "$wk",
+                        fontSize = 15.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = when {
+                            selected -> cs.onPrimary
+                            isThis -> cs.onPrimaryContainer
+                            else -> cs.onSurface
+                        },
+                        style = TextStyle(fontFeatureSettings = "tnum")
+                    )
+                    Text(
+                        text = if (isThis) "本周" else "周",
+                        fontSize = 10.sp,
+                        color = when {
+                            selected -> cs.onPrimary.copy(alpha = 0.85f)
+                            isThis -> cs.onPrimaryContainer
+                            else -> cs.onSurfaceVariant
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ScheduleToolsSheetContent(
+    tableTitle: String,
+    termMonday: LocalDate,
+    onImportPdf: () -> Unit,
+    onRenameTable: () -> Unit,
+    onEditTerm: () -> Unit,
+    onEditSlots: () -> Unit,
+    onExportBackup: () -> Unit,
+    onRestoreBackup: () -> Unit,
+    onViewPdf: () -> Unit
+) {
+    Text(
+        text = "课表与数据",
+        style = MaterialTheme.typography.headlineSmall,
+        color = MaterialTheme.colorScheme.onSurface,
+        modifier = Modifier.padding(bottom = 12.dp)
+    )
+    data class ToolItem(val icon: Int, val cat: YICategory, val title: String, val sub: String, val act: () -> Unit)
+    val list = listOf(
+        ToolItem(R.drawable.ic_upload_file, YICategory.BLUE, "从本地 PDF 导入课表", "自动识别课程、星期、节次与单双周", onImportPdf),
+        ToolItem(R.drawable.ic_edit, YICategory.INDIGO, "修改课表名称", "当前名称：$tableTitle", onRenameTable),
+        ToolItem(R.drawable.ic_school, YICategory.EMERALD, "设置学期首周", "当前首周：$termMonday", onEditTerm),
+        ToolItem(R.drawable.ic_schedule, YICategory.AMBER, "调整作息时间", "自定义 10 节课上下课钟点", onEditSlots),
+        ToolItem(R.drawable.ic_download, YICategory.TEAL, "导出 JSON 备份", "保存当前课表与作息，不含 API Key", onExportBackup),
+        ToolItem(R.drawable.ic_restore, YICategory.TEAL, "恢复 JSON 备份", "从本地备份文件还原课表", onRestoreBackup),
+        ToolItem(R.drawable.ic_pdf, YICategory.ROSE, "阅读本地 PDF", "应用内分页查看原始教务课表", onViewPdf)
+    )
+    list.forEachIndexed { i, it ->
+        SegmentedSettingRow(
+            iconRes = it.icon,
+            category = it.cat,
+            title = it.title,
+            subtitle = it.sub,
+            index = i,
+            count = list.size,
+            onClick = it.act
+        ) {
+            Icon(
+                painterResource(R.drawable.ic_chevron_right),
+                null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+}
+
+@Composable
+fun TermPickerSheetContent(
+    currentTerm: LocalDate,
+    onSave: (LocalDate) -> Unit,
+    onCancel: () -> Unit,
+    onError: (String) -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    var text by remember { mutableStateOf(currentTerm.toString()) }
+    val aligned = remember(text) {
+        runCatching { Schedule.parseTermMonday(text, currentTerm.year) }.getOrNull()
+    }
+    var showCalendar by remember { mutableStateOf(false) }
+
+    Text("设置学期首周", style = MaterialTheme.typography.headlineSmall, color = cs.onSurface)
+    Spacer(Modifier.height(12.dp))
+    OutlinedTextField(
+        value = text,
+        onValueChange = { text = it },
+        label = { Text("开学第 1 周日期（自动对齐周一）") },
+        trailingIcon = {
+            IconButton(onClick = { showCalendar = true }) {
+                Icon(painterResource(R.drawable.ic_event), "打开日历", Modifier.size(20.dp))
+            }
+        },
+        singleLine = true,
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth()
+    )
+    Spacer(Modifier.height(6.dp))
+    Text(
+        text = if (aligned != null) "当周周一：$aligned" else "请输入有效日期，例如 2026-08-31",
+        fontSize = 12.5.sp,
+        fontWeight = FontWeight.SemiBold,
+        color = if (aligned != null) cs.primary else cs.error
+    )
+    Spacer(Modifier.height(16.dp))
+    Button(
+        onClick = {
+            try {
+                onSave(Schedule.parseTermMonday(text.trim(), currentTerm.year))
+            } catch (e: Exception) {
+                onError(e.message ?: "日期格式无效")
+            }
+        },
+        shape = CircleShape,
+        modifier = Modifier.fillMaxWidth().height(48.dp)
+    ) {
+        Text("保存", fontWeight = FontWeight.Bold)
+    }
+    TextButton(onClick = onCancel, modifier = Modifier.fillMaxWidth()) { Text("取消") }
+
+    if (showCalendar) {
+        val initMs = (aligned ?: currentTerm).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+        val state = rememberDatePickerState(initialSelectedDateMillis = initMs)
+        DatePickerDialog(
+            onDismissRequest = { showCalendar = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    state.selectedDateMillis?.let { ms ->
+                        val picked = Instant.ofEpochMilli(ms).atZone(ZoneOffset.UTC).toLocalDate()
+                        text = picked.with(DayOfWeek.MONDAY).toString()
+                    }
+                    showCalendar = false
+                }) { Text("确定") }
+            },
+            dismissButton = { TextButton(onClick = { showCalendar = false }) { Text("取消") } }
+        ) { DatePicker(state = state) }
+    }
+}
+
+@Composable
+fun SlotsEditorSheetContent(
+    initialStarts: IntArray,
+    initialEnds: IntArray,
+    onSave: (IntArray, IntArray) -> Unit,
+    onCancel: () -> Unit,
+    onError: (String) -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    val starts = remember { mutableStateListOf(*initialStarts.toTypedArray()) }
+    val ends = remember { mutableStateListOf(*initialEnds.toTypedArray()) }
+    var editing by remember { mutableStateOf<Pair<Int, Boolean>?>(null) } // (index, isStart)
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = "学校作息时间",
+            style = MaterialTheme.typography.headlineSmall,
+            color = cs.onSurface,
+            modifier = Modifier.weight(1f)
+        )
+        CompactPillButton("恢复默认", primary = false, onClick = {
+            for (i in 0 until 10) {
+                starts[i] = Schedule.STARTS[i]
+                ends[i] = Schedule.ENDS[i]
+            }
+        })
+    }
+    Spacer(Modifier.height(8.dp))
+
+    val groups = listOf(
+        Triple("上午 · 第 1–4 节", 0, 4),
+        Triple("下午 · 第 5–8 节", 4, 8),
+        Triple("晚间 · 第 9–10 节", 8, 10)
+    )
+    groups.forEach { (gName, from, to) ->
+        Text(
+            text = gName,
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = cs.onSurfaceVariant,
+            modifier = Modifier.padding(top = 10.dp, bottom = 6.dp, start = 4.dp)
+        )
+        val cnt = to - from
+        for (i in from until to) {
+            Surface(
+                shape = segmentedShape(i - from, cnt),
+                color = cs.surfaceContainerLowest,
+                border = BorderStroke(0.6.dp, cs.outlineVariant.copy(alpha = 0.5f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = if (i == to - 1) 0.dp else 2.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "第 ${i + 1} 节",
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = cs.onSurface,
+                        modifier = Modifier.weight(1f)
+                    )
+                    CompactPillButton(Schedule.time(starts[i]), false, { editing = i to true })
+                    Text(" – ", color = cs.onSurfaceVariant, modifier = Modifier.padding(horizontal = 4.dp))
+                    CompactPillButton(Schedule.time(ends[i]), false, { editing = i to false })
+                }
+            }
+        }
+    }
+
+    Spacer(Modifier.height(16.dp))
+    Button(
+        onClick = {
+            try {
+                val sArr = starts.toIntArray()
+                val eArr = ends.toIntArray()
+                Backup.validateSlots(sArr.joinToString(","), eArr.joinToString(","))
+                onSave(sArr, eArr)
+            } catch (e: Exception) {
+                onError(e.message ?: "作息时间顺序无效")
+            }
+        },
+        shape = CircleShape,
+        modifier = Modifier.fillMaxWidth().height(48.dp)
+    ) { Text("保存作息", fontWeight = FontWeight.Bold) }
+    TextButton(onClick = onCancel, modifier = Modifier.fillMaxWidth()) { Text("取消") }
+
+    editing?.let { (idx, isStart) ->
+        val cur = if (isStart) starts[idx] else ends[idx]
+        val tpState = rememberTimePickerState(cur / 60, cur % 60, is24Hour = true)
+        AlertDialog(
+            onDismissRequest = { editing = null },
+            title = { Text("第 ${idx + 1} 节 · ${if (isStart) "开始" else "结束"}时间") },
+            text = { TimePicker(state = tpState) },
+            confirmButton = {
+                TextButton(onClick = {
+                    val m = tpState.hour * 60 + tpState.minute
+                    if (isStart) {
+                        val dur = (ends[idx] - starts[idx]).coerceAtLeast(30)
+                        starts[idx] = m
+                        if (ends[idx] <= m || dur == 45) ends[idx] = (m + dur).coerceAtMost(1439)
+                    } else {
+                        ends[idx] = m
+                    }
+                    editing = null
+                }) { Text("确定") }
+            },
+            dismissButton = { TextButton(onClick = { editing = null }) { Text("取消") } }
+        )
+    }
+}
+
+@Composable
+fun AiConfigSheetContent(
+    currentModel: String,
+    currentThinking: Boolean,
+    hasSavedKey: Boolean,
+    onSave: (modelId: String, thinking: Boolean, newKey: String) -> Unit,
+    onClearKey: () -> Unit,
+    onCancel: () -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    var tierIdx by remember { mutableIntStateOf(if (currentModel == "deepseek-v4-pro") 1 else 0) }
+    var keyText by remember { mutableStateOf("") }
+    var thinking by remember { mutableStateOf(currentThinking) }
+
+    Text("DeepSeek AI 助手", style = MaterialTheme.typography.headlineSmall, color = cs.onSurface)
+    Spacer(Modifier.height(14.dp))
+
+    ExpressiveSegmentedControl(
+        labels = listOf("V4.1 Flash", "V4 Pro"),
+        selectedIndex = tierIdx,
+        onSelect = { tierIdx = it },
+        height = 42.dp,
+        fontSize = 14.sp,
+        modifier = Modifier.fillMaxWidth()
+    )
+    Spacer(Modifier.height(14.dp))
+
+    OutlinedTextField(
+        value = keyText,
+        onValueChange = { keyText = it },
+        label = { Text(if (hasSavedKey) "API Key（已加密保存，留空不变）" else "DeepSeek API Key") },
+        leadingIcon = { Icon(painterResource(R.drawable.ic_key), null, Modifier.size(19.dp)) },
+        visualTransformation = PasswordVisualTransformation(),
+        singleLine = true,
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth()
+    )
+    Spacer(Modifier.height(12.dp))
+
+    SegmentedSettingRow(
+        iconRes = R.drawable.ic_auto_awesome,
+        category = YICategory.INDIGO,
+        title = "深度思考",
+        subtitle = "开启更深入的冲突检测与排课规划",
+        index = 0,
+        count = 1,
+        onClick = { thinking = !thinking }
+    ) { Switch(checked = thinking, onCheckedChange = { thinking = it }) }
+
+    Spacer(Modifier.height(18.dp))
+    Button(
+        onClick = {
+            val modelId = if (tierIdx == 1) "deepseek-v4-pro" else "deepseek-flash"
+            onSave(modelId, thinking, keyText.trim())
+        },
+        shape = CircleShape,
+        modifier = Modifier.fillMaxWidth().height(48.dp)
+    ) {
+        Icon(painterResource(R.drawable.ic_check), null, Modifier.size(18.dp))
+        Spacer(Modifier.width(6.dp))
+        Text("保存配置", fontWeight = FontWeight.Bold)
+    }
+
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+        if (hasSavedKey) {
+            TextButton(
+                onClick = onClearKey,
+                colors = ButtonDefaults.textButtonColors(contentColor = cs.error),
+                modifier = Modifier.weight(1f)
+            ) { Text("清除 Key") }
+        }
+        TextButton(onClick = onCancel, modifier = Modifier.weight(1f)) { Text("取消") }
+    }
+}
+
+@Composable
+fun SingleTextSheetContent(
+    title: String,
+    label: String,
+    initialValue: String,
+    onSave: (String) -> Unit,
+    onCancel: () -> Unit
+) {
+    var value by remember { mutableStateOf(initialValue) }
+    Text(title, style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onSurface)
+    Spacer(Modifier.height(12.dp))
+    OutlinedTextField(
+        value = value,
+        onValueChange = { value = it },
+        label = { Text(label) },
+        singleLine = true,
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth()
+    )
+    Spacer(Modifier.height(16.dp))
+    Button(
+        onClick = { onSave(value.trim()) },
+        shape = CircleShape,
+        modifier = Modifier.fillMaxWidth().height(48.dp)
+    ) { Text("保存", fontWeight = FontWeight.Bold) }
+    TextButton(onClick = onCancel, modifier = Modifier.fillMaxWidth()) { Text("取消") }
+}
+
+@Composable
+fun WidgetPinSheetContent(onPickSize: (Int) -> Unit) {
+    Text(
+        text = "添加桌面小组件",
+        style = MaterialTheme.typography.headlineSmall,
+        color = MaterialTheme.colorScheme.onSurface,
+        modifier = Modifier.padding(bottom = 12.dp)
+    )
+    val sizes = listOf(
+        "小号 (2×2)" to "正在上课独占卡片 · 紧凑预告",
+        "中号 (4×2)" to "今日待上多节课程双行全宽卡片",
+        "大号 (4×3)" to "全天课程完整列表 · 支持自由拉伸"
+    )
+    sizes.forEachIndexed { idx, (t, s) ->
+        SegmentedSettingRow(
+            iconRes = R.drawable.ic_widgets,
+            category = YICategory.BLUE,
+            title = t,
+            subtitle = s,
+            index = idx,
+            count = sizes.size,
+            onClick = { onPickSize(idx) }
+        ) {
+            Icon(
+                painterResource(R.drawable.ic_add),
+                null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+    }
+}
+
+@Composable
+fun PermissionGuideSheetContent(
+    notifications: Boolean,
+    exact: Boolean,
+    onManageNotifications: () -> Unit,
+    onClose: () -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    Text("权限与隐私说明", style = MaterialTheme.typography.headlineSmall, color = cs.onSurface)
+    Spacer(Modifier.height(10.dp))
+    Text(
+        text = "• 通知权限（${if (notifications) "已开启" else "未开启"}）：用于课前与日程到点横幅提醒。\n" +
+            "• 精确提醒权限（${if (exact) "已开启" else "近似模式"}）：用于锁屏与省电模式下准点唤醒。\n" +
+            "• 开机广播恢复：重启或修改时区后自动重排提醒。\n" +
+            "• 本地文件访问：通过系统文件选择器单次读取所选 PDF 或备份文件。",
+        style = MaterialTheme.typography.bodyMedium,
+        color = cs.onSurfaceVariant,
+        lineHeight = 22.sp
+    )
+    Spacer(Modifier.height(16.dp))
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+        FilledTonalButton(
+            onClick = onManageNotifications,
+            shape = CircleShape,
+            modifier = Modifier.weight(1f)
+        ) { Text(if (notifications) "管理通知" else "开启通知") }
+        Button(
+            onClick = onClose,
+            shape = CircleShape,
+            modifier = Modifier.weight(1f)
+        ) { Text("知道了") }
+    }
+}
+
+@Composable
+fun PdfImportReviewSheetContent(
+    result: PdfTableParser.Result,
+    fresh: List<Item>,
+    initialTerm: LocalDate,
+    onViewOriginal: () -> Unit,
+    onConfirmImport: (LocalDate, List<Item>) -> Unit,
+    onCancel: () -> Unit,
+    onError: (String) -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    var termStr by remember { mutableStateOf(initialTerm.toString()) }
+    val checked = remember(fresh) { mutableStateListOf(*Array(fresh.size) { true }) }
+
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+        Text(
+            text = "核对导入结果",
+            style = MaterialTheme.typography.headlineSmall,
+            color = cs.onSurface,
+            modifier = Modifier.weight(1f)
+        )
+        CompactPillButton("查看原 PDF", primary = false, onClick = onViewOriginal)
+    }
+    Spacer(Modifier.height(6.dp))
+    val summary = "识别 ${result.items().size} 条安排，跳过 ${result.items().size - fresh.size} 条重复项。" +
+        if (result.warnings().isNotEmpty()) "\n" + result.warnings().joinToString("\n") else ""
+    Text(summary, fontSize = 13.sp, color = cs.onSurfaceVariant)
+    Spacer(Modifier.height(10.dp))
+
+    OutlinedTextField(
+        value = termStr,
+        onValueChange = { termStr = it },
+        label = { Text("学期第 1 周日期（自动对齐周一）") },
+        singleLine = true,
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth()
+    )
+    Spacer(Modifier.height(12.dp))
+
+    fresh.forEachIndexed { idx, item ->
+        val shape = segmentedShape(idx, fresh.size)
+        Surface(
+            shape = shape,
+            color = cs.surfaceContainerLowest,
+            border = BorderStroke(0.6.dp, cs.outlineVariant.copy(alpha = 0.5f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = if (idx == fresh.lastIndex) 0.dp else 2.dp),
+            onClick = { checked[idx] = !checked[idx] }
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Checkbox(checked = checked[idx], onCheckedChange = { checked[idx] = it })
+                Spacer(Modifier.width(6.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(item.title, fontWeight = FontWeight.SemiBold, color = cs.onSurface)
+                    Text(
+                        text = "${YIFormat.dayName(item.day)} · ${item.weeks} · ${Schedule.time(item.start)}–${Schedule.time(item.end)}",
+                        fontSize = 12.sp,
+                        color = cs.primary
+                    )
+                    val meta = listOfNotNull(
+                        YIFormat.cleanLocation(item.location).takeIf { it.isNotEmpty() },
+                        item.teacher.takeIf { it.isNotEmpty() }
+                    ).joinToString(" · ")
+                    if (meta.isNotEmpty()) {
+                        Text(meta, fontSize = 12.sp, color = cs.onSurfaceVariant)
+                    }
+                }
+            }
+        }
+    }
+
+    Spacer(Modifier.height(16.dp))
+    Button(
+        onClick = {
+            try {
+                val first = Schedule.parseTermMonday(termStr.trim(), initialTerm.year)
+                val chosen = fresh.filterIndexed { i, _ -> checked[i] }
+                if (chosen.isEmpty()) throw IllegalArgumentException("没有选择新课程")
+                onConfirmImport(first, chosen)
+            } catch (e: Exception) {
+                onError(e.message ?: "无法导入")
+            }
+        },
+        shape = CircleShape,
+        modifier = Modifier.fillMaxWidth().height(48.dp)
+    ) { Text("导入所选课程", fontWeight = FontWeight.Bold) }
+    TextButton(onClick = onCancel, modifier = Modifier.fillMaxWidth()) { Text("取消") }
+}
+
+@Composable
+fun PdfReaderSheetContent(uri: Uri, onClose: () -> Unit, onError: (String) -> Unit) {
+    val context = LocalContext.current
+    val cs = MaterialTheme.colorScheme
+    var pageIdx by remember { mutableIntStateOf(0) }
+    var pageCount by remember { mutableIntStateOf(0) }
+    var bitmap by remember { mutableStateOf<Bitmap?>(null) }
+
+    DisposableEffect(uri, pageIdx) {
+        var renderer: PdfRenderer? = null
+        var fd: ParcelFileDescriptor? = null
+        var temp: File? = null
+        try {
+            temp = File.createTempFile("preview-", ".pdf", context.cacheDir)
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(temp).use { out ->
+                    val buf = ByteArray(8192)
+                    var n: Int
+                    var total = 0
+                    while (input.read(buf).also { n = it } != -1) {
+                        total += n
+                        if (total > 20 * 1024 * 1024) throw IOException("PDF 超过 20MB")
+                        out.write(buf, 0, n)
+                    }
+                }
+            } ?: throw IOException("无法打开 PDF")
+            fd = ParcelFileDescriptor.open(temp, ParcelFileDescriptor.MODE_READ_ONLY)
+            renderer = PdfRenderer(fd)
+            pageCount = renderer.pageCount
+            val safeIdx = pageIdx.coerceIn(0, (pageCount - 1).coerceAtLeast(0))
+            renderer.openPage(safeIdx).use { p ->
+                val scale = minOf(1400f / p.width, 2000f / p.height)
+                val bmp = Bitmap.createBitmap(
+                    (p.width * scale).toInt().coerceAtLeast(1),
+                    (p.height * scale).toInt().coerceAtLeast(1),
+                    Bitmap.Config.ARGB_8888
+                )
+                bmp.eraseColor(AndroidColor.WHITE)
+                p.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                bitmap = bmp
+            }
+        } catch (e: Exception) {
+            onError(e.message ?: "无法预览 PDF")
+        }
+        onDispose {
+            runCatching { renderer?.close() }
+            runCatching { fd?.close() }
+            runCatching { temp?.delete() }
+        }
+    }
+
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+        Text("原始课表 PDF", style = MaterialTheme.typography.headlineSmall, color = cs.onSurface, modifier = Modifier.weight(1f))
+        if (pageCount > 0) {
+            Text("第 ${pageIdx + 1} / $pageCount 页", fontSize = 13.sp, color = cs.onSurfaceVariant)
+        }
+    }
+    Spacer(Modifier.height(10.dp))
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+        FilledTonalButton(
+            onClick = { if (pageIdx > 0) pageIdx-- },
+            enabled = pageIdx > 0,
+            modifier = Modifier.weight(1f)
+        ) { Text("上一页") }
+        FilledTonalButton(
+            onClick = { if (pageIdx + 1 < pageCount) pageIdx++ },
+            enabled = pageIdx + 1 < pageCount,
+            modifier = Modifier.weight(1f)
+        ) { Text("下一页") }
+    }
+    Spacer(Modifier.height(12.dp))
+    bitmap?.let { bmp ->
+        Image(
+            bitmap = bmp.asImageBitmap(),
+            contentDescription = "PDF 页面",
+            contentScale = ContentScale.FillWidth,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(Color.White)
+        )
+    }
+    Spacer(Modifier.height(12.dp))
+    Button(onClick = onClose, shape = CircleShape, modifier = Modifier.fillMaxWidth()) { Text("关闭") }
+}

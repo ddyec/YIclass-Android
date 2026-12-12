@@ -1,0 +1,1249 @@
+package com.ddyec.yiclass.ui
+
+import android.Manifest
+import android.app.AlarmManager
+import android.appwidget.AppWidgetManager
+import android.content.ActivityNotFoundException
+import android.content.ComponentName
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.OpenableColumns
+import android.provider.Settings as AndroidSettings
+import android.util.Base64
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.app.AppCompatDelegate
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.core.app.NotificationManagerCompat
+import com.ddyec.yiclass.ai.AssistantClient
+import com.ddyec.yiclass.core.Item
+import com.ddyec.yiclass.core.PdfTableParser
+import com.ddyec.yiclass.core.Schedule
+import com.ddyec.yiclass.data.AssistantHistoryStore
+import com.ddyec.yiclass.data.Backup
+import com.ddyec.yiclass.data.SecretStore
+import com.ddyec.yiclass.data.Settings
+import com.ddyec.yiclass.data.Store
+import com.ddyec.yiclass.importer.PdfImporter
+import com.ddyec.yiclass.reminder.Reminders
+import com.ddyec.yiclass.ui.agenda.AgendaScreen
+import com.ddyec.yiclass.ui.assistant.AssistantOverlay
+import com.ddyec.yiclass.ui.components.AmbientCanvas
+import com.ddyec.yiclass.ui.components.FloatingGlassDock
+import com.ddyec.yiclass.ui.schedule.ScheduleScreen
+import com.ddyec.yiclass.ui.settings.SettingsScreen
+import com.ddyec.yiclass.ui.sheets.*
+import com.ddyec.yiclass.ui.theme.YIClassTheme
+import com.ddyec.yiclass.widget.AgendaLargeWidget
+import com.ddyec.yiclass.widget.AgendaMediumWidget
+import com.ddyec.yiclass.widget.AgendaWidget
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.nio.charset.StandardCharsets
+import java.time.DayOfWeek
+import java.time.LocalDate
+import java.time.ZoneId
+import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.Executors
+
+sealed interface ActiveSheet {
+    data object None : ActiveSheet
+    data object Tools : ActiveSheet
+    data object WeekPicker : ActiveSheet
+    data object RenameTable : ActiveSheet
+    data object TermPicker : ActiveSheet
+    data object SlotsEditor : ActiveSheet
+    data object Timezone : ActiveSheet
+    data object AiConfig : ActiveSheet
+    data object WidgetPin : ActiveSheet
+    data object PermissionGuide : ActiveSheet
+    data class CourseDetail(val item: Item, val date: LocalDate?) : ActiveSheet
+    data class Editor(val original: Item?, val occurrence: LocalDate?, val isEvent: Boolean) : ActiveSheet
+    data class PdfReview(val uri: Uri, val result: PdfTableParser.Result, val fresh: List<Item>) : ActiveSheet
+    data class PdfReader(val uri: Uri) : ActiveSheet
+}
+
+data class ReviewPrompt(
+    val title: String,
+    val message: String,
+    val confirmLabel: String,
+    val onConfirm: () -> Unit
+)
+
+class MainActivity : AppCompatActivity() {
+    internal val worker = Executors.newSingleThreadExecutor()
+    internal lateinit var store: Store
+    internal lateinit var settings: Settings
+    private lateinit var historyStore: AssistantHistoryStore
+
+    internal var snapshot: Store.Snapshot = Store.Snapshot(0, emptyList())
+
+    // Reactive Compose UI state (accessible to Robolectric visual QA tests)
+    internal var pageState by mutableIntStateOf(0)
+    internal var modeState by mutableIntStateOf(0)
+    internal var selectedDateState by mutableStateOf(LocalDate.now())
+    internal var mondayState by mutableStateOf(LocalDate.now().with(DayOfWeek.MONDAY))
+    internal var eveningState by mutableStateOf<Boolean?>(null)
+    internal var itemsState by mutableStateOf<List<Item>>(emptyList())
+    internal var tableTitleState by mutableStateOf("青大")
+    internal var termMondayState by mutableStateOf(LocalDate.now().with(DayOfWeek.MONDAY))
+    internal var zoneState by mutableStateOf(ZoneId.of("Asia/Shanghai"))
+    internal var startsState by mutableStateOf(Schedule.STARTS.clone())
+    internal var endsState by mutableStateOf(Schedule.ENDS.clone())
+    internal var themeModeState by mutableIntStateOf(-1)
+    internal var dynamicColorState by mutableStateOf(false)
+    internal var accentPresetState by mutableIntStateOf(0)
+    internal var modelState by mutableStateOf("deepseek-flash")
+    internal var thinkingState by mutableStateOf(false)
+    internal var widgetDebugTomorrowState by mutableStateOf(false)
+    internal var liveCardState by mutableStateOf(false)
+    internal var notificationsEnabledState by mutableStateOf(true)
+    internal var exactAlarmEnabledState by mutableStateOf(true)
+    internal var activeSheetState by mutableStateOf<ActiveSheet>(ActiveSheet.None)
+    internal var showAssistantState by mutableStateOf(false)
+
+    // Dialog / Snackbar state
+    private var loadingMessageState by mutableStateOf<String?>(null)
+    private var errorMessageState by mutableStateOf<String?>(null)
+    private var reviewPromptState by mutableStateOf<ReviewPrompt?>(null)
+    private var snackbarMessageState by mutableStateOf<String?>(null)
+
+    // AI Assistant reactive state
+    internal var conversationState by mutableStateOf(AssistantHistoryStore.Conversation())
+    private var messagesVersion by mutableIntStateOf(0)
+    private var assistantBusyState by mutableStateOf(false)
+    private var activeRequestId = ""
+    private var pendingAttachmentState by mutableStateOf<AssistantClient.Attachment?>(null)
+    private var pendingThumbState by mutableStateOf<Bitmap?>(null)
+    internal var lastUndoSnapshot: List<Item>? = null
+    internal var lastUndoMsgIdxState by mutableIntStateOf(-1)
+    private var archiveState by mutableStateOf(AssistantHistoryStore.Archive())
+
+    private val pdfPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) importPdf(uri)
+    }
+    private val backupPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) restoreBackup(uri)
+    }
+    private val pdfViewer = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) activeSheetState = ActiveSheet.PdfReader(uri)
+    }
+    private val backupWriter = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri != null) exportBackup(uri)
+    }
+    private val assistantImagePicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) handleAssistantImage(uri)
+    }
+    private val assistantFilePicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) handleAssistantFile(uri)
+    }
+    private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+        refreshAll()
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
+        super.onCreate(savedInstanceState)
+        settings = Settings(this)
+        store = Store(this)
+        historyStore = AssistantHistoryStore(this)
+
+        var initSelected = LocalDate.now(settings.zone())
+        if (intent.hasExtra("date")) {
+            runCatching { initSelected = LocalDate.parse(intent.getStringExtra("date")) }
+        }
+        if (savedInstanceState != null) {
+            initSelected = LocalDate.parse(savedInstanceState.getString("selected", initSelected.toString()))
+            modeState = savedInstanceState.getInt("mode")
+            pageState = savedInstanceState.getInt("page")
+            if (savedInstanceState.containsKey("evening")) {
+                eveningState = savedInstanceState.getBoolean("evening")
+            }
+        }
+        selectedDateState = initSelected
+        mondayState = if (savedInstanceState != null) {
+            LocalDate.parse(savedInstanceState.getString("monday", initSelected.with(DayOfWeek.MONDAY).toString()))
+        } else initSelected.with(DayOfWeek.MONDAY)
+
+        syncFromStorage()
+
+        setContent {
+            YIClassTheme(
+                themeMode = themeModeState,
+                dynamicColor = dynamicColorState,
+                accentPresetId = accentPresetState
+            ) {
+                YIClassAppRoot()
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::store.isInitialized) refreshAll()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString("selected", selectedDateState.toString())
+        outState.putString("monday", mondayState.toString())
+        outState.putInt("mode", modeState)
+        outState.putInt("page", pageState)
+        eveningState?.let { outState.putBoolean("evening", it) }
+    }
+
+    override fun onDestroy() {
+        worker.shutdown()
+        store.close()
+        super.onDestroy()
+    }
+
+    internal fun syncFromStorage() {
+        snapshot = store.snapshot()
+        itemsState = snapshot.items()
+        tableTitleState = settings.get("title", "青大")
+        termMondayState = settings.term()
+        zoneState = settings.zone()
+        startsState = settings.starts()
+        endsState = settings.ends()
+        themeModeState = settings.theme()
+        dynamicColorState = settings.dynamicColor()
+        accentPresetState = settings.accentPreset()
+        modelState = settings.model()
+        thinkingState = settings.thinking()
+        widgetDebugTomorrowState = settings.widgetDebugTomorrow()
+        liveCardState = settings.liveNotificationCard()
+        notificationsEnabledState = NotificationManagerCompat.from(this).areNotificationsEnabled()
+        exactAlarmEnabledState = Build.VERSION.SDK_INT < 31 ||
+            getSystemService(AlarmManager::class.java).canScheduleExactAlarms()
+        archiveState = historyStore.load()
+    }
+
+    internal fun refreshAll() {
+        syncFromStorage()
+        worker.execute {
+            try {
+                Reminders.refresh(applicationContext)
+            } catch (e: Exception) {
+                runOnUiThread { showToast("提醒更新失败：${e.message}") }
+            }
+        }
+    }
+
+    private fun showToast(msg: String) {
+        snackbarMessageState = msg
+    }
+
+    private fun saveSchedule(revision: Long, next: List<Item>) {
+        try {
+            store.replace(revision, next)
+            refreshAll()
+            showToast("已保存")
+        } catch (e: Exception) {
+            errorMessageState = e.message ?: "保存失败，请重试"
+        }
+    }
+
+    private fun openReview(
+        title: String,
+        base: Store.Snapshot,
+        next: List<Item>,
+        detail: String,
+        onApply: () -> Unit
+    ) {
+        val conflicts = Schedule.conflicts(next, settings.term())
+        val body = detail + if (conflicts.isEmpty()) {
+            "\n\n未检测到时间冲突。"
+        } else {
+            "\n\n发现时间冲突：\n" + conflicts.joinToString("\n")
+        }
+        reviewPromptState = ReviewPrompt(
+            title = title,
+            message = body,
+            confirmLabel = if (conflicts.isEmpty()) "确认保存" else "仍然保存",
+            onConfirm = {
+                if (store.snapshot().revision() != base.revision()) {
+                    errorMessageState = "课表已变化，请重新预览"
+                } else {
+                    onApply()
+                }
+            }
+        )
+    }
+
+    private fun modelTierLabel(model: String): String =
+        if (model == "deepseek-v4-pro") "V4 Pro" else "V4.1 Flash"
+
+    @Composable
+    private fun YIClassAppRoot() {
+        val snackbarHostState = remember { SnackbarHostState() }
+        val pendingEvents = remember(itemsState) {
+            itemsState.count { it.type == "EVENT" && !it.done }
+        }
+
+        LaunchedEffect(snackbarMessageState) {
+            val msg = snackbarMessageState ?: return@LaunchedEffect
+            snackbarHostState.showSnackbar(msg, duration = SnackbarDuration.Short)
+            snackbarMessageState = null
+        }
+
+        BackHandler(enabled = showAssistantState) {
+            closeAssistant()
+        }
+
+        AmbientCanvas {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                ) {
+                    AnimatedContent(
+                        targetState = pageState,
+                        transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
+                        label = "mainPage"
+                    ) { p ->
+                        when (p) {
+                            0 -> ScheduleScreen(
+                                tableTitle = tableTitleState,
+                                items = itemsState,
+                                termMonday = termMondayState,
+                                zone = zoneState,
+                                starts = startsState,
+                                ends = endsState,
+                                mode = modeState,
+                                selectedDate = selectedDateState,
+                                monday = mondayState,
+                                eveningOverride = eveningState,
+                                onModeChange = { modeState = it },
+                                onSelectDate = { d ->
+                                    selectedDateState = d
+                                    mondayState = d.with(DayOfWeek.MONDAY)
+                                    eveningState = null
+                                },
+                                onShiftWeek = { n ->
+                                    mondayState = mondayState.plusWeeks(n.toLong())
+                                    selectedDateState = selectedDateState.plusWeeks(n.toLong())
+                                    eveningState = null
+                                },
+                                onMoveDay = { n ->
+                                    selectedDateState = selectedDateState.plusDays(n.toLong())
+                                    mondayState = selectedDateState.with(DayOfWeek.MONDAY)
+                                },
+                                onJumpToday = {
+                                    val now = LocalDate.now(zoneState)
+                                    selectedDateState = now
+                                    mondayState = now.with(DayOfWeek.MONDAY)
+                                    eveningState = null
+                                },
+                                onToggleEvening = { eveningState = it },
+                                onOpenTools = { activeSheetState = ActiveSheet.Tools },
+                                onOpenWeekPicker = { activeSheetState = ActiveSheet.WeekPicker },
+                                onAddCourse = { activeSheetState = ActiveSheet.Editor(null, null, false) },
+                                onAddEventForDay = { d -> activeSheetState = ActiveSheet.Editor(null, d, true) },
+                                onOpenDetail = { item, date ->
+                                    activeSheetState = ActiveSheet.CourseDetail(item, date)
+                                }
+                            )
+
+                            1 -> AgendaScreen(
+                                items = itemsState,
+                                zone = zoneState,
+                                notificationsEnabled = notificationsEnabledState,
+                                exactAlarmEnabled = exactAlarmEnabledState,
+                                onRequestPermission = {
+                                    if (!notificationsEnabledState && Build.VERSION.SDK_INT >= 33) {
+                                        notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    } else {
+                                        requestExactAlarmPermission()
+                                    }
+                                },
+                                onAddEvent = {
+                                    activeSheetState = ActiveSheet.Editor(null, LocalDate.now(zoneState), true)
+                                },
+                                onToggleDone = { item ->
+                                    val base = store.snapshot()
+                                    val next = ArrayList(base.items())
+                                    next.firstOrNull { it.id == item.id }?.let { it.done = !it.done }
+                                    saveSchedule(base.revision(), next)
+                                },
+                                onOpenDetail = { item ->
+                                    activeSheetState = ActiveSheet.CourseDetail(item, null)
+                                }
+                            )
+
+                            else -> SettingsScreen(
+                                tableTitle = tableTitleState,
+                                items = itemsState,
+                                termMonday = termMondayState,
+                                zone = zoneState,
+                                themeMode = themeModeState,
+                                dynamicColor = dynamicColorState,
+                                accentPreset = accentPresetState,
+                                modelTierLabel = modelTierLabel(modelState),
+                                notificationsEnabled = notificationsEnabledState,
+                                exactAlarmEnabled = exactAlarmEnabledState,
+                                widgetDebugTomorrow = widgetDebugTomorrowState,
+                                liveNotificationCard = liveCardState,
+                                onRenameTable = { activeSheetState = ActiveSheet.RenameTable },
+                                onEditTerm = { activeSheetState = ActiveSheet.TermPicker },
+                                onEditSlots = { activeSheetState = ActiveSheet.SlotsEditor },
+                                onEditZone = { activeSheetState = ActiveSheet.Timezone },
+                                onChangeThemeMode = { value ->
+                                    settings.put("theme", value.toString())
+                                    themeModeState = value
+                                    AppCompatDelegate.setDefaultNightMode(value)
+                                },
+                                onChangeAccentPreset = { presetId ->
+                                    settings.put("accent_preset", presetId.toString())
+                                    accentPresetState = presetId
+                                },
+                                onToggleDynamicColor = { on ->
+                                    settings.put("dynamic_color", if (on) "1" else "0")
+                                    dynamicColorState = on
+                                },
+                                onRequestNotification = { requestNotificationPermission() },
+                                onRequestExactAlarm = { requestExactAlarmPermission() },
+                                onPinWidget = { activeSheetState = ActiveSheet.WidgetPin },
+                                onToggleDebugTomorrow = { on ->
+                                    settings.put("widget_debug_tomorrow", if (on) "1" else "0")
+                                    widgetDebugTomorrowState = on
+                                    AgendaWidget.refreshAll(this@MainActivity)
+                                    showToast(if (on) "已强制展示明日课程" else "已恢复按时间显示")
+                                },
+                                onToggleLiveCard = { on ->
+                                    settings.put("live_card", if (on) "1" else "0")
+                                    liveCardState = on
+                                    Reminders.refresh(this@MainActivity)
+                                    showToast(if (on) "已开启锁屏常驻课表卡片" else "已关闭常驻课表卡片")
+                                },
+                                onShowPermissionGuide = { activeSheetState = ActiveSheet.PermissionGuide },
+                                onConfigureAi = { activeSheetState = ActiveSheet.AiConfig },
+                                onImportPdf = { pdfPicker.launch(arrayOf("application/pdf")) },
+                                onExportBackup = { backupWriter.launch("YIClass-${LocalDate.now()}.json") },
+                                onRestoreBackup = {
+                                    backupPicker.launch(arrayOf("application/json", "text/plain", "application/octet-stream"))
+                                },
+                                onViewPdf = { pdfViewer.launch(arrayOf("application/pdf")) }
+                            )
+                        }
+                    }
+
+                    SnackbarHost(
+                        hostState = snackbarHostState,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(horizontal = 16.dp, vertical = 8.dp)
+                    )
+                }
+
+                FloatingGlassDock(
+                    selectedPage = pageState,
+                    pendingEventCount = pendingEvents,
+                    onSelectPage = { pageState = it },
+                    onOpenAssistant = {
+                        archiveState = historyStore.load()
+                        showAssistantState = true
+                    }
+                )
+            }
+
+            // Full-screen animated AI Assistant overlay
+            AnimatedVisibility(
+                visible = showAssistantState,
+                enter = slideInVertically(initialOffsetY = { it / 2 }) + fadeIn(tween(240)),
+                exit = slideOutVertically(targetOffsetY = { it / 2 }) + fadeOut(tween(200))
+            ) {
+                val tier = modelTierLabel(modelState)
+                val badge = if (thinkingState) "$tier · 思考" else tier
+                // Force recomposition when messages list mutates
+                val currentMessages = remember(conversationState, messagesVersion) {
+                    conversationState.messages.toList()
+                }
+                AssistantOverlay(
+                    modelBadge = badge,
+                    messages = currentMessages,
+                    busy = assistantBusyState,
+                    pendingAttachment = pendingAttachmentState,
+                    pendingThumbnail = pendingThumbState,
+                    lastUndoMessageIndex = lastUndoMsgIdxState,
+                    canUndo = lastUndoSnapshot != null,
+                    archive = archiveState,
+                    zone = zoneState,
+                    onClose = { closeAssistant() },
+                    onOpenModelConfig = { activeSheetState = ActiveSheet.AiConfig },
+                    onNewChat = { resetAssistantConversation() },
+                    onOpenConversation = { conv -> openAssistantConversation(conv) },
+                    onDeleteConversation = { id ->
+                        historyStore.deleteConversation(id)
+                        archiveState = historyStore.load()
+                    },
+                    onRestoreRevision = { rev ->
+                        try {
+                            val current = store.snapshot()
+                            historyStore.recordRevision("恢复前备份", current.items())
+                            store.replace(current.revision(), rev.items)
+                            writeLocalScheduleJson(rev.items)
+                            refreshAll()
+                            showToast("已恢复课表")
+                        } catch (e: Exception) {
+                            errorMessageState = e.message ?: "恢复失败"
+                        }
+                    },
+                    onPickImage = { assistantImagePicker.launch(arrayOf("image/*")) },
+                    onPickFile = {
+                        assistantFilePicker.launch(
+                            arrayOf("application/pdf", "text/plain", "text/csv", "application/json", "image/*")
+                        )
+                    },
+                    onClearAttachment = { clearPendingAttachment() },
+                    onSend = { text -> sendAssistantPrompt(text) },
+                    onCancelBusy = { cancelAssistantRequest() },
+                    onUndoLastChange = { undoLastAssistantChange() }
+                )
+            }
+        }
+
+        RenderActiveSheet()
+        RenderDialogs()
+    }
+
+    @Composable
+    private fun RenderActiveSheet() {
+        when (val sheet = activeSheetState) {
+            ActiveSheet.None -> Unit
+            ActiveSheet.Tools -> YIModalSheet(onDismiss = { activeSheetState = ActiveSheet.None }) {
+                ScheduleToolsSheetContent(
+                    tableTitle = tableTitleState,
+                    termMonday = termMondayState,
+                    onImportPdf = {
+                        activeSheetState = ActiveSheet.None
+                        pdfPicker.launch(arrayOf("application/pdf"))
+                    },
+                    onRenameTable = { activeSheetState = ActiveSheet.RenameTable },
+                    onEditTerm = { activeSheetState = ActiveSheet.TermPicker },
+                    onEditSlots = { activeSheetState = ActiveSheet.SlotsEditor },
+                    onExportBackup = {
+                        activeSheetState = ActiveSheet.None
+                        backupWriter.launch("YI课表-${LocalDate.now()}.json")
+                    },
+                    onRestoreBackup = {
+                        activeSheetState = ActiveSheet.None
+                        backupPicker.launch(arrayOf("application/json", "text/plain", "application/octet-stream"))
+                    },
+                    onViewPdf = {
+                        activeSheetState = ActiveSheet.None
+                        pdfViewer.launch(arrayOf("application/pdf"))
+                    }
+                )
+            }
+
+            ActiveSheet.WeekPicker -> YIModalSheet(onDismiss = { activeSheetState = ActiveSheet.None }) {
+                val viewing = Schedule.week(mondayState, termMondayState)
+                val real = Schedule.week(LocalDate.now(zoneState).with(DayOfWeek.MONDAY), termMondayState)
+                WeekPickerSheetContent(
+                    currentViewing = viewing,
+                    realCurrent = real,
+                    onSelectWeek = { wk ->
+                        mondayState = termMondayState.plusWeeks((wk - 1).toLong())
+                        selectedDateState = mondayState
+                        eveningState = null
+                        activeSheetState = ActiveSheet.None
+                    },
+                    onJumpThisWeek = {
+                        val now = LocalDate.now(zoneState)
+                        selectedDateState = now
+                        mondayState = now.with(DayOfWeek.MONDAY)
+                        eveningState = null
+                        activeSheetState = ActiveSheet.None
+                    }
+                )
+            }
+
+            ActiveSheet.RenameTable -> YIModalSheet(onDismiss = { activeSheetState = ActiveSheet.None }) {
+                SingleTextSheetContent(
+                    title = "修改课表名称",
+                    label = "课表名称",
+                    initialValue = tableTitleState,
+                    onSave = { v ->
+                        if (v.isNotEmpty()) {
+                            settings.put("title", v)
+                            tableTitleState = v
+                        }
+                        activeSheetState = ActiveSheet.None
+                    },
+                    onCancel = { activeSheetState = ActiveSheet.None }
+                )
+            }
+
+            ActiveSheet.TermPicker -> YIModalSheet(onDismiss = { activeSheetState = ActiveSheet.None }) {
+                TermPickerSheetContent(
+                    currentTerm = termMondayState,
+                    onSave = { monday ->
+                        settings.put("term", monday.toString())
+                        refreshAll()
+                        activeSheetState = ActiveSheet.None
+                        showToast("学期首周已设为周一：$monday")
+                    },
+                    onCancel = { activeSheetState = ActiveSheet.None },
+                    onError = { errorMessageState = it }
+                )
+            }
+
+            ActiveSheet.SlotsEditor -> YIModalSheet(onDismiss = { activeSheetState = ActiveSheet.None }) {
+                SlotsEditorSheetContent(
+                    initialStarts = startsState,
+                    initialEnds = endsState,
+                    onSave = { s, e ->
+                        settings.put("starts", s.joinToString(","))
+                        settings.put("ends", e.joinToString(","))
+                        refreshAll()
+                        activeSheetState = ActiveSheet.None
+                        showToast("作息时间已保存")
+                    },
+                    onCancel = { activeSheetState = ActiveSheet.None },
+                    onError = { errorMessageState = it }
+                )
+            }
+
+            ActiveSheet.Timezone -> YIModalSheet(onDismiss = { activeSheetState = ActiveSheet.None }) {
+                SingleTextSheetContent(
+                    title = "课表时区",
+                    label = "IANA 时区，例如 Asia/Shanghai",
+                    initialValue = zoneState.id,
+                    onSave = { v ->
+                        try {
+                            val z = ZoneId.of(v)
+                            settings.put("zone", z.id)
+                            refreshAll()
+                            activeSheetState = ActiveSheet.None
+                        } catch (e: Exception) {
+                            errorMessageState = e.message ?: "无效的时区标识"
+                        }
+                    },
+                    onCancel = { activeSheetState = ActiveSheet.None }
+                )
+            }
+
+            ActiveSheet.AiConfig -> YIModalSheet(onDismiss = { activeSheetState = ActiveSheet.None }) {
+                val hasKey = remember {
+                    runCatching { SecretStore(this@MainActivity).read().isNotEmpty() }.getOrDefault(false)
+                }
+                AiConfigSheetContent(
+                    currentModel = modelState,
+                    currentThinking = thinkingState,
+                    hasSavedKey = hasKey,
+                    onSave = { modelId, thinking, newKey ->
+                        try {
+                            if (newKey.isNotEmpty()) SecretStore(this@MainActivity).save(newKey)
+                            settings.put("endpoint", "https://api.deepseek.com")
+                            settings.put("model", modelId)
+                            settings.put("thinking", if (thinking) "1" else "0")
+                            syncFromStorage()
+                            activeSheetState = ActiveSheet.None
+                            showToast("已保存")
+                        } catch (e: Exception) {
+                            errorMessageState = e.message ?: "保存配置失败"
+                        }
+                    },
+                    onClearKey = {
+                        try {
+                            SecretStore(this@MainActivity).save("")
+                            activeSheetState = ActiveSheet.None
+                            showToast("已清除 API Key")
+                        } catch (e: Exception) {
+                            errorMessageState = e.message ?: "清除失败"
+                        }
+                    },
+                    onCancel = { activeSheetState = ActiveSheet.None }
+                )
+            }
+
+            ActiveSheet.WidgetPin -> YIModalSheet(onDismiss = { activeSheetState = ActiveSheet.None }) {
+                WidgetPinSheetContent { which ->
+                    activeSheetState = ActiveSheet.None
+                    val classes = arrayOf(
+                        AgendaWidget::class.java,
+                        AgendaMediumWidget::class.java,
+                        AgendaLargeWidget::class.java
+                    )
+                    val manager = AppWidgetManager.getInstance(this@MainActivity)
+                    if (manager.isRequestPinAppWidgetSupported) {
+                        manager.requestPinAppWidget(ComponentName(this@MainActivity, classes[which]), null, null)
+                    } else {
+                        showToast("请长按手机桌面，在「小组件」中选择 YIClass 对应尺寸")
+                    }
+                }
+            }
+
+            ActiveSheet.PermissionGuide -> YIModalSheet(onDismiss = { activeSheetState = ActiveSheet.None }) {
+                PermissionGuideSheetContent(
+                    notifications = notificationsEnabledState,
+                    exact = exactAlarmEnabledState,
+                    onManageNotifications = {
+                        activeSheetState = ActiveSheet.None
+                        requestNotificationPermission()
+                    },
+                    onClose = { activeSheetState = ActiveSheet.None }
+                )
+            }
+
+            is ActiveSheet.CourseDetail -> YIModalSheet(onDismiss = { activeSheetState = ActiveSheet.None }) {
+                CourseDetailSheetContent(
+                    item = sheet.item,
+                    occurrenceDate = sheet.date,
+                    starts = startsState,
+                    ends = endsState,
+                    onToggleDone = {
+                        val base = store.snapshot()
+                        val next = ArrayList(base.items())
+                        next.firstOrNull { it.id == sheet.item.id }?.let { it.done = !it.done }
+                        saveSchedule(base.revision(), next)
+                        activeSheetState = ActiveSheet.None
+                    },
+                    onEditOccurrence = {
+                        activeSheetState = ActiveSheet.Editor(sheet.item, sheet.date, false)
+                    },
+                    onEditSeries = {
+                        activeSheetState = ActiveSheet.Editor(sheet.item, null, sheet.item.type == "EVENT")
+                    },
+                    onDeleteOccurrence = {
+                        val base = store.snapshot()
+                        val next = ArrayList(base.items())
+                        val d = sheet.date
+                        if (d != null) {
+                            next.firstOrNull { it.id == sheet.item.id }?.excludedDates?.add(d.toString())
+                        }
+                        activeSheetState = ActiveSheet.None
+                        openReview("确认删除", base, next, "仅跳过 $d 的本次课程。") {
+                            saveSchedule(base.revision(), next)
+                        }
+                    },
+                    onDeleteSeries = {
+                        val base = store.snapshot()
+                        val next = ArrayList(base.items()).apply { removeIf { it.id == sheet.item.id } }
+                        activeSheetState = ActiveSheet.None
+                        openReview("确认删除", base, next, "删除后可通过已有的 JSON 备份恢复。") {
+                            saveSchedule(base.revision(), next)
+                        }
+                    }
+                )
+            }
+
+            is ActiveSheet.Editor -> YIModalSheet(onDismiss = { activeSheetState = ActiveSheet.None }) {
+                CourseEditorSheetContent(
+                    original = sheet.original,
+                    occurrenceDate = sheet.occurrence,
+                    initialEvent = sheet.isEvent,
+                    selectedDate = selectedDateState,
+                    starts = startsState,
+                    ends = endsState,
+                    onSave = { draft ->
+                        val base = store.snapshot()
+                        val next = ArrayList(base.items())
+                        if (sheet.original != null && sheet.occurrence != null) {
+                            next.firstOrNull { it.id == sheet.original.id }
+                                ?.excludedDates?.add(sheet.occurrence.toString())
+                            draft.id = UUID.randomUUID().toString()
+                            draft.excludedDates = HashSet()
+                        } else if (sheet.original != null) {
+                            next.removeIf { it.id == sheet.original.id }
+                        }
+                        next.add(draft)
+                        val detail = draft.title + "\n" +
+                            (if (draft.date.isEmpty()) "${com.ddyec.yiclass.ui.components.YIFormat.dayName(draft.day)} · ${draft.weeks}" else draft.date) +
+                            "\n${Schedule.time(draft.start)}–${Schedule.time(draft.end)}"
+                        openReview("保存前检查", base, next, detail) {
+                            saveSchedule(base.revision(), next)
+                            activeSheetState = ActiveSheet.None
+                        }
+                    },
+                    onCancel = { activeSheetState = ActiveSheet.None },
+                    onError = { errorMessageState = it }
+                )
+            }
+
+            is ActiveSheet.PdfReview -> YIModalSheet(onDismiss = { activeSheetState = ActiveSheet.None }) {
+                PdfImportReviewSheetContent(
+                    result = sheet.result,
+                    fresh = sheet.fresh,
+                    initialTerm = termMondayState,
+                    onViewOriginal = { activeSheetState = ActiveSheet.PdfReader(sheet.uri) },
+                    onConfirmImport = { firstMonday, chosen ->
+                        val base = store.snapshot()
+                        val next = ArrayList(base.items()).apply { addAll(chosen) }
+                        val conflicts = Schedule.conflicts(next, firstMonday)
+                        val detail = "学期首周：$firstMonday\n共导入 ${chosen.size} 条安排。"
+                        openReview("导入 ${chosen.size} 条安排？", base, next, detail) {
+                            store.replace(base.revision(), next)
+                            settings.put("term", firstMonday.toString())
+                            refreshAll()
+                            activeSheetState = ActiveSheet.None
+                            showToast("课表已导入")
+                        }
+                    },
+                    onCancel = { activeSheetState = ActiveSheet.None },
+                    onError = { errorMessageState = it }
+                )
+            }
+
+            is ActiveSheet.PdfReader -> YIModalSheet(onDismiss = { activeSheetState = ActiveSheet.None }) {
+                PdfReaderSheetContent(
+                    uri = sheet.uri,
+                    onClose = { activeSheetState = ActiveSheet.None },
+                    onError = {
+                        activeSheetState = ActiveSheet.None
+                        errorMessageState = it
+                    }
+                )
+            }
+        }
+    }
+
+    @Composable
+    private fun RenderDialogs() {
+        loadingMessageState?.let { msg ->
+            AlertDialog(
+                onDismissRequest = {},
+                title = { Text("正在处理") },
+                text = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.5.dp)
+                        Spacer(Modifier.width(14.dp))
+                        Text(msg)
+                    }
+                },
+                confirmButton = {}
+            )
+        }
+
+        errorMessageState?.let { msg ->
+            AlertDialog(
+                onDismissRequest = { errorMessageState = null },
+                title = { Text("暂时无法完成") },
+                text = { Text(msg) },
+                confirmButton = {
+                    TextButton(onClick = { errorMessageState = null }) { Text("知道了") }
+                }
+            )
+        }
+
+        reviewPromptState?.let { prompt ->
+            AlertDialog(
+                onDismissRequest = { reviewPromptState = null },
+                title = { Text(prompt.title) },
+                text = { Text(prompt.message) },
+                dismissButton = {
+                    TextButton(onClick = { reviewPromptState = null }) { Text("取消") }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        reviewPromptState = null
+                        prompt.onConfirm()
+                    }) { Text(prompt.confirmLabel) }
+                }
+            )
+        }
+    }
+
+    private fun requestNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= 33 && !notificationsEnabledState) {
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            startActivity(
+                Intent(AndroidSettings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(AndroidSettings.EXTRA_APP_PACKAGE, packageName)
+            )
+        }
+    }
+
+    private fun requestExactAlarmPermission() {
+        if (Build.VERSION.SDK_INT >= 31) {
+            try {
+                startActivity(
+                    Intent(
+                        AndroidSettings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                        Uri.parse("package:$packageName")
+                    )
+                )
+            } catch (e: ActivityNotFoundException) {
+                errorMessageState = e.message ?: "无法打开权限页面"
+            }
+        } else {
+            showToast("当前 Android 版本已默认支持精确闹钟")
+        }
+    }
+
+    private fun importPdf(uri: Uri) {
+        loadingMessageState = "识别课程、星期、节次和单双周…"
+        worker.execute {
+            try {
+                val result = PdfImporter().read(this, uri)
+                val s = settings.starts()
+                val e = settings.ends()
+                for (item in result.items()) {
+                    for (i in 0 until 10) {
+                        if (item.start == Schedule.STARTS[i]) {
+                            item.start = s[i]
+                            break
+                        }
+                    }
+                    for (i in 0 until 10) {
+                        if (item.end == Schedule.ENDS[i]) {
+                            item.end = e[i]
+                            break
+                        }
+                    }
+                    item.validate()
+                }
+                val base = store.snapshot()
+                val existingFp = base.items().map { it.fingerprint() }.toSet()
+                val fresh = result.items().filter { it.fingerprint() !in existingFp }
+                runOnUiThread {
+                    loadingMessageState = null
+                    if (!isDestroyed) activeSheetState = ActiveSheet.PdfReview(uri, result, fresh)
+                }
+            } catch (ex: Exception) {
+                runOnUiThread {
+                    loadingMessageState = null
+                    errorMessageState = ex.message ?: "读取 PDF 失败"
+                }
+            }
+        }
+    }
+
+    private fun exportBackup(uri: Uri) {
+        val json = Backup.export(store.snapshot(), settings)
+        worker.execute {
+            try {
+                contentResolver.openOutputStream(uri, "wt")?.use { out ->
+                    out.write(json.toByteArray(StandardCharsets.UTF_8))
+                } ?: throw IOException("无法写入所选文件")
+                runOnUiThread { showToast("备份已导出，不包含 API Key") }
+            } catch (e: Exception) {
+                runOnUiThread { errorMessageState = e.message ?: "导出失败" }
+            }
+        }
+    }
+
+    private fun restoreBackup(uri: Uri) {
+        worker.execute {
+            try {
+                val json = AssistantClient.readBounded(contentResolver.openInputStream(uri), 10 * 1024 * 1024)
+                val backup = Backup.decode(json)
+                runOnUiThread {
+                    val base = store.snapshot()
+                    reviewPromptState = ReviewPrompt(
+                        title = "恢复备份",
+                        message = "将用备份中的 ${backup.items().size} 项安排替换当前课表。\n" +
+                            "首周：${backup.term()}\n时区：${backup.zone()}\n此操作不修改 AI Key。",
+                        confirmLabel = "替换并恢复",
+                        onConfirm = {
+                            try {
+                                store.replace(base.revision(), backup.items())
+                                settings.put("term", backup.term())
+                                settings.put("zone", backup.zone())
+                                settings.put("starts", backup.starts())
+                                settings.put("ends", backup.ends())
+                                refreshAll()
+                                showToast("备份已恢复")
+                            } catch (e: Exception) {
+                                errorMessageState = e.message ?: "恢复失败"
+                            }
+                        }
+                    )
+                }
+            } catch (e: Exception) {
+                runOnUiThread { errorMessageState = e.message ?: "解析备份失败" }
+            }
+        }
+    }
+
+    // --- AI Assistant Operations ---
+
+    private fun closeAssistant() {
+        cancelAssistantRequest()
+        persistAssistantConversation()
+        showAssistantState = false
+    }
+
+    private fun persistAssistantConversation() {
+        if (conversationState.messages.isNotEmpty()) {
+            historyStore.saveConversation(conversationState)
+            archiveState = historyStore.load()
+        }
+    }
+
+    private fun resetAssistantConversation() {
+        cancelAssistantRequest()
+        persistAssistantConversation()
+        conversationState = AssistantHistoryStore.Conversation()
+        lastUndoSnapshot = null
+        lastUndoMsgIdxState = -1
+        clearPendingAttachment()
+        messagesVersion++
+    }
+
+    private fun openAssistantConversation(target: AssistantHistoryStore.Conversation) {
+        cancelAssistantRequest()
+        persistAssistantConversation()
+        conversationState = target
+        lastUndoSnapshot = null
+        lastUndoMsgIdxState = -1
+        clearPendingAttachment()
+        messagesVersion++
+    }
+
+    private fun clearPendingAttachment() {
+        pendingAttachmentState = null
+        pendingThumbState?.recycle()
+        pendingThumbState = null
+    }
+
+    private fun cancelAssistantRequest() {
+        if (!assistantBusyState) return
+        activeRequestId = ""
+        assistantBusyState = false
+        if (conversationState.messages.isNotEmpty() && conversationState.messages.last().role == "user") {
+            conversationState.messages.removeAt(conversationState.messages.lastIndex)
+            messagesVersion++
+        }
+    }
+
+    private fun undoLastAssistantChange() {
+        val snap = lastUndoSnapshot ?: return
+        try {
+            val current = store.snapshot()
+            store.replace(current.revision(), snap)
+            writeLocalScheduleJson(snap)
+            lastUndoSnapshot = null
+            lastUndoMsgIdxState = -1
+            refreshAll()
+            showToast("已撤销本次修改")
+        } catch (e: Exception) {
+            errorMessageState = e.message ?: "撤销失败"
+        }
+    }
+
+    private fun sendAssistantPrompt(typed: String) {
+        if (assistantBusyState) return
+        val attachment = pendingAttachmentState
+        if (typed.isEmpty() && attachment == null) return
+        if (typed.length > 6000) {
+            showToast("请求请保持在 6000 字以内")
+            return
+        }
+        val key = try {
+            SecretStore(this).read()
+        } catch (e: Exception) {
+            errorMessageState = e.message ?: "无法读取 API Key"
+            return
+        }
+        if (key.isEmpty()) {
+            showToast("请先配置 DeepSeek API Key")
+            activeSheetState = ActiveSheet.AiConfig
+            return
+        }
+
+        val question = typed.ifEmpty {
+            if (attachment?.base64Image() != null) "请识别这张截图中的课表或通知，并整理/调整我的课表。"
+            else "请阅读这份附件中的课表或通知，并整理/调整我的课表。"
+        }
+        val display = typed.ifEmpty {
+            if (attachment?.base64Image() != null) "已发送截图" else "已发送文件：${attachment?.name()}"
+        }
+
+        val userMsg = AssistantHistoryStore.Message("user", display).apply {
+            if (attachment != null) {
+                attachmentLabel = if (attachment.base64Image() != null) "截图 · ${attachment.name()}" else attachment.name()
+            }
+        }
+        conversationState.messages.add(userMsg)
+        if (conversationState.messages.size == 1) {
+            conversationState.title = AssistantHistoryStore.deriveTitle(conversationState.messages)
+        }
+        clearPendingAttachment()
+
+        val base = store.snapshot()
+        val term = settings.term().toString()
+        val historyCopy = ArrayList(conversationState.modelHistory)
+        val reqId = UUID.randomUUID().toString()
+        activeRequestId = reqId
+        assistantBusyState = true
+        messagesVersion++
+
+        worker.execute {
+            try {
+                val plan = AssistantClient().propose(question, attachment, base, settings, key, historyCopy)
+                if (reqId != activeRequestId) return@execute
+                val next = plan.preview(base.items(), LocalDate.parse(term))
+                val summaryLines = plan.summarize(base.items(), next)
+                val conflicts = Schedule.conflicts(next, LocalDate.parse(term))
+                val changed = summaryLines.isNotEmpty()
+                if (changed) {
+                    historyStore.recordRevision(display, base.items())
+                    store.replace(base.revision(), next)
+                    writeLocalScheduleJson(next)
+                }
+                runOnUiThread {
+                    if (isDestroyed || reqId != activeRequestId) return@runOnUiThread
+                    assistantBusyState = false
+                    activeRequestId = ""
+                    if (changed) refreshAll()
+                    val reply = AssistantHistoryStore.Message("assistant", plan.message).apply {
+                        this.summaryLines = ArrayList(summaryLines)
+                        this.conflicts = ArrayList(conflicts)
+                    }
+                    conversationState.messages.add(reply)
+                    conversationState.modelHistory.add(AssistantClient.Turn("user", question))
+                    conversationState.modelHistory.add(AssistantClient.Turn("assistant", Store.JSON.toJson(plan)))
+                    if (changed) {
+                        lastUndoSnapshot = base.items()
+                        lastUndoMsgIdxState = conversationState.messages.lastIndex
+                    }
+                    persistAssistantConversation()
+                    messagesVersion++
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    if (isDestroyed || reqId != activeRequestId) return@runOnUiThread
+                    assistantBusyState = false
+                    activeRequestId = ""
+                    if (conversationState.messages.isNotEmpty() && conversationState.messages.last().role == "user") {
+                        conversationState.messages.removeAt(conversationState.messages.lastIndex)
+                    }
+                    messagesVersion++
+                    errorMessageState = e.message ?: "请求失败，请检查网络与 API Key"
+                }
+            }
+        }
+    }
+
+    private fun handleAssistantImage(uri: Uri) {
+        worker.execute {
+            try {
+                val raw = readUriBytes(uri, 15 * 1024 * 1024)
+                val decoded = decodeScaledBitmap(raw, 1600) ?: throw IOException("无法读取所选图片")
+                val out = ByteArrayOutputStream()
+                decoded.compress(Bitmap.CompressFormat.JPEG, 85, out)
+                val base64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+                val name = resolveDisplayName(uri, "截图")
+                val thumb = decodeScaledBitmap(out.toByteArray(), 240)
+                decoded.recycle()
+                runOnUiThread {
+                    if (isDestroyed) return@runOnUiThread
+                    clearPendingAttachment()
+                    pendingAttachmentState = AssistantClient.Attachment(name, "image/jpeg", base64, null)
+                    pendingThumbState = thumb
+                }
+            } catch (e: Exception) {
+                runOnUiThread { errorMessageState = e.message ?: "读取图片失败" }
+            }
+        }
+    }
+
+    private fun handleAssistantFile(uri: Uri) {
+        val mime = contentResolver.getType(uri)
+        if (mime != null && mime.startsWith("image/")) {
+            handleAssistantImage(uri)
+            return
+        }
+        worker.execute {
+            try {
+                val name = resolveDisplayName(uri, "附件")
+                val isPdf = (mime != null && mime.contains("pdf")) || name.lowercase(Locale.ROOT).endsWith(".pdf")
+                val text = if (isPdf) {
+                    PdfImporter().extractText(this, uri, 18000)
+                } else {
+                    String(readUriBytes(uri, 5 * 1024 * 1024), StandardCharsets.UTF_8).trim().take(18000)
+                }
+                if (text.isEmpty()) throw IOException("未能从文件中读取到文字内容")
+                runOnUiThread {
+                    if (isDestroyed) return@runOnUiThread
+                    clearPendingAttachment()
+                    pendingAttachmentState = AssistantClient.Attachment(name, mime ?: "text/plain", null, text)
+                }
+            } catch (e: Exception) {
+                runOnUiThread { errorMessageState = e.message ?: "读取文件失败" }
+            }
+        }
+    }
+
+    private fun readUriBytes(uri: Uri, maxBytes: Int): ByteArray {
+        contentResolver.openInputStream(uri)?.use { input ->
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(8192)
+            var n: Int
+            while (input.read(buf).also { n = it } != -1) {
+                if (out.size() + n > maxBytes) throw IOException("文件过大，请精简后重试")
+                out.write(buf, 0, n)
+            }
+            return out.toByteArray()
+        } ?: throw IOException("无法打开所选文件")
+    }
+
+    private fun decodeScaledBitmap(raw: ByteArray, maxSide: Int): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
+        var sample = 1
+        val longest = maxOf(bounds.outWidth, bounds.outHeight)
+        while (longest / sample > maxSide * 2) sample *= 2
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        val bmp = BitmapFactory.decodeByteArray(raw, 0, raw.size, opts) ?: return null
+        val max = maxOf(bmp.width, bmp.height)
+        if (max <= maxSide) return bmp
+        val scale = maxSide.toFloat() / max
+        val scaled = Bitmap.createScaledBitmap(
+            bmp,
+            (bmp.width * scale).toInt().coerceAtLeast(1),
+            (bmp.height * scale).toInt().coerceAtLeast(1),
+            true
+        )
+        if (scaled != bmp) bmp.recycle()
+        return scaled
+    }
+
+    private fun resolveDisplayName(uri: Uri, fallback: String): String {
+        runCatching {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val name = c.getString(0)?.trim()
+                    if (!name.isNullOrEmpty()) return name
+                }
+            }
+        }
+        return fallback
+    }
+
+    private fun writeLocalScheduleJson(items: List<Item>) {
+        runCatching {
+            val json = Backup.export(Store.Snapshot(0, items), settings)
+            FileOutputStream(File(filesDir, "yiclass-schedule.json")).use {
+                it.write(json.toByteArray(StandardCharsets.UTF_8))
+            }
+        }
+    }
+}
