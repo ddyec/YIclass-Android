@@ -58,6 +58,24 @@ import java.util.UUID
 private val COURSE_COLOR_NAMES = listOf("玫瑰", "鸢尾", "翡翠", "琥珀", "紫藤", "霁蓝")
 
 @Composable
+private fun yiTextFieldColors(): TextFieldColors {
+    val cs = MaterialTheme.colorScheme
+    val ext = LocalYIColors.current
+    return OutlinedTextFieldDefaults.colors(
+        focusedContainerColor = ext.cardSurface,
+        unfocusedContainerColor = ext.cardSurface,
+        focusedBorderColor = cs.primary,
+        unfocusedBorderColor = ext.subtleDivider,
+        focusedLabelColor = cs.primary,
+        unfocusedLabelColor = cs.onSurfaceVariant,
+        focusedLeadingIconColor = cs.primary,
+        unfocusedLeadingIconColor = cs.onSurfaceVariant,
+        focusedTrailingIconColor = cs.primary,
+        unfocusedTrailingIconColor = cs.onSurfaceVariant
+    )
+}
+
+@Composable
 fun YIModalSheet(
     onDismiss: () -> Unit,
     content: @Composable ColumnScope.() -> Unit
@@ -75,10 +93,63 @@ fun YIModalSheet(
                 .fillMaxWidth()
                 .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 24.dp),
+                .padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 26.dp),
             content = content
         )
+    }
+}
+
+@Composable
+private fun DetailMetaRow(
+    iconRes: Int,
+    label: String,
+    value: String,
+    showDivider: Boolean
+) {
+    val cs = MaterialTheme.colorScheme
+    val ext = LocalYIColors.current
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp, vertical = 13.dp),
+            verticalAlignment = Alignment.Top
+        ) {
+            Icon(
+                painter = painterResource(iconRes),
+                contentDescription = null,
+                tint = cs.onSurfaceVariant,
+                modifier = Modifier
+                    .padding(top = 2.dp)
+                    .size(19.dp)
+            )
+            Spacer(Modifier.width(15.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = label,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = cs.onSurfaceVariant
+                )
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    text = value,
+                    fontSize = 15.sp,
+                    lineHeight = 20.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = cs.onSurface,
+                    maxLines = 4,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        if (showDivider) {
+            HorizontalDivider(
+                modifier = Modifier.padding(start = 52.dp, end = 18.dp),
+                thickness = 0.6.dp,
+                color = ext.subtleDivider
+            )
+        }
     }
 }
 
@@ -101,17 +172,25 @@ fun CourseDetailSheetContent(
     var showEditScope by remember { mutableStateOf(false) }
     var showDeleteScope by remember { mutableStateOf(false) }
 
-    // Hero gradient course card
+    // Hero editorial course card echoing week grid visual language
     val heroShape = RoundedCornerShape(22.dp)
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .clip(heroShape)
             .background(Brush.verticalGradient(listOf(tone.fillTop, tone.fillBottom)))
-            .border(1.dp, tone.stroke, heroShape)
+            .border(0.8.dp, tone.stroke, heroShape)
             .padding(horizontal = 18.dp, vertical = 16.dp)
     ) {
         Column {
+            Box(
+                modifier = Modifier
+                    .width(34.dp)
+                    .height(3.5.dp)
+                    .clip(CircleShape)
+                    .background(tone.accent)
+            )
+            Spacer(Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 PillBadge(
                     text = if (isEvent) "单次日程" else if (item.date.isEmpty()) "循环课程" else "单次课程",
@@ -123,7 +202,7 @@ fun CourseDetailSheetContent(
                 if (period.isNotEmpty()) {
                     PillBadge(
                         text = period,
-                        containerColor = tone.ink.copy(alpha = 0.08f),
+                        containerColor = tone.chipBg,
                         contentColor = tone.ink,
                         fontSize = 11.5.sp
                     )
@@ -135,27 +214,37 @@ fun CourseDetailSheetContent(
             Spacer(Modifier.height(10.dp))
             Text(
                 text = item.title,
-                fontSize = 21.sp,
+                fontSize = 21.5.sp,
+                lineHeight = 27.sp,
                 fontWeight = FontWeight.ExtraBold,
                 color = tone.ink
             )
-            Spacer(Modifier.height(5.dp))
+            Spacer(Modifier.height(8.dp))
             val timeStr = (if (item.date.isEmpty()) YIFormat.dayName(item.day) else item.date) +
                 " · ${Schedule.time(item.start)}–${Schedule.time(item.end)}" +
-                "（${YIFormat.durationLabel(item.end - item.start)}）"
-            Text(
-                text = timeStr,
-                fontSize = 13.5.sp,
-                fontWeight = FontWeight.Medium,
-                color = tone.ink.copy(alpha = 0.82f),
-                style = TextStyle(fontFeatureSettings = "tnum")
-            )
+                " · ${YIFormat.durationLabel(item.end - item.start)}"
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_schedule),
+                    contentDescription = null,
+                    tint = tone.accent,
+                    modifier = Modifier.size(14.5.dp)
+                )
+                Spacer(Modifier.width(5.dp))
+                Text(
+                    text = timeStr,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = tone.ink.copy(alpha = 0.86f),
+                    style = TextStyle(fontFeatureSettings = "tnum")
+                )
+            }
         }
     }
 
     Spacer(Modifier.height(14.dp))
 
-    // Clean monochrome grouped metadata card
+    // Clean monochrome grouped metadata card (label on top -> clear multi-line value below)
     data class RowSpec(val icon: Int, val value: String, val label: String)
     val rows = buildList {
         if (item.date.isEmpty() && item.weeks.isNotEmpty()) {
@@ -187,10 +276,10 @@ fun CourseDetailSheetContent(
 
     SettingsGroupCard {
         rows.forEachIndexed { i, r ->
-            CleanSettingRow(
+            DetailMetaRow(
                 iconRes = r.icon,
-                title = r.value,
-                subtitle = r.label,
+                label = r.label,
+                value = r.value,
                 showDivider = i < rows.lastIndex
             )
         }
@@ -199,8 +288,11 @@ fun CourseDetailSheetContent(
     Spacer(Modifier.height(18.dp))
 
     if (showEditScope && occurrenceDate != null && item.date.isEmpty()) {
-        Text("选择编辑范围", style = MaterialTheme.typography.titleMedium, color = cs.onSurface)
-        Spacer(Modifier.height(10.dp))
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            Text("选择编辑范围", style = MaterialTheme.typography.titleMedium, color = cs.onSurface, modifier = Modifier.weight(1f))
+            TextButton(onClick = { showEditScope = false }) { Text("返回") }
+        }
+        Spacer(Modifier.height(6.dp))
         SettingsGroupCard {
             CleanSettingRow(
                 iconRes = R.drawable.ic_today,
@@ -218,8 +310,11 @@ fun CourseDetailSheetContent(
             )
         }
     } else if (showDeleteScope) {
-        Text("确认删除方式", style = MaterialTheme.typography.titleMedium, color = cs.error)
-        Spacer(Modifier.height(10.dp))
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            Text("确认删除方式", style = MaterialTheme.typography.titleMedium, color = cs.error, modifier = Modifier.weight(1f))
+            TextButton(onClick = { showDeleteScope = false }) { Text("返回") }
+        }
+        Spacer(Modifier.height(6.dp))
         val hasSingle = occurrenceDate != null && item.date.isEmpty()
         SettingsGroupCard {
             if (hasSingle) {
@@ -244,13 +339,13 @@ fun CourseDetailSheetContent(
     } else {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             if (isEvent) {
                 FilledTonalButton(
                     onClick = onToggleDone,
                     shape = CircleShape,
-                    modifier = Modifier.weight(1f).height(46.dp)
+                    modifier = Modifier.weight(1f).height(48.dp)
                 ) {
                     Icon(painterResource(R.drawable.ic_check), null, Modifier.size(18.dp))
                     Spacer(Modifier.width(5.dp))
@@ -263,21 +358,24 @@ fun CourseDetailSheetContent(
                     else onEditSeries()
                 },
                 shape = CircleShape,
-                modifier = Modifier.weight(1f).height(46.dp)
+                modifier = Modifier.weight(1f).height(48.dp)
             ) {
                 Icon(painterResource(R.drawable.ic_edit), null, Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
                 Text("编辑", fontWeight = FontWeight.SemiBold)
             }
-            OutlinedButton(
+            FilledTonalButton(
                 onClick = { showDeleteScope = true },
                 shape = CircleShape,
-                border = BorderStroke(1.dp, cs.error.copy(alpha = 0.4f)),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = cs.error),
-                modifier = Modifier.height(46.dp)
+                colors = ButtonDefaults.filledTonalButtonColors(
+                    containerColor = cs.errorContainer.copy(alpha = if (ext.isDark) 0.55f else 0.72f),
+                    contentColor = cs.onErrorContainer
+                ),
+                modifier = Modifier.height(48.dp),
+                contentPadding = PaddingValues(horizontal = 18.dp)
             ) {
                 Icon(painterResource(R.drawable.ic_delete), null, Modifier.size(18.dp))
-                Spacer(Modifier.width(4.dp))
+                Spacer(Modifier.width(5.dp))
                 Text("删除", fontWeight = FontWeight.SemiBold)
             }
         }
@@ -353,12 +451,15 @@ fun CourseEditorSheetContent(
     )
     Spacer(Modifier.height(14.dp))
 
+    val tfColors = yiTextFieldColors()
+
     OutlinedTextField(
         value = title,
         onValueChange = { title = it },
         label = { Text("名称") },
         singleLine = true,
         shape = RoundedCornerShape(14.dp),
+        colors = tfColors,
         modifier = Modifier.fillMaxWidth()
     )
     Spacer(Modifier.height(10.dp))
@@ -370,6 +471,7 @@ fun CourseEditorSheetContent(
         leadingIcon = { Icon(painterResource(R.drawable.ic_location), null, Modifier.size(19.dp)) },
         singleLine = true,
         shape = RoundedCornerShape(14.dp),
+        colors = tfColors,
         modifier = Modifier.fillMaxWidth()
     )
     Spacer(Modifier.height(10.dp))
@@ -381,6 +483,7 @@ fun CourseEditorSheetContent(
         leadingIcon = { Icon(painterResource(R.drawable.ic_person), null, Modifier.size(19.dp)) },
         singleLine = true,
         shape = RoundedCornerShape(14.dp),
+        colors = tfColors,
         modifier = Modifier.fillMaxWidth()
     )
     Spacer(Modifier.height(10.dp))
@@ -396,6 +499,7 @@ fun CourseEditorSheetContent(
         },
         singleLine = true,
         shape = RoundedCornerShape(14.dp),
+        colors = tfColors,
         modifier = Modifier.fillMaxWidth()
     )
 
@@ -435,6 +539,7 @@ fun CourseEditorSheetContent(
             label = { Text("循环周次，例如 1-16 或 1-15(单)") },
             singleLine = true,
             shape = RoundedCornerShape(14.dp),
+            colors = tfColors,
             modifier = Modifier.fillMaxWidth()
         )
         Spacer(Modifier.height(12.dp))
@@ -448,14 +553,26 @@ fun CourseEditorSheetContent(
         ) {
             listOf(0 to 1, 2 to 3, 4 to 5, 6 to 7, 8 to 9).forEach { (s, e) ->
                 if (e < starts.size && e < ends.size) {
-                    CompactPillButton(
-                        text = "第 ${s + 1}–${e + 1} 节",
-                        primary = false,
-                        onClick = {
-                            startStr = Schedule.time(starts[s])
-                            endStr = Schedule.time(ends[e])
+                    val slotStart = Schedule.time(starts[s])
+                    val slotEnd = Schedule.time(ends[e])
+                    val on = startStr.trim() == slotStart && endStr.trim() == slotEnd
+                    Surface(
+                        shape = CircleShape,
+                        color = if (on) cs.primary else ext.cardSurface,
+                        border = if (on) null else BorderStroke(0.7.dp, ext.subtleDivider),
+                        modifier = Modifier.springClickable(pressedScale = 0.94f) {
+                            startStr = slotStart
+                            endStr = slotEnd
                         }
-                    )
+                    ) {
+                        Text(
+                            text = "第 ${s + 1}–${e + 1} 节",
+                            fontSize = 12.5.sp,
+                            fontWeight = if (on) FontWeight.Bold else FontWeight.Medium,
+                            color = if (on) cs.onPrimary else cs.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
+                    }
                 }
             }
         }
@@ -477,6 +594,7 @@ fun CourseEditorSheetContent(
             },
             singleLine = true,
             shape = RoundedCornerShape(14.dp),
+            colors = tfColors,
             modifier = Modifier.weight(1f)
         )
         OutlinedTextField(
@@ -490,6 +608,7 @@ fun CourseEditorSheetContent(
             },
             singleLine = true,
             shape = RoundedCornerShape(14.dp),
+            colors = tfColors,
             modifier = Modifier.weight(1f)
         )
     }
@@ -534,6 +653,7 @@ fun CourseEditorSheetContent(
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
         singleLine = true,
         shape = RoundedCornerShape(14.dp),
+        colors = tfColors,
         modifier = Modifier.fillMaxWidth()
     )
 
@@ -552,22 +672,18 @@ fun CourseEditorSheetContent(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(tone.accent)
+                        .size(34.dp)
                         .let { m ->
-                            if (on) m.border(3.dp, tone.fillTop, CircleShape) else m
+                            if (on) m.border(1.8.dp, tone.accent, CircleShape) else m
                         },
                     contentAlignment = Alignment.Center
                 ) {
-                    if (on) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_check),
-                            contentDescription = COURSE_COLOR_NAMES[i],
-                            tint = tone.onAccent,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
+                    Box(
+                        modifier = Modifier
+                            .size(if (on) 24.dp else 26.dp)
+                            .clip(CircleShape)
+                            .background(tone.accent)
+                    )
                 }
                 Spacer(Modifier.height(4.dp))
                 Text(
@@ -588,6 +704,7 @@ fun CourseEditorSheetContent(
         minLines = 2,
         maxLines = 4,
         shape = RoundedCornerShape(14.dp),
+        colors = tfColors,
         modifier = Modifier.fillMaxWidth()
     )
 
@@ -839,6 +956,7 @@ fun TermPickerSheetContent(
         },
         singleLine = true,
         shape = RoundedCornerShape(14.dp),
+        colors = yiTextFieldColors(),
         modifier = Modifier.fillMaxWidth()
     )
     Spacer(Modifier.height(6.dp))
@@ -1036,6 +1154,7 @@ fun AiConfigSheetContent(
         visualTransformation = PasswordVisualTransformation(),
         singleLine = true,
         shape = RoundedCornerShape(14.dp),
+        colors = yiTextFieldColors(),
         modifier = Modifier.fillMaxWidth()
     )
     Spacer(Modifier.height(12.dp))
@@ -1093,6 +1212,7 @@ fun SingleTextSheetContent(
         label = { Text(label) },
         singleLine = true,
         shape = RoundedCornerShape(14.dp),
+        colors = yiTextFieldColors(),
         modifier = Modifier.fillMaxWidth()
     )
     Spacer(Modifier.height(16.dp))
@@ -1207,6 +1327,7 @@ fun PdfImportReviewSheetContent(
         label = { Text("学期第 1 周日期（自动对齐周一）") },
         singleLine = true,
         shape = RoundedCornerShape(14.dp),
+        colors = yiTextFieldColors(),
         modifier = Modifier.fillMaxWidth()
     )
     Spacer(Modifier.height(12.dp))

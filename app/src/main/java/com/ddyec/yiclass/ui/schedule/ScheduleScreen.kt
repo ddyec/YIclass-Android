@@ -35,13 +35,10 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -691,7 +688,7 @@ private fun WeekGridStage(
                                                 item = item,
                                                 conflict = false,
                                                 live = live,
-                                                compact = cardH < 58.dp,
+                                                cardHeight = cardH,
                                                 modifier = Modifier
                                                     .offset(y = topDp + 2.dp)
                                                     .fillMaxWidth()
@@ -719,7 +716,7 @@ private fun WeekGridStage(
                                                         item = item,
                                                         conflict = true,
                                                         live = live,
-                                                        compact = cardH < 58.dp,
+                                                        cardHeight = cardH,
                                                         modifier = Modifier
                                                             .weight(1f)
                                                             .fillMaxHeight(),
@@ -860,13 +857,18 @@ private fun GridCourseCard(
     item: Item,
     conflict: Boolean,
     live: Boolean,
-    compact: Boolean,
+    cardHeight: Dp,
     modifier: Modifier,
     onClick: () -> Unit
 ) {
     val ext = LocalYIColors.current
     val tone = ext.course(item.color)
     val shape = RoundedCornerShape(11.dp)
+    val compact = cardHeight < 58.dp
+    val tall = cardHeight >= 128.dp
+    val medium = cardHeight >= 92.dp
+    val loc = YIFormat.cleanLocation(item.location)
+    val hasLoc = loc.isNotEmpty() && loc != "未排地点"
 
     Box(
         modifier = modifier
@@ -883,8 +885,8 @@ private fun GridCourseCard(
             )
             .springClickable(pressedScale = 0.95f, onClick = onClick)
             .padding(
-                horizontal = if (conflict) 3.dp else 5.dp,
-                vertical = if (compact) 3.dp else 5.dp
+                horizontal = if (conflict) 3.dp else 4.5.dp,
+                vertical = if (compact) 3.dp else 4.5.dp
             )
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -897,9 +899,9 @@ private fun GridCourseCard(
                     .clip(CircleShape)
                     .background(tone.accent)
             )
-            Spacer(Modifier.height(if (compact) 2.dp else 4.5.dp))
+            Spacer(Modifier.height(if (compact) 2.dp else 4.dp))
 
-            // Crisp course title
+            // Crisp course title (gets extra lines when no location pill is needed)
             Text(
                 text = item.title,
                 fontSize = when {
@@ -915,30 +917,50 @@ private fun GridCourseCard(
                 fontWeight = FontWeight.Bold,
                 color = tone.ink.copy(alpha = if (item.done) 0.56f else 1f),
                 textDecoration = if (item.done) TextDecoration.LineThrough else TextDecoration.None,
-                maxLines = if (compact) 2 else 3,
+                maxLines = when {
+                    compact -> 2
+                    !hasLoc && tall -> 4
+                    else -> 3
+                },
                 overflow = TextOverflow.Ellipsis
             )
 
-            // High-anchored, crisp location directly beneath the title (no dead gap or muddy dark box)
-            val loc = YIFormat.cleanLocation(item.location)
-            val hasLoc = loc.isNotEmpty() && loc != "未排地点"
-            if (hasLoc) {
-                Spacer(Modifier.height(if (compact) 2.dp else 4.5.dp))
-                val locText = buildAnnotatedString {
-                    withStyle(SpanStyle(color = tone.accent, fontWeight = FontWeight.Bold)) {
-                        append("@")
-                    }
-                    withStyle(SpanStyle(color = tone.ink.copy(alpha = 0.86f), fontWeight = FontWeight.Medium)) {
-                        append(loc)
-                    }
+            // High-anchored translucent location card: starts right beneath the title and expands
+            // smoothly into the taller card space so long building/room names stay fully legible
+            if (!compact && hasLoc) {
+                Spacer(Modifier.height(if (tall) 6.dp else 4.5.dp))
+                val locMaxLines = when {
+                    conflict -> 3
+                    tall -> 6
+                    medium -> 4
+                    else -> 2
                 }
-                Text(
-                    text = locText,
-                    fontSize = if (conflict) 8.sp else 9.sp,
-                    lineHeight = if (conflict) 10.sp else 11.5.sp,
-                    maxLines = if (compact) 1 else 3,
-                    overflow = TextOverflow.Ellipsis
-                )
+                val pillShape = RoundedCornerShape(6.5.dp)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(pillShape)
+                        .background(tone.chipBg)
+                        .border(
+                            width = 0.5.dp,
+                            color = if (ext.isDark) Color.White.copy(alpha = 0.08f) else tone.stroke.copy(alpha = 0.45f),
+                            shape = pillShape
+                        )
+                        .padding(
+                            horizontal = if (conflict) 2.5.dp else 4.dp,
+                            vertical = if (tall) 3.5.dp else 2.5.dp
+                        )
+                ) {
+                    Text(
+                        text = loc,
+                        fontSize = if (conflict) 7.8.sp else 8.8.sp,
+                        lineHeight = if (conflict) 9.8.sp else 11.2.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = tone.ink.copy(alpha = if (ext.isDark) 0.92f else 0.88f),
+                        maxLines = locMaxLines,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
     }

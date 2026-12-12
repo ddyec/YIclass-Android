@@ -168,7 +168,7 @@ class ApplicationTest {
             composeRule.waitForIdle()
             composeRule.onNodeWithText("夜间无课", substring = true).assertIsDisplayed()
             assertTrue(composeRule.onAllNodesWithText("夜间有课", substring = true).fetchSemanticsNodes().isEmpty())
-            captureActivity(scenario, 412, 915, "week-light")
+            captureActivity(scenario, 412, 915, "v3-week-light")
 
             // 2. Wednesday evening collapsed vs expanded
             scenario.onActivity { a ->
@@ -180,7 +180,7 @@ class ApplicationTest {
             scenario.onActivity { a -> a.eveningState = true }
             composeRule.waitForIdle()
             composeRule.onNodeWithText("夜间有课 · 点击收起").assertIsDisplayed()
-            captureActivity(scenario, 412, 915, "week-evening-light")
+            captureActivity(scenario, 412, 915, "v3-week-evening-light")
 
             // 3. Day Timeline View
             scenario.onActivity { a ->
@@ -189,24 +189,24 @@ class ApplicationTest {
                 a.modeState = 1
             }
             composeRule.waitForIdle()
-            captureActivity(scenario, 412, 915, "day-light")
+            captureActivity(scenario, 412, 915, "v3-day-light")
 
             // 4. List Catalog View
             scenario.onActivity { a -> a.modeState = 2 }
             composeRule.waitForIdle()
-            captureActivity(scenario, 412, 915, "list-light")
+            captureActivity(scenario, 412, 915, "v3-list-light")
 
             // 5. Agenda Focus View
             scenario.onActivity { a -> a.pageState = 1 }
             composeRule.waitForIdle()
-            captureActivity(scenario, 412, 915, "agenda-light")
+            captureActivity(scenario, 412, 915, "v3-agenda-light")
 
             // 6. Settings Expressive Theme Studio View
             scenario.onActivity { a -> a.pageState = 2 }
             composeRule.waitForIdle()
             assertTrue(composeRule.onAllNodesWithText("显示在课表页顶部的标题", substring = true).fetchSemanticsNodes().isEmpty())
             assertTrue(composeRule.onAllNodesWithText("数据与密钥保护", substring = true).fetchSemanticsNodes().isEmpty())
-            captureActivity(scenario, 412, 915, "settings-light")
+            captureActivity(scenario, 412, 915, "v3-settings-light")
 
             // 7. Live Emerald Theme Preset Verification
             scenario.onActivity { a ->
@@ -216,7 +216,7 @@ class ApplicationTest {
                 a.selectedDateState = LocalDate.of(2026, 11, 9)
             }
             composeRule.waitForIdle()
-            captureActivity(scenario, 412, 915, "week-emerald-light")
+            captureActivity(scenario, 412, 915, "v3-week-emerald-light")
 
             // Restore Sapphire preset for remaining captures
             scenario.onActivity { a -> a.accentPresetState = 0 }
@@ -228,7 +228,7 @@ class ApplicationTest {
             composeRule.onNodeWithText("我们应该安排什么？").assertIsDisplayed()
             composeRule.onNodeWithText("截图").assertIsDisplayed()
             composeRule.onNodeWithText("文件").assertIsDisplayed()
-            captureActivity(scenario, 412, 915, "assistant-light")
+            captureActivity(scenario, 412, 915, "v3-assistant-light")
 
             // 9. AI Assistant Populated Conversation + Diff Card + Undo Pill
             scenario.onActivity { a ->
@@ -243,23 +243,24 @@ class ApplicationTest {
                 a.lastUndoMsgIdxState = 1
             }
             composeRule.waitForIdle()
-            captureActivity(scenario, 412, 915, "assistant-chat-light")
+            captureActivity(scenario, 412, 915, "v3-assistant-chat-light")
 
-            // 10. Close Assistant and capture Course Detail + Editor sheets
+            // 10. Close Assistant and capture Course Detail (long lab name!) + Editor sheets
             scenario.onActivity { a ->
                 a.showAssistantState = false
                 a.pageState = 0
                 a.modeState = 0
-                a.activeSheetState = ActiveSheet.CourseDetail(items[0], LocalDate.of(2026, 11, 9))
+                // items[3] is "普通化学实验" with long lab location to validate multi-line detail clarity
+                a.activeSheetState = ActiveSheet.CourseDetail(items[3], LocalDate.of(2026, 11, 10))
             }
             composeRule.waitForIdle()
-            captureTopWindow(scenario, 412, 915, "detail-sheet-light")
+            captureTopWindow(scenario, 412, 915, "v3-detail-light")
 
             scenario.onActivity { a ->
                 a.activeSheetState = ActiveSheet.Editor(null, null, false)
             }
             composeRule.waitForIdle()
-            captureTopWindow(scenario, 412, 915, "editor-sheet-light")
+            captureTopWindow(scenario, 412, 915, "v3-editor-light")
 
             scenario.onActivity { a -> a.activeSheetState = ActiveSheet.None }
             composeRule.waitForIdle()
@@ -299,7 +300,15 @@ class ApplicationTest {
                 a.eveningState = null
             }
             composeRule.waitForIdle()
-            captureActivity(scenario, 360, 800, "week-dark")
+            captureActivity(scenario, 360, 800, "v3-week-dark")
+
+            // Verify Course Detail sheet in Dark mode
+            scenario.onActivity { a ->
+                a.activeSheetState = ActiveSheet.CourseDetail(items[0], LocalDate.of(2026, 11, 9))
+            }
+            composeRule.waitForIdle()
+            captureTopWindow(scenario, 360, 800, "v3-detail-dark")
+            scenario.onActivity { a -> a.activeSheetState = ActiveSheet.None }
 
             // Verify auto-shrunk 10-period evening fit on compact 360x800 screen
             scenario.onActivity { a ->
@@ -307,7 +316,7 @@ class ApplicationTest {
                 a.eveningState = true
             }
             composeRule.waitForIdle()
-            captureActivity(scenario, 360, 800, "week-evening-dark")
+            captureActivity(scenario, 360, 800, "v3-week-evening-dark")
 
             // Verify dynamic color mode (break band + surfaces + dock cohesion)
             scenario.onActivity { a ->
@@ -316,16 +325,16 @@ class ApplicationTest {
                 a.selectedDateState = LocalDate.of(2026, 11, 9)
             }
             composeRule.waitForIdle()
-            captureActivity(scenario, 360, 800, "week-dynamic-dark")
+            captureActivity(scenario, 360, 800, "v3-week-dynamic-dark")
             scenario.onActivity { a -> a.dynamicColorState = false }
 
             scenario.onActivity { a -> a.modeState = 1 }
             composeRule.waitForIdle()
-            captureActivity(scenario, 360, 800, "day-dark")
+            captureActivity(scenario, 360, 800, "v3-day-dark")
 
             scenario.onActivity { a -> a.pageState = 1 }
             composeRule.waitForIdle()
-            captureActivity(scenario, 360, 800, "agenda-dark")
+            captureActivity(scenario, 360, 800, "v3-agenda-dark")
 
             // Verify empty Agenda + permission nudge (matching real-device screenshot scenario)
             scenario.onActivity { a ->
@@ -333,7 +342,7 @@ class ApplicationTest {
                 a.notificationsEnabledState = false
             }
             composeRule.waitForIdle()
-            captureActivity(scenario, 360, 800, "agenda-empty-dark")
+            captureActivity(scenario, 360, 800, "v3-agenda-empty-dark")
             scenario.onActivity { a ->
                 a.itemsState = items
                 a.notificationsEnabledState = true
@@ -341,11 +350,11 @@ class ApplicationTest {
 
             scenario.onActivity { a -> a.pageState = 2 }
             composeRule.waitForIdle()
-            captureActivity(scenario, 360, 800, "settings-dark")
+            captureActivity(scenario, 360, 800, "v3-settings-dark")
 
             scenario.onActivity { a -> a.showAssistantState = true }
             composeRule.waitForIdle()
-            captureActivity(scenario, 360, 800, "assistant-dark")
+            captureActivity(scenario, 360, 800, "v3-assistant-dark")
         }
     }
 
@@ -416,8 +425,8 @@ class ApplicationTest {
         assertEquals("普通化学II", widgetView.findViewById<TextView>(R.id.widget_content).text.toString())
         assertEquals(View.VISIBLE, widgetView.findViewById<View>(R.id.widget_active_box).visibility)
         assertEquals(View.GONE, widgetView.findViewById<View>(R.id.widget_list_box).visibility)
-        captureView(widgetView, 220, 180, "widget-small-active")
-        copyScreenshotToDrawable("widget-small-active", "widget_preview_small")
+        captureView(widgetView, 220, 180, "v3-widget-small-active")
+        copyScreenshotToDrawable("v3-widget-small-active", "widget_preview_small")
 
         // 2. Upcoming today (Tuesday 08:09)
         AgendaWidget.updateAt(
@@ -431,7 +440,7 @@ class ApplicationTest {
         assertEquals(View.GONE, widgetView.findViewById<View>(R.id.widget_active_box).visibility)
         assertEquals(View.VISIBLE, widgetView.findViewById<View>(R.id.widget_list_box).visibility)
         assertTrue(widgetView.findViewById<TextView>(R.id.widget_row_1_loc).text.toString().contains("化工学院楼(盐湖大楼)普通化学实验室"))
-        captureView(widgetView, 340, 165, "widget-medium")
+        captureView(widgetView, 340, 165, "v3-widget-medium")
         val rowIds = intArrayOf(R.id.widget_row_0, R.id.widget_row_1, R.id.widget_row_2)
         val locIds = intArrayOf(R.id.widget_row_0_loc, R.id.widget_row_1_loc, R.id.widget_row_2_loc)
         for (i in 0 until 3) {
@@ -441,9 +450,9 @@ class ApplicationTest {
             assertTrue("Row $i overflows", textParent.bottom <= row.height)
             assertTrue("Row $i loc overflows", loc.bottom <= textParent.height)
         }
-        captureView(widgetView, 340, 260, "widget-large")
-        copyScreenshotToDrawable("widget-medium", "widget_preview_medium")
-        copyScreenshotToDrawable("widget-large", "widget_preview_large")
+        captureView(widgetView, 340, 260, "v3-widget-large")
+        copyScreenshotToDrawable("v3-widget-medium", "widget_preview_medium")
+        copyScreenshotToDrawable("v3-widget-large", "widget_preview_large")
 
         // 3. Before evening cutoff
         AgendaWidget.updateAt(

@@ -232,7 +232,7 @@ private val DarkCourseTones = listOf(
         accent = Color(0xFFFF86AA),
         ink = Color(0xFFFFEBF1),
         onAccent = Color(0xFF3B0819),
-        chipBg = Color(0x22FFFFFF)
+        chipBg = Color(0x1CFFFFFF)
     ),
     CourseTone(
         fillTop = Color(0xFF1F2F55),
@@ -241,7 +241,7 @@ private val DarkCourseTones = listOf(
         accent = Color(0xFF82B0FF),
         ink = Color(0xFFEBF2FF),
         onAccent = Color(0xFF071A47),
-        chipBg = Color(0x22FFFFFF)
+        chipBg = Color(0x1CFFFFFF)
     ),
     CourseTone(
         fillTop = Color(0xFF173B33),
@@ -250,7 +250,7 @@ private val DarkCourseTones = listOf(
         accent = Color(0xFF56DFB8),
         ink = Color(0xFFE3FBF4),
         onAccent = Color(0xFF042D23),
-        chipBg = Color(0x22FFFFFF)
+        chipBg = Color(0x1CFFFFFF)
     ),
     CourseTone(
         fillTop = Color(0xFF3C2C17),
@@ -259,7 +259,7 @@ private val DarkCourseTones = listOf(
         accent = Color(0xFFF8BF60),
         ink = Color(0xFFFFF3DF),
         onAccent = Color(0xFF382000),
-        chipBg = Color(0x22FFFFFF)
+        chipBg = Color(0x1CFFFFFF)
     ),
     CourseTone(
         fillTop = Color(0xFF332250),
@@ -268,7 +268,7 @@ private val DarkCourseTones = listOf(
         accent = Color(0xFFCCA2FF),
         ink = Color(0xFFF5ECFF),
         onAccent = Color(0xFF240A4B),
-        chipBg = Color(0x22FFFFFF)
+        chipBg = Color(0x1CFFFFFF)
     ),
     CourseTone(
         fillTop = Color(0xFF19354B),
@@ -277,7 +277,7 @@ private val DarkCourseTones = listOf(
         accent = Color(0xFF6FC7FC),
         ink = Color(0xFFE6F6FF),
         onAccent = Color(0xFF042238),
-        chipBg = Color(0x22FFFFFF)
+        chipBg = Color(0x1CFFFFFF)
     )
 )
 
