@@ -2,7 +2,7 @@
 
 面向 **Android 8.0（API 26）+** 的原生课表与日程应用，UI 层采用 **Kotlin + Jetpack Compose + Material 3 Expressive** 声明式构建，核心逻辑与解析模块由纯 Java 编写；支持 5 套主题色 / 浅色 / 深色 / 动态配色、本地教务 PDF 解析、多尺寸桌面小组件、锁屏常驻课表卡片以及 DeepSeek AI 课表助手。
 
-本项目独立于旧版 Flutter 仓库，采用统一的 YIClass 书页图标，沿用 Apache License 2.0 开源协议。
+本项目原思路与基础框架源自 [wykwey/YIClass](https://github.com/wykwey/YIClass)，在 Android 端以原生架构独立重构，沿用统一的 YIClass 书页图标与 Apache License 2.0 开源协议。
 
 ---
 
@@ -45,8 +45,8 @@
 
 | 版本 | 安装包 | 说明 |
 | --- | --- | --- |
-| **v1.2.4** | [app-release.apk](https://github.com/ddyec/YIclass-Android/releases/download/v1.2.4/app-release.apk) | 推荐下载，已开启 R8 优化与体积精简 |
-| **v1.2.4** | [app-debug.apk](https://github.com/ddyec/YIclass-Android/releases/download/v1.2.4/app-debug.apk) | 调试版本 |
+| **v2.0.0** | [app-release.apk](https://github.com/ddyec/YIclass-Android/releases/download/v2.0.0/app-release.apk) | 推荐下载，已开启 R8 优化与体积精简（`v1.2.3`/`v1.2.4` 可直接覆盖升级） |
+| **v2.0.0** | [app-debug.apk](https://github.com/ddyec/YIclass-Android/releases/download/v2.0.0/app-debug.apk) | 调试版本 |
 
 也可在 [Actions 页面](https://github.com/ddyec/YIclass-Android/actions) 获取每次提交自动构建的产物。
 
