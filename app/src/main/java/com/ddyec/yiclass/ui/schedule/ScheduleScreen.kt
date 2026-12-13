@@ -49,6 +49,7 @@ import com.ddyec.yiclass.ui.components.*
 import com.ddyec.yiclass.ui.theme.LocalYIColors
 import com.ddyec.yiclass.ui.theme.YICategory
 import com.ddyec.yiclass.ui.theme.YIMotion
+import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.ZonedDateTime
@@ -97,6 +98,7 @@ fun ScheduleScreen(
             monday = monday,
             selectedDate = selectedDate,
             termMonday = termMonday,
+            zone = zone,
             onModeChange = onModeChange,
             onStep = { delta -> if (mode == 1) onMoveDay(delta) else onShiftWeek(delta) },
             onOpenWeekPicker = onOpenWeekPicker
@@ -261,12 +263,16 @@ private fun ScheduleNavigatorRow(
     monday: LocalDate,
     selectedDate: LocalDate,
     termMonday: LocalDate,
+    zone: ZoneId,
     onModeChange: (Int) -> Unit,
     onStep: (Int) -> Unit,
     onOpenWeekPicker: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
     val weekNum = Schedule.week(monday, termMonday)
+    val today = remember(zone) { LocalDate.now(zone) }
+    val isThisWeek = monday == today.with(DayOfWeek.MONDAY)
+    val sunday = monday.plusDays(6)
 
     Row(
         modifier = Modifier
@@ -329,8 +335,13 @@ private fun ScheduleNavigatorRow(
                     maxLines = 1
                 )
                 Spacer(Modifier.width(5.dp))
+                val dateCaption = if (isThisWeek) {
+                    "${today.monthValue}月${today.dayOfMonth}日"
+                } else {
+                    "${monday.monthValue}/${monday.dayOfMonth}–${sunday.monthValue}/${sunday.dayOfMonth}"
+                }
                 Text(
-                    text = "${monday.monthValue}月${monday.dayOfMonth}日",
+                    text = dateCaption,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
                     color = cs.onSurfaceVariant,
@@ -558,12 +569,14 @@ private fun WeekGridStage(
                             .padding(end = 4.dp)
                             .height(totalH)
                     ) {
-                        // 1. Custom Canvas: column tint & ultra-subtle hairlines
+                        // 1. Custom Canvas: column tint & whisper-faint architectural hairlines
                         val selectedDayIndex = (0 until 7).firstOrNull {
                             monday.plusDays(it.toLong()) == selectedDate
                         } ?: -1
-                        val hairlineColor = ext.gridHairline
-                        val activeColTint = cs.primary.copy(alpha = if (ext.isDark) 0.055f else 0.036f)
+                        val baseOutline = cs.outlineVariant
+                        val vLineColor = baseOutline.copy(alpha = if (ext.isDark) 0.11f else 0.14f)
+                        val hLineColor = baseOutline.copy(alpha = if (ext.isDark) 0.16f else 0.21f)
+                        val activeColTint = cs.primary.copy(alpha = if (ext.isDark) 0.05f else 0.032f)
 
                         Canvas(modifier = Modifier.fillMaxSize()) {
                             val axisPx = axisW.toPx()
@@ -580,10 +593,10 @@ private fun WeekGridStage(
                             for (c in 1 until 7) {
                                 val x = axisPx + c * colW
                                 drawLine(
-                                    color = hairlineColor.copy(alpha = 0.36f),
+                                    color = vLineColor,
                                     start = Offset(x, 0f),
                                     end = Offset(x, size.height),
-                                    strokeWidth = 0.65.dp.toPx()
+                                    strokeWidth = 0.5.dp.toPx()
                                 )
                             }
 
@@ -591,10 +604,10 @@ private fun WeekGridStage(
                                 if (i == 4 || i == 8) continue
                                 val y = periodTopDp(i, rowH, breakH).toPx()
                                 drawLine(
-                                    color = hairlineColor.copy(alpha = 0.52f),
+                                    color = hLineColor,
                                     start = Offset(axisPx, y),
                                     end = Offset(size.width, y),
-                                    strokeWidth = 0.65.dp.toPx()
+                                    strokeWidth = 0.5.dp.toPx()
                                 )
                             }
                         }
@@ -820,22 +833,22 @@ private fun BreakBand(label: String, topOffset: Dp, height: Dp, axisW: Dp) {
             .height(height)
             .background(ext.breakBandBg)
     ) {
-        val dashColor = ext.gridHairline
+        val dashColor = cs.outlineVariant.copy(alpha = if (ext.isDark) 0.22f else 0.28f)
         Canvas(modifier = Modifier.fillMaxSize().padding(start = axisW)) {
             val cy = size.height / 2f
             val effect = PathEffect.dashPathEffect(floatArrayOf(5f, 6f), 0f)
             drawLine(
-                color = dashColor.copy(alpha = 0.62f),
+                color = dashColor,
                 start = Offset(10f, cy),
                 end = Offset(size.width * 0.42f, cy),
-                strokeWidth = 0.85f,
+                strokeWidth = 0.75f,
                 pathEffect = effect
             )
             drawLine(
-                color = dashColor.copy(alpha = 0.62f),
+                color = dashColor,
                 start = Offset(size.width * 0.58f, cy),
                 end = Offset(size.width - 10f, cy),
-                strokeWidth = 0.85f,
+                strokeWidth = 0.75f,
                 pathEffect = effect
             )
         }

@@ -221,6 +221,18 @@ class ApplicationTest {
         Store(context).use { db -> db.replace(0, items) }
 
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            // 0. Verify current week header shows TODAY's date (not Monday of the week!)
+            val realToday = LocalDate.now(settings.zone())
+            val realMonday = realToday.with(DayOfWeek.MONDAY)
+            scenario.onActivity { a ->
+                a.mondayState = realMonday
+                a.selectedDateState = realMonday.plusDays(5) // Even when another day in this week is selected
+                a.eveningState = null
+            }
+            composeRule.waitForIdle()
+            composeRule.onNodeWithText("${realToday.monthValue}月${realToday.dayOfMonth}日").assertIsDisplayed()
+            captureActivity(scenario, 412, 915, "v4-week-today-light")
+
             // 1. Week view (Monday, collapsed night)
             scenario.onActivity { a ->
                 a.selectedDateState = LocalDate.of(2026, 11, 9)
@@ -230,7 +242,7 @@ class ApplicationTest {
             composeRule.waitForIdle()
             composeRule.onNodeWithText("夜间无课", substring = true).assertIsDisplayed()
             assertTrue(composeRule.onAllNodesWithText("夜间有课", substring = true).fetchSemanticsNodes().isEmpty())
-            captureActivity(scenario, 412, 915, "v3-week-light")
+            captureActivity(scenario, 412, 915, "v4-week-light")
 
             // 2. Wednesday evening collapsed vs expanded
             scenario.onActivity { a ->
@@ -362,7 +374,7 @@ class ApplicationTest {
                 a.eveningState = null
             }
             composeRule.waitForIdle()
-            captureActivity(scenario, 360, 800, "v3-week-dark")
+            captureActivity(scenario, 360, 800, "v4-week-dark")
 
             // Verify Course Detail sheet in Dark mode
             scenario.onActivity { a ->
