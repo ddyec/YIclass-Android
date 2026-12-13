@@ -39,6 +39,22 @@ public class AgendaWidget extends AppWidgetProvider {
     R.id.widget_row_4_title,
     R.id.widget_row_5_title
   };
+  private static final int[] ROW_BAR_IDS = {
+    R.id.widget_row_0_bar,
+    R.id.widget_row_1_bar,
+    R.id.widget_row_2_bar,
+    R.id.widget_row_3_bar,
+    R.id.widget_row_4_bar,
+    R.id.widget_row_5_bar
+  };
+  private static final int[] BAR_DRAWABLES = {
+    R.drawable.widget_bar_0,
+    R.drawable.widget_bar_1,
+    R.drawable.widget_bar_2,
+    R.drawable.widget_bar_3,
+    R.drawable.widget_bar_4,
+    R.drawable.widget_bar_5
+  };
   private static final int[] ROW_LOC_IDS = {
     R.id.widget_row_0_loc,
     R.id.widget_row_1_loc,
@@ -172,6 +188,8 @@ public class AgendaWidget extends AppWidgetProvider {
       if (activeCourse != null) {
         view.setViewVisibility(R.id.widget_active_box, View.VISIBLE);
         view.setViewVisibility(R.id.widget_list_box, View.GONE);
+        view.setImageViewResource(
+            R.id.widget_active_bar, BAR_DRAWABLES[Math.floorMod(activeCourse.color, 6)]);
         view.setTextViewText(R.id.widget_content, activeCourse.title);
         view.setTextViewText(
             R.id.widget_time,
@@ -194,6 +212,8 @@ public class AgendaWidget extends AppWidgetProvider {
           if (i < visibleLimit) {
             Item item = coursesToShow.get(i);
             view.setViewVisibility(ROW_IDS[i], View.VISIBLE);
+            view.setImageViewResource(
+                ROW_BAR_IDS[i], BAR_DRAWABLES[Math.floorMod(item.color, 6)]);
             view.setTextViewText(
                 ROW_TIME_IDS[i], Schedule.time(item.start) + "–" + Schedule.time(item.end));
             view.setTextViewText(ROW_TITLE_IDS[i], item.title);
@@ -205,6 +225,7 @@ public class AgendaWidget extends AppWidgetProvider {
       } else {
         view.setViewVisibility(R.id.widget_active_box, View.VISIBLE);
         view.setViewVisibility(R.id.widget_list_box, View.GONE);
+        view.setImageViewResource(R.id.widget_active_bar, R.drawable.widget_bar_1);
         view.setTextViewText(
             R.id.widget_content, showTomorrow ? "明日没有课程安排" : "今日没有更多课程");
         view.setViewVisibility(R.id.widget_time, View.GONE);
@@ -272,7 +293,8 @@ public class AgendaWidget extends AppWidgetProvider {
   }
 
   private static String formatSub(Item item, String fallback) {
-    String loc = item.location == null ? "" : item.location.trim();
+    String loc =
+        item.location == null ? "" : item.location.replace('_', ' ').replaceAll("\\s+", " ").trim();
     String teacher = item.teacher == null ? "" : item.teacher.trim();
     if (!loc.isEmpty() && !teacher.isEmpty()) return loc + " · " + teacher;
     if (!loc.isEmpty()) return loc;

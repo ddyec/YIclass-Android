@@ -1,11 +1,17 @@
 <resources>
     <color name="widget_surface">#FFFFFFFF</color>
     <color name="widget_bg">#FFFFFFFF</color>
-    <color name="widget_stroke">#120F172A</color>
-    <color name="widget_item_bg">#FFF4F7FB</color>
-    <color name="widget_chip">#FFEAF2FF</color>
-    <color name="widget_accent">#FF0A68FF</color>
-    <color name="widget_title">#FF14181F</color>
-    <color name="widget_text">#FF6E7685</color>
+    <color name="widget_stroke">#140F172A</color>
+    <color name="widget_item_bg">#FFF4F7FC</color>
+    <color name="widget_chip">#FFE5EEFF</color>
+    <color name="widget_accent">#FF1D5CE5</color>
+    <color name="widget_title">#FF111624</color>
+    <color name="widget_text">#FF5E667A</color>
+    <color name="widget_course_0">#FFD93B68</color>
+    <color name="widget_course_1">#FF285BE6</color>
+    <color name="widget_course_2">#FF0E8768</color>
+    <color name="widget_course_3">#FFB86B00</color>
+    <color name="widget_course_4">#FF7B42CE</color>
+    <color name="widget_course_5">#FF0E74B8</color>
     <dimen name="widget_radius">24dp</dimen>
 </resources>

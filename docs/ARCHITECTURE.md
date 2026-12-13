@@ -30,6 +30,13 @@ JSON mode 结果解析为 `Plan`，网络客户端没有数据库写入能力。
 
 ## 界面与构建
 
-AppCompat + `Theme.Material3Expressive.DayNight`（Material Components 1.14）。品牌色 #3657CE 生成完整 M3 色调方案，Android 12+ 可选动态配色。组件：Expressive 顶部栏与导航栏、FloatingActionButton、按压形变的 Expressive 按钮（含 56dp 中号 CTA 与图标按钮）、连接式按钮组（视图/星期/类型切换）、分段列表（设置、列表视图、导入核对）、`ExpressiveShapes`（基于 androidx.graphics.shapes 的 cookie/sunny/burst 形状）、LoadingIndicator、Chip、MaterialSwitch、MaterialDatePicker/TimePicker、BottomSheetDragHandleView 与 MaterialFadeThrough 页面过渡。周表采用原生可点击卡片，支持无障碍描述与重叠并列展示，日/列表视图提供完整课程文本。所有 UI 都是 Android View，不嵌套网页或 Flutter 引擎。
+UI 层使用 **Kotlin 2.1 + Jetpack Compose + Material 3 Expressive（Compose BOM 2025.12.01 / Material 3 1.4.0）** 声明式重构，核心业务、SQLite 存储、PDFBox 解析、提醒与桌面小组件继续复用现有纯 Java 模块。
 
-Java 17 + AGP 8.11.1 + Gradle 8.14.3，JDK 21 构建；Java 核心与 Android I/O 分离。启用核心库脱糖支持 Android 8.0 起的 Java 时间/集合 API。CI 使用标准 SDK 工具；本次云环境中的 ARM 主机资源编译工具适配没有写入工程。
+视觉体系包含：
+- `YIClassTheme`：内置 5 套品牌主题色（深海蓝、翡松绿、暮光紫、琥珀橙、绯樱粉）与 Android 12+ Material You 动态取色，配合浅色画廊与深色黑曜石双模式和轻度氛围径向光效画布。
+- `FloatingGlassDock`：悬浮玻璃导航胶囊（含弹簧滑动高亮与待办角标）与独立伴生 AI 球按钮，避免底部控件遮挡页面内容。
+- `ScheduleScreen`：实时课程状态条、自定义 Compose Canvas 周视图网格（视口自适应行高、4+4+2 午休/晚间分割带、多色日程点、渐变课表卡与教室微胶囊、实时时间线）、日视图三时段负荷条与连续时间轴、以及支持即时搜索与筛选的列表视图。
+- `AgendaScreen`：Canvas 环形完成度进度仪表面板、快捷筛选、卡内弹簧勾选与语义化相对日期标签。
+- `SettingsScreen` / `ModalSheets` / `AssistantOverlay`：设置页内联外观与主题色工坊、全套 Material 3 ModalBottomSheet（课程详情、快捷节次与提醒编辑器、20 周网格跳转、4+4+2 作息表、AI 配置与 PDF 核对预览）以及极光渐变背景的 AI 助手界面。
+
+Java 17 + Kotlin 2.1 + AGP 8.11.1 + Gradle 8.14.3，JDK 21 / Android SDK 35 构建；启用核心库脱糖支持 Android 8.0+。

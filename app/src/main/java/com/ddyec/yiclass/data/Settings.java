@@ -36,6 +36,14 @@ public final class Settings {
     return "1".equals(get("dynamic_color", "0"));
   }
 
+  public int accentPreset() {
+    try {
+      return Integer.parseInt(get("accent_preset", "0"));
+    } catch (Exception ignored) {
+      return 0;
+    }
+  }
+
   public String model() {
     String m = get("model", "deepseek-flash").trim();
     if (m.isEmpty() || "deepseek-chat".equals(m) || "deepseek-v4-flash".equals(m)) {
