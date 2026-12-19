@@ -5,6 +5,9 @@ import java.util.*;
 import java.util.regex.*;
 
 public final class Weeks {
+  public static final int MAX_INPUT_LENGTH = 128;
+  public static final int MAX_TOKENS = 32;
+
   private static final Pattern WHITESPACE = Pattern.compile("\\s+");
   private static final Pattern SEGMENT =
       Pattern.compile("(\\d{1,2})(?:-(\\d{1,2}))?(?:\\(([单双])\\))?");
@@ -39,12 +42,18 @@ public final class Weeks {
   }
 
   public static int parseMask(String input) {
+    if (input == null || input.isEmpty()) throw new IllegalArgumentException("周次不能为空");
+    if (input.length() > MAX_INPUT_LENGTH)
+      throw new IllegalArgumentException("周次描述过长（最多" + MAX_INPUT_LENGTH + "字）");
     String s = isFastNormalized(input) ? input : normalize(input);
     int mask = 0;
     Matcher m = SEGMENT.matcher(s);
     int start = 0;
     int len = s.length();
+    int tokens = 0;
     while (true) {
+      if (++tokens > MAX_TOKENS)
+        throw new IllegalArgumentException("周次分段过多（最多" + MAX_TOKENS + "段）");
       int comma = s.indexOf(',', start);
       int end = comma < 0 ? len : comma;
       m.region(start, end);

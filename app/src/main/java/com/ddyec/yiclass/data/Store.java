@@ -3,11 +3,13 @@ package com.ddyec.yiclass.data;
 import android.content.*;
 import android.database.Cursor;
 import android.database.sqlite.*;
+import android.util.Log;
 import com.ddyec.yiclass.core.*;
 import com.google.gson.*;
 import java.util.*;
 
 public final class Store extends SQLiteOpenHelper {
+  private static final String TAG = "Store";
   public static final Gson JSON = new Gson();
   private static final int DB_VERSION = 2;
 
@@ -82,6 +84,7 @@ public final class Store extends SQLiteOpenHelper {
     SQLiteDatabase db = getReadableDatabase();
     long revision = 0L;
     List<Item> list = new ArrayList<>();
+    Set<String> seenIds = new HashSet<>();
     try (Cursor c =
         db.rawQuery(
             "SELECT m.revision, i.payload FROM meta m LEFT JOIN items i ON 1=1 ORDER BY i.rowid",
@@ -89,8 +92,26 @@ public final class Store extends SQLiteOpenHelper {
       while (c.moveToNext()) {
         revision = c.getLong(0);
         if (!c.isNull(1)) {
-          Item i = JSON.fromJson(c.getString(1), Item.class);
-          if (i != null) list.add(i);
+          try {
+            Item i = JSON.fromJson(c.getString(1), Item.class);
+            if (i == null) {
+              Log.w(TAG, "Skipping null schedule item row");
+              continue;
+            }
+            if (i.location == null) i.location = "";
+            if (i.teacher == null) i.teacher = "";
+            if (i.notes == null) i.notes = "";
+            if (i.excludedDates == null) i.excludedDates = new HashSet<>();
+            sanitize(i);
+            i.validate();
+            if (!seenIds.add(i.id)) {
+              Log.w(TAG, "Skipping duplicate schedule item row: " + i.id);
+              continue;
+            }
+            list.add(i);
+          } catch (RuntimeException e) {
+            Log.w(TAG, "Skipping invalid schedule item row", e);
+          }
         }
       }
     }
@@ -98,11 +119,16 @@ public final class Store extends SQLiteOpenHelper {
   }
 
   public void replace(long expected, List<Item> items) {
+    if (items == null) throw new IllegalArgumentException("课表内容不能为空");
+    List<Item> sanitized = new ArrayList<>(items.size());
     Set<String> ids = new HashSet<>();
-    for (Item i : items) {
+    for (Item raw : items) {
+      if (raw == null) throw new IllegalArgumentException("课程字段不完整");
+      Item i = JSON.fromJson(JSON.toJson(raw), Item.class);
       sanitize(i);
       i.validate();
       if (!ids.add(i.id)) throw new IllegalArgumentException("重复课程ID");
+      sanitized.add(i);
     }
     SQLiteDatabase db = getWritableDatabase();
     db.beginTransaction();
@@ -111,7 +137,7 @@ public final class Store extends SQLiteOpenHelper {
           android.database.DatabaseUtils.longForQuery(db, "SELECT revision FROM meta", null);
       if (revision != expected) throw new IllegalStateException("课表已改变，请重新预览后保存");
       db.delete("items", null, null);
-      for (Item i : items) {
+      for (Item i : sanitized) {
         ContentValues v = new ContentValues();
         v.put("id", i.id);
         v.put("payload", JSON.toJson(i));
