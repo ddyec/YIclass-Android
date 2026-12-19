@@ -2,16 +2,30 @@ package com.ddyec.yiclass.ui
 
 import android.app.Application
 import android.appwidget.AppWidgetManager
+import android.content.ContentProvider
+import android.content.ContentValues
 import android.content.Context
+import android.database.Cursor
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.Rect
+import android.graphics.pdf.PdfRenderer
+import android.net.Uri
+import android.os.Looper
+import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import android.view.View
 import android.widget.TextView
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeLeft
@@ -27,6 +41,10 @@ import com.ddyec.yiclass.data.Store
 import com.ddyec.yiclass.importer.PdfImporter
 import com.ddyec.yiclass.reminder.Reminders
 import com.ddyec.yiclass.widget.AgendaWidget
+import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.pdmodel.PDPage
+import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
+import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
 import org.junit.Assert.*
 import org.junit.Assume
 import org.junit.Before
@@ -38,8 +56,16 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.annotation.RealObject
+import org.robolectric.shadow.api.Shadow
+import org.robolectric.shadows.ShadowContentResolver
+import org.robolectric.util.ReflectionHelpers
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.time.DayOfWeek
@@ -47,6 +73,10 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZonedDateTime
 import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "zh-rCN-w412dp-h915dp-mdpi")
@@ -641,12 +671,438 @@ class ApplicationTest {
         bmp.recycle()
     }
 
+    private fun createMultiPagePdf(name: String, pages: Int): File {
+        val file = File(context.filesDir, name)
+        val colors = arrayOf(
+            intArrayOf(225, 240, 255),
+            intArrayOf(230, 252, 238),
+            intArrayOf(255, 243, 224),
+            intArrayOf(240, 236, 255),
+            intArrayOf(254, 236, 236),
+            intArrayOf(228, 250, 255)
+        )
+        PDDocument().use { doc ->
+            for (i in 1..pages) {
+                val page = PDPage(PDRectangle.A4)
+                doc.addPage(page)
+                PDPageContentStream(doc, page).use { cs ->
+                    val rgb = colors[(i - 1) % colors.size]
+                    cs.setNonStrokingColor(rgb[0] / 255f, rgb[1] / 255f, rgb[2] / 255f)
+                    cs.addRect(28f, 28f, 539f, 786f)
+                    cs.fill()
+                    cs.setNonStrokingColor(60 / 255f, 90 / 255f, 140 / 255f)
+                    cs.addRect(56f, 720f, 483f, 52f)
+                    cs.fill()
+                    for (row in 0 until 6) {
+                        cs.setNonStrokingColor((100 + (i * 17 + row * 11) % 120) / 255f, 130 / 255f, 180 / 255f)
+                        cs.addRect(56f, 620f - row * 85f, 483f, 58f)
+                        cs.fill()
+                    }
+                }
+            }
+            doc.save(file)
+        }
+        return file
+    }
+
+    private fun registerCountingPdfProvider(
+        authority: String,
+        filesByPath: Map<String, File>,
+        openCount: AtomicInteger,
+        openedOnMainThread: AtomicBoolean
+    ) {
+        val provider = object : ContentProvider() {
+            override fun onCreate(): Boolean = true
+            override fun query(uri: Uri, p: Array<out String>?, s: String?, sa: Array<out String>?, so: String?): Cursor? = null
+            override fun getType(uri: Uri): String = "application/pdf"
+            override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+            override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
+            override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int = 0
+            override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+                openCount.incrementAndGet()
+                if (Thread.currentThread() === Looper.getMainLooper().thread) {
+                    openedOnMainThread.set(true)
+                }
+                val file = filesByPath[uri.path] ?: throw java.io.FileNotFoundException(uri.toString())
+                return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+            }
+        }
+        val info = android.content.pm.ProviderInfo().apply {
+            this.authority = authority
+        }
+        provider.attachInfo(context, info)
+        ShadowContentResolver.registerProviderInternal(authority, provider)
+    }
+
+    private fun waitUntil(timeoutMs: Long = 5000L, onTimeout: () -> String = { "" }, condition: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            composeRule.waitForIdle()
+            if (condition()) return
+            Thread.sleep(25)
+        }
+        composeRule.waitForIdle()
+        assertTrue("Condition not met within ${timeoutMs}ms: ${onTimeout()}", condition())
+    }
+
+    @Test
+    @Config(shadows = [TestShadowPdfRenderer::class, TestShadowPdfRendererPage::class])
+    fun pdfReaderCopiesOncePerUriOffMainThreadAndCleansTempFile() {
+        TestShadowPdfRenderer.reset()
+        val pdfFile = createMultiPagePdf("six-page-schedule.pdf", 6)
+        val authority = "com.ddyec.yiclass.testpdf.benchmark"
+        val openCount = AtomicInteger(0)
+        val openedOnMainThread = AtomicBoolean(false)
+        registerCountingPdfProvider(authority, mapOf("/doc.pdf" to pdfFile), openCount, openedOnMainThread)
+        val uri = Uri.parse("content://$authority/doc.pdf")
+
+        // Clear any pre-existing preview temp files
+        context.cacheDir.listFiles { f -> f.name.startsWith("preview-") && f.name.endsWith(".pdf") }
+            ?.forEach { it.delete() }
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            composeRule.waitForIdle()
+            val mainThreadCpuStartMs = SystemClock.currentThreadTimeMillis()
+            val wallStartNs = System.nanoTime()
+
+            scenario.onActivity { a ->
+                a.activeSheetState = ActiveSheet.PdfReader(uri)
+            }
+            waitUntil(onTimeout = {
+                "openCount=${openCount.get()} openedRenderers=${TestShadowPdfRenderer.openedRenderers.get()} renderedBitmaps=${TestShadowPdfRenderer.renderedBitmaps.size}"
+            }) {
+                composeRule.onAllNodesWithText("第 1 / 6 页").fetchSemanticsNodes().isNotEmpty() &&
+                    TestShadowPdfRenderer.renderedBitmaps.size >= 1 &&
+                    composeRule.onAllNodesWithContentDescription("PDF 页面").fetchSemanticsNodes().isNotEmpty()
+            }
+
+            // Perform 5 page turns (pages 1 -> 2 -> 3 -> 4 -> 5 -> 6), waiting for each render to commit
+            for (expectedPage in 2..6) {
+                val beforeCount = TestShadowPdfRenderer.renderedBitmaps.size
+                composeRule.onNodeWithText("下一页").performClick()
+                waitUntil {
+                    composeRule.onAllNodesWithText("第 $expectedPage / 6 页").fetchSemanticsNodes().isNotEmpty() &&
+                        TestShadowPdfRenderer.renderedBitmaps.size > beforeCount &&
+                        TestShadowPdfRenderer.renderedBitmaps[beforeCount - 1].isRecycled
+                }
+            }
+
+            val mainThreadCpuMs = SystemClock.currentThreadTimeMillis() - mainThreadCpuStartMs
+            val wallMs = (System.nanoTime() - wallStartNs) / 1_000_000.0
+            val bitmaps = TestShadowPdfRenderer.renderedBitmaps.toList()
+            val recycledBeforeClose = bitmaps.dropLast(1).count { it.isRecycled }
+            println(
+                "PDF_BENCHMARK: openInputStreamCalls=${openCount.get()} " +
+                    "openedOnMainThread=${openedOnMainThread.get()} " +
+                    "openedRendererOnMainThread=${TestShadowPdfRenderer.openedRendererOnMainThread.get()} " +
+                    "renderedOnMainThread=${TestShadowPdfRenderer.renderedOnMainThread.get()} " +
+                    "renderedBitmaps=${bitmaps.size} " +
+                    "recycledPriorBitmaps=$recycledBeforeClose/${(bitmaps.size - 1).coerceAtLeast(0)} " +
+                    "mainThreadCpuMs=$mainThreadCpuMs " +
+                    "wallMs=${"%.2f".format(wallMs)}"
+            )
+
+            // Capture screenshot of rendered PDF reader sheet
+            captureTopWindow(scenario, 412, 915, "pdf-reader-sheet")
+
+            assertEquals("PDF stream should be copied once per uri across 5 page turns", 1, openCount.get())
+            assertFalse("ContentResolver.openInputStream must not run on main thread", openedOnMainThread.get())
+            assertFalse("PdfRenderer constructor must not run on main thread", TestShadowPdfRenderer.openedRendererOnMainThread.get())
+            assertFalse("PdfRenderer.Page.render must not run on main thread", TestShadowPdfRenderer.renderedOnMainThread.get())
+            assertEquals("Expected 6 rendered bitmaps for 1 open + 5 page turns", 6, bitmaps.size)
+            for (i in 0 until bitmaps.size - 1) {
+                assertTrue("Replaced bitmap #$i should be recycled", bitmaps[i].isRecycled)
+            }
+            assertFalse("Currently displayed bitmap should remain active", bitmaps.last().isRecycled)
+
+            // Verify only one temp file exists while open
+            val openTempFiles = context.cacheDir.listFiles { f ->
+                f.name.startsWith("preview-") && f.name.endsWith(".pdf")
+            }.orEmpty()
+            assertEquals("Exactly one preview temp file should exist while sheet is open", 1, openTempFiles.size)
+
+            // Close sheet and verify temp file is deleted and final bitmap is recycled
+            scenario.onActivity { a -> a.activeSheetState = ActiveSheet.None }
+            waitUntil {
+                val remaining = context.cacheDir.listFiles { f ->
+                    f.name.startsWith("preview-") && f.name.endsWith(".pdf")
+                }.orEmpty()
+                remaining.isEmpty() &&
+                    bitmaps.last().isRecycled &&
+                    TestShadowPdfRenderer.openedRenderers.get() == TestShadowPdfRenderer.closedRenderers.get()
+            }
+        }
+    }
+
+    @Test
+    @Config(shadows = [TestShadowPdfRenderer::class, TestShadowPdfRendererPage::class])
+    fun pdfReaderHandlesRapidTapsOversizedCorruptAndUriSwitch() {
+        TestShadowPdfRenderer.reset()
+        val doc1 = createMultiPagePdf("rapid-doc1.pdf", 6)
+        val doc2 = createMultiPagePdf("rapid-doc2.pdf", 3)
+        val corruptFile = File(context.filesDir, "corrupt.pdf").apply { writeText("not a valid pdf") }
+        val oversizedFile = File(context.filesDir, "oversized.pdf").apply {
+            FileOutputStream(this).use { out ->
+                val chunk = ByteArray(1024 * 1024)
+                repeat(21) { out.write(chunk) }
+            }
+        }
+
+        val authority = "com.ddyec.yiclass.testpdf.edges"
+        val openCount = AtomicInteger(0)
+        val openedOnMainThread = AtomicBoolean(false)
+        registerCountingPdfProvider(
+            authority,
+            mapOf(
+                "/doc1.pdf" to doc1,
+                "/doc2.pdf" to doc2,
+                "/corrupt.pdf" to corruptFile,
+                "/oversized.pdf" to oversizedFile
+            ),
+            openCount,
+            openedOnMainThread
+        )
+        val uri1 = Uri.parse("content://$authority/doc1.pdf")
+        val uri2 = Uri.parse("content://$authority/doc2.pdf")
+        val corruptUri = Uri.parse("content://$authority/corrupt.pdf")
+        val oversizedUri = Uri.parse("content://$authority/oversized.pdf")
+
+        context.cacheDir.listFiles { f -> f.name.startsWith("preview-") && f.name.endsWith(".pdf") }
+            ?.forEach { it.delete() }
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            // 1. Rapid page taps with simulated IO render delay
+            TestShadowPdfRenderer.renderDelayMs.set(35L)
+            scenario.onActivity { a -> a.activeSheetState = ActiveSheet.PdfReader(uri1) }
+            waitUntil {
+                composeRule.onAllNodesWithText("第 1 / 6 页").fetchSemanticsNodes().isNotEmpty()
+            }
+            repeat(5) {
+                composeRule.onNodeWithText("下一页").performClick()
+            }
+            waitUntil {
+                composeRule.onAllNodesWithText("第 6 / 6 页").fetchSemanticsNodes().isNotEmpty() &&
+                    TestShadowPdfRenderer.renderedBitmaps.isNotEmpty() &&
+                    TestShadowPdfRenderer.renderedBitmaps.dropLast(1).all { it.isRecycled }
+            }
+            assertEquals("Rapid taps must not recopy the PDF", 1, openCount.get())
+            assertTrue(
+                "Rapid taps should not show an error dialog",
+                composeRule.onAllNodesWithText("暂时无法完成").fetchSemanticsNodes().isEmpty()
+            )
+
+            // 2. Switching uri resets pageIdx to 0 (page 1) and cleans old session
+            TestShadowPdfRenderer.renderDelayMs.set(0L)
+            scenario.onActivity { a -> a.activeSheetState = ActiveSheet.PdfReader(uri2) }
+            waitUntil {
+                composeRule.onAllNodesWithText("第 1 / 3 页").fetchSemanticsNodes().isNotEmpty() &&
+                    TestShadowPdfRenderer.closedRenderers.get() >= 1
+            }
+            assertEquals("Switching uri should open the second stream once", 2, openCount.get())
+
+            // Close sheet before error cases
+            scenario.onActivity { a -> a.activeSheetState = ActiveSheet.None }
+            waitUntil {
+                context.cacheDir.listFiles { f -> f.name.startsWith("preview-") && f.name.endsWith(".pdf") }
+                    .orEmpty().isEmpty()
+            }
+
+            // 3. Oversized PDF (> 20 MB) triggers onError with Chinese message and deletes temp file
+            scenario.onActivity { a -> a.activeSheetState = ActiveSheet.PdfReader(oversizedUri) }
+            waitUntil {
+                composeRule.onAllNodesWithText("PDF 超过 20MB").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithText("知道了").performClick()
+            waitUntil {
+                context.cacheDir.listFiles { f -> f.name.startsWith("preview-") && f.name.endsWith(".pdf") }
+                    .orEmpty().isEmpty()
+            }
+
+            // 4. Corrupt PDF triggers onError with Chinese message and deletes temp file
+            scenario.onActivity { a -> a.activeSheetState = ActiveSheet.PdfReader(corruptUri) }
+            waitUntil {
+                composeRule.onAllNodesWithText("无法预览 PDF").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithText("知道了").performClick()
+            waitUntil {
+                context.cacheDir.listFiles { f -> f.name.startsWith("preview-") && f.name.endsWith(".pdf") }
+                    .orEmpty().isEmpty() &&
+                    TestShadowPdfRenderer.openedRenderers.get() == TestShadowPdfRenderer.closedRenderers.get()
+            }
+        }
+        oversizedFile.delete()
+    }
+
     private fun copyScreenshotToDrawable(screenshotName: String, drawableName: String) {
         val src = File("build/screenshots/$screenshotName.png")
         val dst = File("src/main/res/drawable-xxxhdpi/$drawableName.png")
         dst.parentFile?.mkdirs()
         if (src.exists()) {
             Files.copy(src.toPath(), dst.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        }
+    }
+}
+
+@Implements(PdfRenderer::class)
+class TestShadowPdfRenderer {
+    @RealObject
+    private lateinit var realRenderer: PdfRenderer
+
+    internal var pageSizes: List<Pair<Int, Int>> = emptyList()
+    internal var closed: Boolean = false
+    internal var pageOpen: Boolean = false
+
+    @Implementation
+    fun __constructor__(input: ParcelFileDescriptor) {
+        if (Thread.currentThread() === Looper.getMainLooper().thread) {
+            openedRendererOnMainThread.set(true)
+        }
+        val bytes = FileInputStream(input.fileDescriptor).use { it.readBytes() }
+        val doc = try {
+            PDDocument.load(bytes)
+        } catch (e: Exception) {
+            throw IOException("无法预览 PDF", e)
+        }
+        doc.use { pd ->
+            val sizes = ArrayList<Pair<Int, Int>>(pd.numberOfPages)
+            for (i in 0 until pd.numberOfPages) {
+                val box = pd.getPage(i).mediaBox
+                sizes.add(box.width.toInt().coerceAtLeast(1) to box.height.toInt().coerceAtLeast(1))
+            }
+            pageSizes = sizes
+        }
+        openedRenderers.incrementAndGet()
+    }
+
+    @Implementation
+    fun getPageCount(): Int {
+        if (closed) throw IllegalStateException("Already closed")
+        return pageSizes.size
+    }
+
+    @Implementation
+    fun openPage(index: Int): PdfRenderer.Page {
+        synchronized(this) {
+            if (closed) throw IllegalStateException("Already closed")
+            if (pageOpen) throw IllegalStateException("Current page not closed")
+            if (index < 0 || index >= pageSizes.size) {
+                throw IndexOutOfBoundsException("Page $index out of bounds for ${pageSizes.size}")
+            }
+            pageOpen = true
+        }
+        val page = Shadow.newInstanceOf(PdfRenderer.Page::class.java)
+        val shadowPage = Shadow.extract<TestShadowPdfRendererPage>(page)
+        val (w, h) = pageSizes[index]
+        shadowPage.init(this, index, w, h)
+        return page
+    }
+
+    @Implementation
+    fun close() {
+        synchronized(this) {
+            if (closed) return
+            if (pageOpen) throw IllegalStateException("Current page not closed")
+            closed = true
+        }
+        closedRenderers.incrementAndGet()
+    }
+
+    internal fun onPageClosed() {
+        synchronized(this) {
+            pageOpen = false
+        }
+    }
+
+    companion object {
+        val renderedBitmaps = CopyOnWriteArrayList<Bitmap>()
+        val renderedOnMainThread = AtomicBoolean(false)
+        val openedRendererOnMainThread = AtomicBoolean(false)
+        val openedRenderers = AtomicInteger(0)
+        val closedRenderers = AtomicInteger(0)
+        val renderDelayMs = AtomicLong(0L)
+
+        fun reset() {
+            renderedBitmaps.clear()
+            renderedOnMainThread.set(false)
+            openedRendererOnMainThread.set(false)
+            openedRenderers.set(0)
+            closedRenderers.set(0)
+            renderDelayMs.set(0L)
+        }
+    }
+}
+
+@Implements(PdfRenderer.Page::class)
+class TestShadowPdfRendererPage {
+    private var parent: TestShadowPdfRenderer? = null
+    private var pageIndex: Int = 0
+    private var pageWidth: Int = 595
+    private var pageHeight: Int = 842
+    private var closed: Boolean = false
+
+    internal fun init(parent: TestShadowPdfRenderer, index: Int, width: Int, height: Int) {
+        this.parent = parent
+        this.pageIndex = index
+        this.pageWidth = width
+        this.pageHeight = height
+        this.closed = false
+    }
+
+    @Implementation
+    fun __constructor__(renderer: PdfRenderer) {
+        // Skip native page creation
+    }
+
+    @Implementation
+    fun getIndex(): Int = pageIndex
+
+    @Implementation
+    fun getWidth(): Int = pageWidth
+
+    @Implementation
+    fun getHeight(): Int = pageHeight
+
+    @Implementation
+    fun render(destination: Bitmap, destClip: Rect?, transform: Matrix?, renderMode: Int) {
+        if (closed) throw IllegalStateException("Page already closed")
+        if (Thread.currentThread() === Looper.getMainLooper().thread) {
+            TestShadowPdfRenderer.renderedOnMainThread.set(true)
+        }
+        val delay = TestShadowPdfRenderer.renderDelayMs.get()
+        if (delay > 0) Thread.sleep(delay)
+        val canvas = Canvas(destination)
+        val palette = intArrayOf(
+            Color.rgb(225, 240, 255),
+            Color.rgb(230, 252, 238),
+            Color.rgb(255, 243, 224),
+            Color.rgb(240, 236, 255),
+            Color.rgb(254, 236, 236),
+            Color.rgb(228, 250, 255)
+        )
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        paint.color = palette[pageIndex % palette.size]
+        canvas.drawRect(36f, 36f, destination.width - 36f, destination.height - 36f, paint)
+        paint.color = Color.rgb(44, 82, 130)
+        canvas.drawRect(72f, 72f, destination.width - 72f, 168f, paint)
+        paint.color = Color.WHITE
+        paint.textSize = 48f
+        canvas.drawText("YIclass Schedule - Page ${pageIndex + 1}", 104f, 136f, paint)
+        for (row in 0 until 6) {
+            paint.color = Color.rgb(255, 255, 255)
+            val top = 216f + row * 190f
+            canvas.drawRect(72f, top, destination.width - 72f, top + 148f, paint)
+            paint.color = Color.rgb(55, 65, 81)
+            paint.textSize = 36f
+            canvas.drawText("Course Slot ${row + 1} (Page ${pageIndex + 1})", 104f, top + 86f, paint)
+        }
+        TestShadowPdfRenderer.renderedBitmaps.add(destination)
+    }
+
+    @Implementation
+    fun close() {
+        if (!closed) {
+            closed = true
+            parent?.onPageClosed()
         }
     }
 }
