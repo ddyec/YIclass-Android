@@ -33,7 +33,10 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -42,6 +45,8 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ddyec.yiclass.R
+import com.ddyec.yiclass.core.Item
+import com.ddyec.yiclass.ui.theme.CourseTone
 import com.ddyec.yiclass.ui.theme.LocalYIColors
 import com.ddyec.yiclass.ui.theme.YIMotion
 import kotlin.math.PI
@@ -188,9 +193,14 @@ fun ExpressiveSegmentedControl(
                         .weight(1f)
                         .fillMaxHeight()
                         .clip(CircleShape)
+                        .semantics {
+                            selected = active
+                            role = Role.Tab
+                        }
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
-                            indication = null
+                            indication = null,
+                            role = Role.Tab
                         ) {
                             if (idx != clamped) {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -693,6 +703,101 @@ fun ExpressiveEmptyState(
                 Text(actionLabel, fontWeight = FontWeight.SemiBold)
             }
         }
+    }
+}
+
+/**
+ * Shared accessible schedule card used by both weekly grid cards and daily timeline rows.
+ * Merges day, period, time range, title, location, teacher, and explicit live/conflict/done
+ * states into a single focusable element with programmatic stateDescription.
+ */
+@Composable
+fun AccessibleScheduleCard(
+    item: Item,
+    dayLabel: String,
+    timeRangeLabel: String,
+    periodLabel: String = "",
+    live: Boolean = false,
+    conflict: Boolean = false,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    pressedScale: Float = 0.97f,
+    cardShape: Shape = RoundedCornerShape(16.dp),
+    borderWidth: Dp = if (live) 1.5.dp else 0.85.dp,
+    liveElevation: Dp = 0.dp,
+    cardContentPadding: PaddingValues = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+    cardModifier: Modifier = Modifier,
+    leadingContent: (@Composable RowScope.() -> Unit)? = null,
+    content: @Composable ColumnScope.(CourseTone, List<String>) -> Unit
+) {
+    val ext = LocalYIColors.current
+    val tone = ext.course(item.color)
+    val loc = YIFormat.cleanLocation(item.location)
+    val hasLoc = loc.isNotEmpty() && loc != "未排地点"
+    val statusLabels = buildList {
+        if (live) add(if (item.type == "EVENT") "进行中" else "正在上课")
+        if (conflict) add("时间冲突")
+        if (item.done) add("已完成")
+    }
+    val mergedDescription = buildList {
+        if (dayLabel.isNotBlank()) add(dayLabel)
+        if (periodLabel.isNotBlank()) add(periodLabel)
+        if (timeRangeLabel.isNotBlank()) add(timeRangeLabel)
+        add(item.title)
+        if (hasLoc) add("地点：$loc")
+        if (item.teacher.isNotBlank()) add("教师：${item.teacher}")
+        if (statusLabels.isNotEmpty()) add("状态：${statusLabels.joinToString("、")}")
+    }.joinToString("，")
+
+    val semanticModifier = Modifier
+        .semantics(mergeDescendants = true) {
+            contentDescription = mergedDescription
+            if (statusLabels.isNotEmpty()) {
+                stateDescription = statusLabels.joinToString("，")
+            }
+        }
+        .springClickable(
+            pressedScale = pressedScale,
+            role = Role.Button,
+            onClick = onClick
+        )
+
+    val cardBox: @Composable (Modifier) -> Unit = { boxModifier ->
+        Box(
+            modifier = boxModifier
+                .let { m ->
+                    if (live && liveElevation > 0.dp) {
+                        m.shadow(liveElevation, cardShape, ambientColor = tone.accent.copy(alpha = 0.38f))
+                    } else {
+                        m
+                    }
+                }
+                .clip(cardShape)
+                .background(Brush.verticalGradient(listOf(tone.fillTop, tone.fillBottom)))
+                .border(
+                    width = borderWidth,
+                    color = if (live) tone.accent else tone.stroke,
+                    shape = cardShape
+                )
+                .padding(cardContentPadding)
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                content(tone, statusLabels)
+            }
+        }
+    }
+
+    if (leadingContent != null) {
+        Row(
+            modifier = modifier
+                .height(IntrinsicSize.Min)
+                .then(semanticModifier)
+        ) {
+            leadingContent()
+            cardBox(Modifier.weight(1f).then(cardModifier))
+        }
+    } else {
+        cardBox(modifier.then(semanticModifier).then(cardModifier))
     }
 }
 
