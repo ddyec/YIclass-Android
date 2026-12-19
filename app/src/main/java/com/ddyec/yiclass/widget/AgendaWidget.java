@@ -12,8 +12,10 @@ import com.ddyec.yiclass.data.*;
 import com.ddyec.yiclass.ui.MainActivity;
 import java.time.*;
 import java.util.*;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 public class AgendaWidget extends AppWidgetProvider {
   private static final Executor DEFAULT_EXECUTOR =
@@ -29,6 +31,19 @@ public class AgendaWidget extends AppWidgetProvider {
   static void resetExecutorForTest() {
     widgetExecutor = DEFAULT_EXECUTOR;
     onAsyncFinallyForTest = null;
+  }
+
+  public static void awaitIdleForTest() {
+    CountDownLatch latch = new CountDownLatch(1);
+    widgetExecutor.execute(latch::countDown);
+    try {
+      if (!latch.await(5, TimeUnit.SECONDS)) {
+        throw new AssertionError("Timed out waiting for AgendaWidget async updates");
+      }
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new AssertionError("Interrupted waiting for AgendaWidget async updates", e);
+    }
   }
 
   private static void dispatchAsync(PendingResult pending, Runnable work) {
