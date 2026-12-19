@@ -16,6 +16,7 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -456,12 +457,17 @@ fun YIClassTheme(
     val preset = YIAccentPresets.getOrElse(accentPresetId) { YIAccentPresets[0] }
     val context = LocalContext.current
     val useDynamic = dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-    val scheme = if (useDynamic) {
-        if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-    } else {
-        buildColorScheme(dark, preset)
+    val dynamicContext = if (useDynamic) context else null
+    val scheme = remember(dark, preset, useDynamic, dynamicContext) {
+        if (useDynamic) {
+            if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+        } else {
+            buildColorScheme(dark, preset)
+        }
     }
-    val extended = buildExtendedColors(dark = dark, scheme = scheme, preset = preset, dynamic = useDynamic)
+    val extended = remember(dark, scheme, preset, useDynamic) {
+        buildExtendedColors(dark = dark, scheme = scheme, preset = preset, dynamic = useDynamic)
+    }
 
     CompositionLocalProvider(LocalYIColors provides extended) {
         MaterialTheme(

@@ -546,8 +546,9 @@ private fun AgendaTaskRow(
 private fun RelativeDatePill(item: Item, today: LocalDate) {
     val cs = MaterialTheme.colorScheme
     val ext = LocalYIColors.current
-    if (item.date.isNullOrEmpty()) return
-    val parsed = runCatching { LocalDate.parse(item.date) }.getOrNull() ?: return
+    val dateStr = item.date
+    if (dateStr.isNullOrEmpty()) return
+    val parsed = remember(dateStr) { runCatching { LocalDate.parse(dateStr) }.getOrNull() } ?: return
     val diff = ChronoUnit.DAYS.between(today, parsed)
     val (label, bg, fg) = when {
         item.done -> Triple("${parsed.monthValue}月${parsed.dayOfMonth}日", cs.surfaceContainer, cs.onSurfaceVariant)

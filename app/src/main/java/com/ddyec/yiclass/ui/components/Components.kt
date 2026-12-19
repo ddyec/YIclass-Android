@@ -218,15 +218,21 @@ fun ExpressiveSegmentedControl(
  * content without carving a rigid bottom shelf. Supports iOS-style adaptive compaction while
  * scrolling down so the reading/timetable surface breathes freely.
  */
+internal object DockRecompositionProbe {
+    var onDockComposed: (() -> Unit)? = null
+}
+
 @Composable
 fun FloatingGlassDock(
     selectedPage: Int,
     pendingEventCount: Int,
-    compact: Boolean,
+    compactProvider: () -> Boolean,
     onSelectPage: (Int) -> Unit,
     onOpenAssistant: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    DockRecompositionProbe.onDockComposed?.invoke()
+    val compact = compactProvider()
     val cs = MaterialTheme.colorScheme
     val ext = LocalYIColors.current
     val haptic = LocalHapticFeedback.current
@@ -692,11 +698,12 @@ fun ExpressiveEmptyState(
 
 object YIFormat {
     private val DAYS = arrayOf("周一", "周二", "周三", "周四", "周五", "周六", "周日")
+    private val WHITESPACE_REGEX = Regex("\\s+")
 
     fun dayName(isoDay: Int): String = DAYS[(isoDay - 1).coerceIn(0, 6)]
 
     fun cleanLocation(raw: String?): String =
-        raw?.replace('_', ' ')?.replace(Regex("\\s+"), " ")?.trim().orEmpty()
+        raw?.replace('_', ' ')?.replace(WHITESPACE_REGEX, " ")?.trim().orEmpty()
 
     fun durationLabel(minutes: Int): String {
         if (minutes <= 0) return ""

@@ -3,7 +3,7 @@
 package com.ddyec.yiclass.ui.assistant
 
 import android.graphics.Bitmap
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -54,8 +54,29 @@ import com.ddyec.yiclass.ui.theme.YIMotion
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.launch
 
 private val HISTORY_FMT = DateTimeFormatter.ofPattern("MM-dd HH:mm")
+
+@Stable
+internal class AssistantComposerState(initialText: String = "") {
+    var text by mutableStateOf(initialText)
+
+    fun clear() {
+        text = ""
+    }
+
+    fun setDraft(value: String) {
+        text = value
+    }
+}
+
+internal object AssistantRecompositionProbe {
+    var onOverlayComposed: (() -> Unit)? = null
+    var onBackdropComposed: (() -> Unit)? = null
+    var onMessageBubbleComposed: (() -> Unit)? = null
+    var onComposerComposed: (() -> Unit)? = null
+}
 
 @Composable
 fun AssistantOverlay(
@@ -83,7 +104,8 @@ fun AssistantOverlay(
 ) {
     val cs = MaterialTheme.colorScheme
     val ext = LocalYIColors.current
-    var inputText by remember { mutableStateOf("") }
+    AssistantRecompositionProbe.onOverlayComposed?.invoke()
+    val composerState = remember { AssistantComposerState() }
     var showHistory by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
 
@@ -97,13 +119,9 @@ fun AssistantOverlay(
     val glassStroke = ext.dockBorder
     val density = LocalDensity.current
     val dismissThresholdPx = with(density) { 110.dp.toPx() }
-    var rawDragY by remember { mutableFloatStateOf(0f) }
-    var draggingSheet by remember { mutableStateOf(false) }
-    val sheetOffsetY by animateFloatAsState(
-        targetValue = if (draggingSheet) rawDragY else 0f,
-        animationSpec = YIMotion.expressiveSpring(),
-        label = "assistantDragY"
-    )
+    val sheetOffsetY = remember { Animatable(0f) }
+    val sheetOffsetState: State<Float> = sheetOffsetY.asState()
+    val dragScope = rememberCoroutineScope()
 
     Box(
         modifier = Modifier
@@ -148,7 +166,7 @@ fun AssistantOverlay(
                 .fillMaxSize()
                 .statusBarsPadding()
                 .padding(top = 18.dp)
-                .graphicsLayer { translationY = sheetOffsetY.coerceAtLeast(0f) }
+                .graphicsLayer { translationY = sheetOffsetState.value.coerceAtLeast(0f) }
                 .clip(sheetShape)
                 .background(cs.surface)
         ) {
@@ -167,6 +185,7 @@ fun AssistantOverlay(
             )
 
             // Ethereal Multi-Orb Ambient Aurora Backdrop (harmonizes with Dynamic Color)
+            AssistantRecompositionProbe.onBackdropComposed?.invoke()
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val w = size.width
                 val h = size.height
@@ -213,24 +232,40 @@ fun AssistantOverlay(
                     modifier = Modifier
                         .fillMaxWidth()
                         .pointerInput(onClose, dismissThresholdPx) {
+                            var rawDragY = 0f
                             detectVerticalDragGestures(
                                 onDragStart = {
-                                    draggingSheet = true
                                     rawDragY = 0f
+                                    dragScope.launch { sheetOffsetY.stop() }
                                 },
                                 onVerticalDrag = { change, dragAmount ->
                                     change.consume()
                                     rawDragY = (rawDragY + dragAmount).coerceAtLeast(0f)
+                                    dragScope.launch { sheetOffsetY.snapTo(rawDragY) }
                                 },
                                 onDragEnd = {
                                     val shouldClose = rawDragY > dismissThresholdPx
-                                    draggingSheet = false
                                     rawDragY = 0f
-                                    if (shouldClose) onClose()
+                                    if (shouldClose) {
+                                        dragScope.launch { sheetOffsetY.snapTo(0f) }
+                                        onClose()
+                                    } else {
+                                        dragScope.launch {
+                                            sheetOffsetY.animateTo(
+                                                0f,
+                                                animationSpec = YIMotion.expressiveSpring()
+                                            )
+                                        }
+                                    }
                                 },
                                 onDragCancel = {
-                                    draggingSheet = false
                                     rawDragY = 0f
+                                    dragScope.launch {
+                                        sheetOffsetY.animateTo(
+                                            0f,
+                                            animationSpec = YIMotion.expressiveSpring()
+                                        )
+                                    }
                                 }
                             )
                         }
@@ -332,7 +367,7 @@ fun AssistantOverlay(
                                         pressedScale = 0.90f,
                                         description = "新对话",
                                         onClick = {
-                                            inputText = ""
+                                            composerState.clear()
                                             onNewChat()
                                         }
                                     ),
@@ -382,7 +417,7 @@ fun AssistantOverlay(
                             glassStroke = glassStroke,
                             onPickSuggestion = { prompt ->
                                 if (prompt == "__PICK_IMAGE__") onPickImage()
-                                else inputText = prompt
+                                else composerState.setDraft(prompt)
                             }
                         )
                     } else {
@@ -392,7 +427,12 @@ fun AssistantOverlay(
                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            itemsIndexed(messages) { idx, msg ->
+                            itemsIndexed(
+                                items = messages,
+                                key = { idx, msg ->
+                                    "${idx}_${msg.role.orEmpty()}_${msg.content.orEmpty().hashCode()}_${msg.attachmentLabel.orEmpty().hashCode()}"
+                                }
+                            ) { idx, msg ->
                                 MessageBubble(
                                     msg = msg,
                                     glassBg = glassBg,
@@ -441,146 +481,18 @@ fun AssistantOverlay(
                 }
 
                 // Floating Frosted Glass Composer
-                Surface(
-                    shape = RoundedCornerShape(26.dp),
-                    color = glassBg,
-                    border = BorderStroke(0.95.dp, glassStroke),
-                    shadowElevation = if (ext.isDark) 4.dp else 6.dp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp)
-                        .padding(top = 6.dp, bottom = 14.dp)
-                ) {
-                    Column(
-                        modifier = Modifier.padding(
-                            start = 16.dp,
-                            end = 12.dp,
-                            top = 13.dp,
-                            bottom = 10.dp
-                        )
-                    ) {
-                        if (pendingAttachment != null) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(bottom = 8.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(cs.surfaceContainerLow)
-                                    .border(0.75.dp, cs.outlineVariant, RoundedCornerShape(12.dp))
-                                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                if (pendingThumbnail != null) {
-                                    Image(
-                                        bitmap = pendingThumbnail.asImageBitmap(),
-                                        contentDescription = null,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier
-                                            .size(24.dp)
-                                            .clip(RoundedCornerShape(6.dp))
-                                    )
-                                } else {
-                                    Icon(
-                                        painterResource(R.drawable.ic_document),
-                                        null,
-                                        tint = cs.primary,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                                Spacer(Modifier.width(8.dp))
-                                val lbl = if (pendingAttachment.base64Image() != null) {
-                                    "已附截图 · ${pendingAttachment.name()}"
-                                } else pendingAttachment.name()
-                                Text(
-                                    text = lbl,
-                                    fontSize = 12.5.sp,
-                                    color = cs.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Text(
-                                    text = "移除",
-                                    fontSize = 12.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = cs.primary,
-                                    modifier = Modifier
-                                        .padding(start = 8.dp)
-                                        .clickable { onClearAttachment() }
-                                )
-                            }
-                        }
-
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 8.dp)
-                        ) {
-                            if (inputText.isEmpty()) {
-                                Text(
-                                    text = "说说你的安排...",
-                                    fontSize = 15.5.sp,
-                                    color = cs.onSurfaceVariant.copy(alpha = 0.62f)
-                                )
-                            }
-                            BasicTextField(
-                                value = inputText,
-                                onValueChange = { inputText = it },
-                                textStyle = TextStyle(color = cs.onSurface, fontSize = 15.5.sp, lineHeight = 22.sp),
-                                cursorBrush = SolidColor(cs.primary),
-                                maxLines = 5,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            ComposerChip(
-                                iconRes = R.drawable.ic_photo,
-                                label = "截图",
-                                enabled = !busy,
-                                onClick = onPickImage
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            ComposerChip(
-                                iconRes = R.drawable.ic_document,
-                                label = "文件",
-                                enabled = !busy,
-                                onClick = onPickFile
-                            )
-                            Spacer(Modifier.weight(1f))
-
-                            val canSend = !busy && (inputText.isNotBlank() || pendingAttachment != null)
-                            Box(
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .alpha(if (canSend) 1f else if (ext.isDark) 0.34f else 0.24f)
-                                    .clip(CircleShape)
-                                    .background(cs.primary)
-                                    .springClickable(
-                                        enabled = canSend,
-                                        pressedScale = 0.88f,
-                                        description = "发送",
-                                        onClick = {
-                                            val toSend = inputText.trim()
-                                            inputText = ""
-                                            onSend(toSend)
-                                        }
-                                    ),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    painterResource(R.drawable.ic_arrow_up),
-                                    contentDescription = null,
-                                    tint = cs.onPrimary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        }
-                    }
-                }
+                AssistantComposerBar(
+                    composerState = composerState,
+                    glassBg = glassBg,
+                    glassStroke = glassStroke,
+                    busy = busy,
+                    pendingAttachment = pendingAttachment,
+                    pendingThumbnail = pendingThumbnail,
+                    onPickImage = onPickImage,
+                    onPickFile = onPickFile,
+                    onClearAttachment = onClearAttachment,
+                    onSend = onSend
+                )
             }
         }
     }
@@ -598,7 +510,7 @@ fun AssistantOverlay(
                 zone = zone,
                 onNewChat = {
                     showHistory = false
-                    inputText = ""
+                    composerState.clear()
                     onNewChat()
                 },
                 onOpenConversation = { conv ->
@@ -611,6 +523,166 @@ fun AssistantOverlay(
                     onRestoreRevision(rev)
                 }
             )
+        }
+    }
+}
+
+@Composable
+private fun AssistantComposerBar(
+    composerState: AssistantComposerState,
+    glassBg: Color,
+    glassStroke: Color,
+    busy: Boolean,
+    pendingAttachment: AssistantClient.Attachment?,
+    pendingThumbnail: Bitmap?,
+    onPickImage: () -> Unit,
+    onPickFile: () -> Unit,
+    onClearAttachment: () -> Unit,
+    onSend: (String) -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    val ext = LocalYIColors.current
+    AssistantRecompositionProbe.onComposerComposed?.invoke()
+    val inputText = composerState.text
+
+    Surface(
+        shape = RoundedCornerShape(26.dp),
+        color = glassBg,
+        border = BorderStroke(0.95.dp, glassStroke),
+        shadowElevation = if (ext.isDark) 4.dp else 6.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .padding(top = 6.dp, bottom = 14.dp)
+    ) {
+        Column(
+            modifier = Modifier.padding(
+                start = 16.dp,
+                end = 12.dp,
+                top = 13.dp,
+                bottom = 10.dp
+            )
+        ) {
+            if (pendingAttachment != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(cs.surfaceContainerLow)
+                        .border(0.75.dp, cs.outlineVariant, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (pendingThumbnail != null) {
+                        Image(
+                            bitmap = pendingThumbnail.asImageBitmap(),
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(24.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                        )
+                    } else {
+                        Icon(
+                            painterResource(R.drawable.ic_document),
+                            null,
+                            tint = cs.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    val lbl = if (pendingAttachment.base64Image() != null) {
+                        "已附截图 · ${pendingAttachment.name()}"
+                    } else pendingAttachment.name()
+                    Text(
+                        text = lbl,
+                        fontSize = 12.5.sp,
+                        color = cs.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = "移除",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = cs.primary,
+                        modifier = Modifier
+                            .padding(start = 8.dp)
+                            .clickable { onClearAttachment() }
+                    )
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp)
+            ) {
+                if (inputText.isEmpty()) {
+                    Text(
+                        text = "说说你的安排...",
+                        fontSize = 15.5.sp,
+                        color = cs.onSurfaceVariant.copy(alpha = 0.62f)
+                    )
+                }
+                BasicTextField(
+                    value = inputText,
+                    onValueChange = { composerState.text = it },
+                    textStyle = TextStyle(color = cs.onSurface, fontSize = 15.5.sp, lineHeight = 22.sp),
+                    cursorBrush = SolidColor(cs.primary),
+                    maxLines = 5,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                ComposerChip(
+                    iconRes = R.drawable.ic_photo,
+                    label = "截图",
+                    enabled = !busy,
+                    onClick = onPickImage
+                )
+                Spacer(Modifier.width(12.dp))
+                ComposerChip(
+                    iconRes = R.drawable.ic_document,
+                    label = "文件",
+                    enabled = !busy,
+                    onClick = onPickFile
+                )
+                Spacer(Modifier.weight(1f))
+
+                val canSend = !busy && (inputText.isNotBlank() || pendingAttachment != null)
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .alpha(if (canSend) 1f else if (ext.isDark) 0.34f else 0.24f)
+                        .clip(CircleShape)
+                        .background(cs.primary)
+                        .springClickable(
+                            enabled = canSend,
+                            pressedScale = 0.88f,
+                            description = "发送",
+                            onClick = {
+                                val toSend = inputText.trim()
+                                composerState.clear()
+                                onSend(toSend)
+                            }
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        painterResource(R.drawable.ic_arrow_up),
+                        contentDescription = null,
+                        tint = cs.onPrimary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
         }
     }
 }
@@ -718,6 +790,7 @@ private fun MessageBubble(
 ) {
     val cs = MaterialTheme.colorScheme
     val ext = LocalYIColors.current
+    AssistantRecompositionProbe.onMessageBubbleComposed?.invoke()
     val isUser = msg.role == "user"
 
     Box(
