@@ -12,6 +12,10 @@ public final class PdfTableParser {
   private static final Pattern SLOT =
       Pattern.compile("\\((\\d{1,2})-(\\d{1,2})节\\)(第?\\d{1,2}(?:-\\d{1,2})?周(?:\\([单双]\\))?)");
 
+  private static final Pattern SYMBOLS =
+      Pattern.compile(
+          "[\\u0000-\\u001F\\u007F-\\u009F\\uFFFD\\uFEFF\\uE000-\\uF8FF\\u25A0-\\u25FF\\u2600-\\u26FF\\u2700-\\u27BF\\u2B00-\\u2BFF◊◆◇◈❖♦♢★☆■□●○▲△▼▽]");
+
   public Result parse(List<Glyph> glyphs) {
     Map<Integer, List<Glyph>> pages = new TreeMap<>();
     for (Glyph g : glyphs)
@@ -139,9 +143,7 @@ public final class PdfTableParser {
 
   public static String cleanSymbols(String text) {
     if (text == null) return "";
-    return text.replaceAll(
-        "[\\u0000-\\u001F\\u007F-\\u009F\\uFFFD\\uFEFF\\uE000-\\uF8FF\\u25A0-\\u25FF\\u2600-\\u26FF\\u2700-\\u27BF\\u2B00-\\u2BFF◊◆◇◈❖♦♢★☆■□●○▲△▼▽]",
-        "");
+    return SYMBOLS.matcher(text).replaceAll("");
   }
 
   public static String normalize(String text) {

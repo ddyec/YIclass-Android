@@ -45,4 +45,12 @@ public class PdfTableParserTest {
   public void rejectsImageOrUnrecognizedTableInsteadOfInventingDays() {
     new PdfTableParser().parse(List.of());
   }
+
+  @Test
+  public void cleanSymbolsStripsControlAndGeometricSymbolsAndHandlesNull() {
+    assertEquals("", PdfTableParser.cleanSymbols(null));
+    assertEquals(
+        "高等数学 101",
+        PdfTableParser.cleanSymbols("\uFEFF◆高等数学\uFFFD 101◇★■●\u0007"));
+  }
 }

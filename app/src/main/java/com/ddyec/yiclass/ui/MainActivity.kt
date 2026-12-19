@@ -127,6 +127,10 @@ class MainActivity : AppCompatActivity() {
     )
 
     internal var snapshot: Store.Snapshot = Store.Snapshot(0, emptyList())
+    private var initialSyncPending = false
+    private var cachedSnapshot: Store.Snapshot? = null
+    private var cachedArchive: AssistantHistoryStore.Archive? = null
+    private var cachedArchiveStamp: Long = Long.MIN_VALUE
 
     // Reactive Compose UI state (accessible to Robolectric visual QA tests)
     internal var pageState by mutableIntStateOf(0)
@@ -155,7 +159,7 @@ class MainActivity : AppCompatActivity() {
     // Dialog / Snackbar state
     private var loadingMessageState by mutableStateOf<String?>(null)
     private var errorMessageState by mutableStateOf<String?>(null)
-    private var reviewPromptState by mutableStateOf<ReviewPrompt?>(null)
+    internal var reviewPromptState by mutableStateOf<ReviewPrompt?>(null)
     private var snackbarMessageState by mutableStateOf<String?>(null)
 
     // AI Assistant reactive state
@@ -215,7 +219,8 @@ class MainActivity : AppCompatActivity() {
             LocalDate.parse(savedInstanceState.getString("monday", initSelected.with(DayOfWeek.MONDAY).toString()))
         } else initSelected.with(DayOfWeek.MONDAY)
 
-        syncFromStorage()
+        initialSyncPending = true
+        refreshAll()
 
         setContent {
             YIClassTheme(
@@ -230,7 +235,12 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (::store.isInitialized) refreshAll()
+        if (!::store.isInitialized) return
+        if (initialSyncPending) {
+            initialSyncPending = false
+            return
+        }
+        refreshAll()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -278,8 +288,25 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun readStorageState(): StorageState {
-        val snap = store.snapshot()
+    private fun readStorageState(knownSnapshot: Store.Snapshot? = null): StorageState {
+        val snap = knownSnapshot ?: run {
+            val prev = cachedSnapshot
+            if (prev != null && store.revision() == prev.revision()) {
+                prev
+            } else {
+                store.snapshot()
+            }
+        }
+        cachedSnapshot = snap
+        val stamp = historyStore.stamp()
+        val archive = if (cachedArchive != null && stamp == cachedArchiveStamp) {
+            cachedArchive!!
+        } else {
+            historyStore.load().also {
+                cachedArchive = it
+                cachedArchiveStamp = historyStore.stamp()
+            }
+        }
         return StorageState(
             snapshot = snap,
             tableTitle = settings.get("title", "青大"),
@@ -297,7 +324,7 @@ class MainActivity : AppCompatActivity() {
             notificationsEnabled = NotificationManagerCompat.from(applicationContext).areNotificationsEnabled(),
             exactAlarmEnabled = Build.VERSION.SDK_INT < 31 ||
                 applicationContext.getSystemService(AlarmManager::class.java).canScheduleExactAlarms(),
-            archive = historyStore.load()
+            archive = archive
         )
     }
 
@@ -321,9 +348,9 @@ class MainActivity : AppCompatActivity() {
         archiveState = state.archive
     }
 
-    private fun refreshRemindersOnStorage() {
+    private fun refreshRemindersOnStorage(items: List<Item>) {
         try {
-            Reminders.refresh(applicationContext)
+            Reminders.refresh(applicationContext, items)
         } catch (e: Exception) {
             postToUi { showToast("提醒更新失败：${e.message}") }
         }
@@ -340,7 +367,7 @@ class MainActivity : AppCompatActivity() {
         runOnStorage {
             val state = readStorageState()
             postToUi { applyStorageState(state) }
-            refreshRemindersOnStorage()
+            refreshRemindersOnStorage(state.snapshot.items())
         }
     }
 
@@ -352,20 +379,21 @@ class MainActivity : AppCompatActivity() {
         runOnStorage {
             try {
                 store.replace(revision, next)
-                val state = readStorageState()
+                val updated = Store.Snapshot(revision + 1, ArrayList(next))
+                val state = readStorageState(updated)
                 postToUi {
                     applyStorageState(state)
                     onSuccess?.invoke()
                     showToast("已保存")
                 }
-                refreshRemindersOnStorage()
+                refreshRemindersOnStorage(state.snapshot.items())
             } catch (e: Exception) {
                 postToUi { errorMessageState = e.message ?: "保存失败，请重试" }
             }
         }
     }
 
-    private fun openReview(
+    internal fun openReview(
         title: String,
         base: Store.Snapshot,
         next: List<Item>,
@@ -387,7 +415,7 @@ class MainActivity : AppCompatActivity() {
                 onConfirm = {
                     runOnStorage {
                         try {
-                            if (store.snapshot().revision() != base.revision()) {
+                            if (store.revision() != base.revision()) {
                                 postToUi { errorMessageState = "课表已变化，请重新预览" }
                             } else {
                                 onApplyOnStorage()
@@ -560,7 +588,12 @@ class MainActivity : AppCompatActivity() {
                                     widgetDebugTomorrowState = on
                                     runOnStorage {
                                         settings.put("widget_debug_tomorrow", if (on) "1" else "0")
-                                        AgendaWidget.refreshAll(applicationContext)
+                                        val items = cachedSnapshot?.items()
+                                        if (items != null) {
+                                            AgendaWidget.refreshAll(applicationContext, items)
+                                        } else {
+                                            AgendaWidget.refreshAll(applicationContext)
+                                        }
                                         postToUi { showToast(if (on) "已强制展示明日课程" else "已恢复按时间显示") }
                                     }
                                 },
@@ -569,7 +602,12 @@ class MainActivity : AppCompatActivity() {
                                     runOnStorage {
                                         settings.put("live_card", if (on) "1" else "0")
                                         try {
-                                            Reminders.refresh(applicationContext)
+                                            val items = cachedSnapshot?.items()
+                                            if (items != null) {
+                                                Reminders.refresh(applicationContext, items)
+                                            } else {
+                                                Reminders.refresh(applicationContext)
+                                            }
                                             postToUi { showToast(if (on) "已开启锁屏常驻课表卡片" else "已关闭常驻课表卡片") }
                                         } catch (e: Exception) {
                                             postToUi { showToast("提醒更新失败：${e.message}") }
@@ -642,6 +680,8 @@ class MainActivity : AppCompatActivity() {
                         runOnStorage {
                             historyStore.deleteConversation(id)
                             val loaded = historyStore.load()
+                            cachedArchive = loaded
+                            cachedArchiveStamp = historyStore.stamp()
                             postToUi { archiveState = loaded }
                         }
                     },
@@ -652,12 +692,12 @@ class MainActivity : AppCompatActivity() {
                                 historyStore.recordRevision("恢复前备份", current.items())
                                 store.replace(current.revision(), rev.items)
                                 writeLocalScheduleJson(rev.items)
-                                val state = readStorageState()
+                                val state = readStorageState(Store.Snapshot(current.revision() + 1, ArrayList(rev.items)))
                                 postToUi {
                                     applyStorageState(state)
                                     showToast("已恢复课表")
                                 }
-                                refreshRemindersOnStorage()
+                                refreshRemindersOnStorage(state.snapshot.items())
                             } catch (e: Exception) {
                                 postToUi { errorMessageState = e.message ?: "恢复失败" }
                             }
@@ -981,13 +1021,13 @@ class MainActivity : AppCompatActivity() {
                             openReview("导入 ${chosen.size} 条安排？", base, next, detail, firstMonday) {
                                 store.replace(base.revision(), next)
                                 settings.put("term", firstMonday.toString())
-                                val state = readStorageState()
+                                val state = readStorageState(Store.Snapshot(base.revision() + 1, ArrayList(next)))
                                 postToUi {
                                     applyStorageState(state)
                                     activeSheetState = ActiveSheet.None
                                     showToast("课表已导入")
                                 }
-                                refreshRemindersOnStorage()
+                                refreshRemindersOnStorage(state.snapshot.items())
                             }
                         }
                     },
@@ -1156,7 +1196,7 @@ class MainActivity : AppCompatActivity() {
                 val json = AssistantClient.readBounded(contentResolver.openInputStream(uri), 10 * 1024 * 1024)
                 val backup = Backup.decode(json)
                 runOnStorage {
-                    val base = store.snapshot()
+                    val baseRevision = store.revision()
                     postToUi {
                         reviewPromptState = ReviewPrompt(
                             title = "恢复备份",
@@ -1166,17 +1206,19 @@ class MainActivity : AppCompatActivity() {
                             onConfirm = {
                                 runOnStorage {
                                     try {
-                                        store.replace(base.revision(), backup.items())
+                                        store.replace(baseRevision, backup.items())
                                         settings.put("term", backup.term())
                                         settings.put("zone", backup.zone())
                                         settings.put("starts", backup.starts())
                                         settings.put("ends", backup.ends())
-                                        val state = readStorageState()
+                                        val state = readStorageState(
+                                            Store.Snapshot(baseRevision + 1, ArrayList(backup.items()))
+                                        )
                                         postToUi {
                                             applyStorageState(state)
                                             showToast("备份已恢复")
                                         }
-                                        refreshRemindersOnStorage()
+                                        refreshRemindersOnStorage(state.snapshot.items())
                                     } catch (e: Exception) {
                                         postToUi { errorMessageState = e.message ?: "恢复失败" }
                                     }
@@ -1212,6 +1254,8 @@ class MainActivity : AppCompatActivity() {
         runOnStorage {
             historyStore.saveConversation(copy)
             val loaded = historyStore.load()
+            cachedArchive = loaded
+            cachedArchiveStamp = historyStore.stamp()
             postToUi { archiveState = loaded }
         }
     }
@@ -1256,17 +1300,17 @@ class MainActivity : AppCompatActivity() {
         val snap = lastUndoSnapshot ?: return
         runOnStorage {
             try {
-                val current = store.snapshot()
-                store.replace(current.revision(), snap)
+                val currentRevision = store.revision()
+                store.replace(currentRevision, snap)
                 writeLocalScheduleJson(snap)
-                val state = readStorageState()
+                val state = readStorageState(Store.Snapshot(currentRevision + 1, ArrayList(snap)))
                 postToUi {
                     lastUndoSnapshot = null
                     lastUndoMsgIdxState = -1
                     applyStorageState(state)
                     showToast("已撤销本次修改")
                 }
-                refreshRemindersOnStorage()
+                refreshRemindersOnStorage(state.snapshot.items())
             } catch (e: Exception) {
                 postToUi { errorMessageState = e.message ?: "撤销失败" }
             }
@@ -1381,9 +1425,9 @@ class MainActivity : AppCompatActivity() {
                                     historyStore.recordRevision(display, base.items())
                                     store.replace(base.revision(), next)
                                     writeLocalScheduleJson(next)
-                                    val updatedState = readStorageState()
+                                    val updatedState = readStorageState(Store.Snapshot(base.revision() + 1, ArrayList(next)))
                                     finishOnUi(updatedState)
-                                    refreshRemindersOnStorage()
+                                    refreshRemindersOnStorage(updatedState.snapshot.items())
                                 } catch (e: Exception) {
                                     postToUi {
                                         if (reqId != activeRequestId) return@postToUi
