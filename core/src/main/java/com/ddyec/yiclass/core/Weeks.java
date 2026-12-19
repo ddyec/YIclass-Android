@@ -5,29 +5,80 @@ import java.util.*;
 import java.util.regex.*;
 
 public final class Weeks {
+  private static final Pattern WHITESPACE = Pattern.compile("\\s+");
+  private static final Pattern SEGMENT =
+      Pattern.compile("(\\d{1,2})(?:-(\\d{1,2}))?(?:\\(([单双])\\))?");
+
   private Weeks() {}
 
-  public static Set<Integer> parse(String input) {
-    String s =
-        Normalizer.normalize(input, Normalizer.Form.NFKC)
-            .replaceAll("\\s+", "")
-            .replace("第", "")
-            .replace("周", "")
-            .replace("、", ",")
-            .replace("，", ",")
-            .replace("–", "-")
-            .replace("~", "-");
-    Set<Integer> result = new TreeSet<>();
-    for (String part : s.split(",", -1)) {
-      Matcher m = Pattern.compile("(\\d{1,2})(?:-(\\d{1,2}))?(?:\\(([单双])\\))?").matcher(part);
-      if (!m.matches()) throw new IllegalArgumentException("周次格式示例：1-16、1-15(单)、2,4,6");
-      int a = Integer.parseInt(m.group(1)),
-          b = m.group(2) == null ? a : Integer.parseInt(m.group(2));
-      if (a < 1 || b > 30 || a > b) throw new IllegalArgumentException("周次必须在1–30周内");
-      for (int i = a; i <= b; i++)
-        if (m.group(3) == null || (i % 2 == 1) == m.group(3).equals("单")) result.add(i);
+  private static boolean isFastNormalized(String input) {
+    for (int i = 0, n = input.length(); i < n; i++) {
+      char c = input.charAt(i);
+      if (c == '~' || Character.isWhitespace(c)) return false;
+      if (c >= 128 && c != '单' && c != '双') return false;
     }
-    if (result.isEmpty()) throw new IllegalArgumentException("周次不能为空");
+    return true;
+  }
+
+  private static String normalize(String input) {
+    String normalized = Normalizer.normalize(input, Normalizer.Form.NFKC);
+    return WHITESPACE
+        .matcher(normalized)
+        .replaceAll("")
+        .replace("第", "")
+        .replace("周", "")
+        .replace("、", ",")
+        .replace("，", ",")
+        .replace("–", "-")
+        .replace("~", "-");
+  }
+
+  private static int parseTwoDigits(String s, int start, int end) {
+    int first = s.charAt(start) - '0';
+    return end - start == 1 ? first : first * 10 + (s.charAt(start + 1) - '0');
+  }
+
+  public static int parseMask(String input) {
+    String s = isFastNormalized(input) ? input : normalize(input);
+    int mask = 0;
+    Matcher m = SEGMENT.matcher(s);
+    int start = 0;
+    int len = s.length();
+    while (true) {
+      int comma = s.indexOf(',', start);
+      int end = comma < 0 ? len : comma;
+      m.region(start, end);
+      if (!m.matches()) throw new IllegalArgumentException("周次格式示例：1-16、1-15(单)、2,4,6");
+      int a = parseTwoDigits(s, m.start(1), m.end(1));
+      int b = m.start(2) < 0 ? a : parseTwoDigits(s, m.start(2), m.end(2));
+      if (a < 1 || b > 30 || a > b) throw new IllegalArgumentException("周次必须在1–30周内");
+      int parityStart = m.start(3);
+      if (parityStart < 0) {
+        for (int i = a; i <= b; i++) mask |= 1 << i;
+      } else {
+        boolean odd = s.charAt(parityStart) == '单';
+        for (int i = a; i <= b; i++) {
+          if ((i & 1) == (odd ? 1 : 0)) mask |= 1 << i;
+        }
+      }
+      if (comma < 0) break;
+      start = comma + 1;
+    }
+    if (mask == 0) throw new IllegalArgumentException("周次不能为空");
+    return mask;
+  }
+
+  public static boolean contains(String input, int week) {
+    if (week < 1 || week > 30) return false;
+    return (parseMask(input) & (1 << week)) != 0;
+  }
+
+  public static Set<Integer> parse(String input) {
+    int mask = parseMask(input);
+    Set<Integer> result = new TreeSet<>();
+    for (int i = 1; i <= 30; i++) {
+      if ((mask & (1 << i)) != 0) result.add(i);
+    }
     return result;
   }
 

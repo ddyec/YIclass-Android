@@ -385,6 +385,15 @@ private fun ScheduleNavigatorRow(
 }
 
 @Composable
+private fun rememberWeekItems(
+    items: List<Item>,
+    monday: LocalDate,
+    termMonday: LocalDate
+): List<List<Item>> = remember(items, monday, termMonday) {
+    List(7) { d -> Schedule.on(items, monday.plusDays(d.toLong()), termMonday) }
+}
+
+@Composable
 private fun WeekGridStage(
     items: List<Item>,
     termMonday: LocalDate,
@@ -408,8 +417,17 @@ private fun WeekGridStage(
     val axisW = 36.dp
     val nightStart = if (starts.size > 8) starts[8] else 1140
 
-    val hasNight = remember(items, selectedDate, termMonday, nightStart) {
-        Schedule.on(items, selectedDate, termMonday).any { !it.done && it.start >= nightStart }
+    val weekItems = rememberWeekItems(items, monday, termMonday)
+    val selectedDayIndex = remember(monday, selectedDate) {
+        (0 until 7).firstOrNull { monday.plusDays(it.toLong()) == selectedDate } ?: -1
+    }
+    val hasNight = remember(weekItems, selectedDayIndex, items, selectedDate, termMonday, nightStart) {
+        val selectedItems = if (selectedDayIndex in 0 until 7) {
+            weekItems[selectedDayIndex]
+        } else {
+            Schedule.on(items, selectedDate, termMonday)
+        }
+        selectedItems.any { !it.done && it.start >= nightStart }
     }
     val showEvening = eveningOverride == true
     val count = if (showEvening) 10 else 8
@@ -466,9 +484,7 @@ private fun WeekGridStage(
                     val date = monday.plusDays(d.toLong())
                     val isSelected = date == selectedDate
                     val isToday = date == today
-                    val dayItems = remember(items, date, termMonday) {
-                        Schedule.on(items, date, termMonday)
-                    }
+                    val dayItems = weekItems[d]
 
                     Column(
                         modifier = Modifier
@@ -570,9 +586,6 @@ private fun WeekGridStage(
                             .height(totalH)
                     ) {
                         // 1. Custom Canvas: column tint & whisper-faint architectural hairlines
-                        val selectedDayIndex = (0 until 7).firstOrNull {
-                            monday.plusDays(it.toLong()) == selectedDate
-                        } ?: -1
                         val baseOutline = cs.outlineVariant
                         val vLineColor = baseOutline.copy(alpha = if (ext.isDark) 0.11f else 0.14f)
                         val hLineColor = baseOutline.copy(alpha = if (ext.isDark) 0.16f else 0.21f)
@@ -677,8 +690,8 @@ private fun WeekGridStage(
                         ) {
                             for (d in 0 until 7) {
                                 val date = monday.plusDays(d.toLong())
-                                val dayItems = remember(items, date, termMonday, showEvening) {
-                                    Schedule.on(items, date, termMonday).filter { item ->
+                                val dayItems = remember(weekItems, d, showEvening, nightStart, starts, ends, count) {
+                                    weekItems[d].filter { item ->
                                         (showEvening || item.start < nightStart) &&
                                             YIFormat.minutePosition(item.start, starts, ends) < count
                                     }
@@ -1000,8 +1013,13 @@ private fun DayTimelineStage(
     val today = remember(zone) { LocalDate.now(zone) }
     val nowZdt = ZonedDateTime.now(zone)
     val nowMin = nowZdt.hour * 60 + nowZdt.minute
-    val dayItems = remember(items, selectedDate, termMonday) {
-        Schedule.on(items, selectedDate, termMonday)
+    val weekItems = rememberWeekItems(items, monday, termMonday)
+    val dayItems = remember(weekItems, items, monday, selectedDate, termMonday) {
+        val selectedIndex = (0 until 7).firstOrNull {
+            monday.plusDays(it.toLong()) == selectedDate
+        }
+        if (selectedIndex != null) weekItems[selectedIndex]
+        else Schedule.on(items, selectedDate, termMonday)
     }
     var dragAccum by remember { mutableFloatStateOf(0f) }
 
@@ -1038,9 +1056,7 @@ private fun DayTimelineStage(
                     val date = monday.plusDays(d.toLong())
                     val active = date == selectedDate
                     val isToday = date == today
-                    val listForDay = remember(items, date, termMonday) {
-                        Schedule.on(items, date, termMonday)
-                    }
+                    val listForDay = weekItems[d]
                     Column(
                         modifier = Modifier
                             .weight(1f)
