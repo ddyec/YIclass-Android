@@ -8,8 +8,44 @@ import java.net.*;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
 
 public final class AssistantClient {
+  @FunctionalInterface
+  interface ConnectionFactory {
+    HttpURLConnection open(String url) throws IOException;
+  }
+
+  private final ConnectionFactory connectionFactory;
+  private final AtomicReference<HttpURLConnection> activeConnection = new AtomicReference<>();
+  private volatile boolean cancelled = false;
+
+  public AssistantClient() {
+    this(url -> (HttpURLConnection) URI.create(url).toURL().openConnection());
+  }
+
+  AssistantClient(ConnectionFactory connectionFactory) {
+    this.connectionFactory = connectionFactory;
+  }
+
+  public void cancel() {
+    cancelled = true;
+    HttpURLConnection connection = activeConnection.getAndSet(null);
+    if (connection != null) {
+      connection.disconnect();
+    }
+  }
+
+  public boolean isCancelled() {
+    return cancelled;
+  }
+
+  private void checkCancelled() throws IOException {
+    if (cancelled || Thread.currentThread().isInterrupted()) {
+      throw new IOException("请求已取消");
+    }
+  }
+
   public record Turn(String role, String content) {}
 
   public record Attachment(
@@ -120,20 +156,24 @@ public final class AssistantClient {
     messages.add(user);
     body.add("messages", messages);
 
-    HttpURLConnection connection = (HttpURLConnection) URI.create(url).toURL().openConnection();
-    connection.setInstanceFollowRedirects(true);
-    connection.setConnectTimeout(20000);
-    connection.setReadTimeout(90000);
-    connection.setRequestMethod("POST");
-    connection.setDoOutput(true);
-    connection.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-    connection.setRequestProperty("Accept", "application/json");
-    connection.setRequestProperty("Authorization", "Bearer " + key.trim());
+    checkCancelled();
+    HttpURLConnection connection = connectionFactory.open(url);
+    activeConnection.set(connection);
     try {
+      checkCancelled();
+      connection.setInstanceFollowRedirects(true);
+      connection.setConnectTimeout(20000);
+      connection.setReadTimeout(90000);
+      connection.setRequestMethod("POST");
+      connection.setDoOutput(true);
+      connection.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+      connection.setRequestProperty("Accept", "application/json");
+      connection.setRequestProperty("Authorization", "Bearer " + key.trim());
       try (OutputStream out = connection.getOutputStream()) {
         out.write(Store.JSON.toJson(body).getBytes(StandardCharsets.UTF_8));
       }
       int code = connection.getResponseCode();
+      checkCancelled();
       if (code != 200) {
         String errBody = "";
         try {
@@ -153,6 +193,7 @@ public final class AssistantClient {
                         : "AI 服务返回 HTTP " + code + (detail.isEmpty() ? "" : "：" + detail));
       }
       String text = readBounded(connection.getInputStream(), 2 * 1024 * 1024);
+      checkCancelled();
       JsonObject response = JsonParser.parseString(text).getAsJsonObject();
       JsonObject choice = response.getAsJsonArray("choices").get(0).getAsJsonObject();
       String rawContent = choice.getAsJsonObject("message").get("content").getAsString();
@@ -163,6 +204,7 @@ public final class AssistantClient {
       plan.preview(snapshot.items(), settings.term());
       return plan;
     } finally {
+      activeConnection.compareAndSet(connection, null);
       connection.disconnect();
     }
   }

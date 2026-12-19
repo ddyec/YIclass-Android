@@ -72,7 +72,9 @@ import java.time.ZoneId
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.Executors
+import java.util.concurrent.Future
 import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.atomic.AtomicReference
 
 sealed interface ActiveSheet {
     data object None : ActiveSheet
@@ -100,9 +102,13 @@ data class ReviewPrompt(
 
 class MainActivity : AppCompatActivity() {
     internal val worker = Executors.newSingleThreadExecutor()
+    internal val aiExecutor = Executors.newFixedThreadPool(2) { r ->
+        Thread(r, "yiclass-ai").apply { isDaemon = true }
+    }
     internal val storageExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "yiclass-storage").apply { isDaemon = true }
     }
+    internal var assistantClientFactory: () -> AssistantClient = { AssistantClient() }
     internal lateinit var store: Store
     internal lateinit var settings: Settings
     private lateinit var historyStore: AssistantHistoryStore
@@ -154,15 +160,18 @@ class MainActivity : AppCompatActivity() {
 
     // Dialog / Snackbar state
     private var loadingMessageState by mutableStateOf<String?>(null)
-    private var errorMessageState by mutableStateOf<String?>(null)
+    internal var errorMessageState by mutableStateOf<String?>(null)
     private var reviewPromptState by mutableStateOf<ReviewPrompt?>(null)
     private var snackbarMessageState by mutableStateOf<String?>(null)
 
     // AI Assistant reactive state
     internal var conversationState by mutableStateOf(AssistantHistoryStore.Conversation())
     private var messagesVersion by mutableIntStateOf(0)
-    private var assistantBusyState by mutableStateOf(false)
+    internal var assistantBusyState by mutableStateOf(false)
+    @Volatile
     private var activeRequestId = ""
+    private val activeAiClient = AtomicReference<AssistantClient?>(null)
+    private val activeAiFuture = AtomicReference<Future<*>?>(null)
     private var pendingAttachmentState by mutableStateOf<AssistantClient.Attachment?>(null)
     private var pendingThumbState by mutableStateOf<Bitmap?>(null)
     internal var lastUndoSnapshot: List<Item>? = null
@@ -243,6 +252,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        cancelAssistantRequest()
+        aiExecutor.shutdownNow()
         worker.shutdown()
         if (::store.isInitialized) {
             val db = store
@@ -254,6 +265,24 @@ class MainActivity : AppCompatActivity() {
         }
         storageExecutor.shutdown()
         super.onDestroy()
+    }
+
+    private fun submitAiTask(task: () -> Unit): Future<*>? {
+        if (aiExecutor.isShutdown) return null
+        return try {
+            aiExecutor.submit(task)
+        } catch (_: RejectedExecutionException) {
+            null
+        }
+    }
+
+    private fun cancelAiHandle(client: AssistantClient?, future: Future<*>?) {
+        future?.cancel(true)
+        if (client != null) {
+            Thread({ runCatching { client.cancel() } }, "yiclass-ai-cancel").apply {
+                isDaemon = true
+            }.start()
+        }
     }
 
     private fun runOnStorage(task: () -> Unit) {
@@ -1242,14 +1271,17 @@ class MainActivity : AppCompatActivity() {
         pendingThumbState = null
     }
 
-    private fun cancelAssistantRequest() {
-        if (!assistantBusyState) return
+    internal fun cancelAssistantRequest() {
+        val client = activeAiClient.getAndSet(null)
+        val future = activeAiFuture.getAndSet(null)
+        val wasBusy = assistantBusyState
         activeRequestId = ""
         assistantBusyState = false
-        if (conversationState.messages.isNotEmpty() && conversationState.messages.last().role == "user") {
+        if (wasBusy && conversationState.messages.isNotEmpty() && conversationState.messages.last().role == "user") {
             conversationState.messages.removeAt(conversationState.messages.lastIndex)
             messagesVersion++
         }
+        cancelAiHandle(client, future)
     }
 
     private fun undoLastAssistantChange() {
@@ -1273,7 +1305,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun sendAssistantPrompt(typed: String) {
+    internal fun sendAssistantPrompt(typed: String) {
         if (assistantBusyState) return
         val attachment = pendingAttachmentState
         if (typed.isEmpty() && attachment == null) return
@@ -1345,10 +1377,13 @@ class MainActivity : AppCompatActivity() {
                 clearPendingAttachment()
                 messagesVersion++
 
-                runOnWorker {
+                val client = assistantClientFactory()
+                activeAiClient.set(client)
+                val futureRef = AtomicReference<Future<*>?>(null)
+                val future = submitAiTask {
                     try {
-                        val plan = AssistantClient().propose(question, attachment, base, settings, key, historyCopy)
-                        if (reqId != activeRequestId) return@runOnWorker
+                        val plan = client.propose(question, attachment, base, settings, key, historyCopy)
+                        if (reqId != activeRequestId || isDestroyed) return@submitAiTask
                         val next = plan.preview(base.items(), LocalDate.parse(term))
                         val summaryLines = plan.summarize(base.items(), next)
                         val conflicts = Schedule.conflicts(next, LocalDate.parse(term))
@@ -1356,6 +1391,8 @@ class MainActivity : AppCompatActivity() {
                         val finishOnUi: (StorageState?) -> Unit = { updatedState ->
                             postToUi {
                                 if (reqId != activeRequestId) return@postToUi
+                                activeAiClient.compareAndSet(client, null)
+                                futureRef.get()?.let { activeAiFuture.compareAndSet(it, null) }
                                 assistantBusyState = false
                                 activeRequestId = ""
                                 if (updatedState != null) applyStorageState(updatedState)
@@ -1377,7 +1414,7 @@ class MainActivity : AppCompatActivity() {
                         if (changed) {
                             runOnStorage {
                                 try {
-                                    if (reqId != activeRequestId) return@runOnStorage
+                                    if (reqId != activeRequestId || isDestroyed) return@runOnStorage
                                     historyStore.recordRevision(display, base.items())
                                     store.replace(base.revision(), next)
                                     writeLocalScheduleJson(next)
@@ -1387,6 +1424,8 @@ class MainActivity : AppCompatActivity() {
                                 } catch (e: Exception) {
                                     postToUi {
                                         if (reqId != activeRequestId) return@postToUi
+                                        activeAiClient.compareAndSet(client, null)
+                                        futureRef.get()?.let { activeAiFuture.compareAndSet(it, null) }
                                         assistantBusyState = false
                                         activeRequestId = ""
                                         if (conversationState.messages.isNotEmpty() && conversationState.messages.last().role == "user") {
@@ -1403,6 +1442,8 @@ class MainActivity : AppCompatActivity() {
                     } catch (e: Exception) {
                         postToUi {
                             if (reqId != activeRequestId) return@postToUi
+                            activeAiClient.compareAndSet(client, null)
+                            futureRef.get()?.let { activeAiFuture.compareAndSet(it, null) }
                             assistantBusyState = false
                             activeRequestId = ""
                             if (conversationState.messages.isNotEmpty() && conversationState.messages.last().role == "user") {
@@ -1411,6 +1452,28 @@ class MainActivity : AppCompatActivity() {
                             messagesVersion++
                             errorMessageState = e.message ?: "请求失败，请检查网络与 API Key"
                         }
+                    } finally {
+                        activeAiClient.compareAndSet(client, null)
+                        futureRef.get()?.let { activeAiFuture.compareAndSet(it, null) }
+                    }
+                }
+                if (future != null) {
+                    futureRef.set(future)
+                    activeAiFuture.set(future)
+                    if (reqId != activeRequestId || isDestroyed) {
+                        activeAiClient.compareAndSet(client, null)
+                        activeAiFuture.compareAndSet(future, null)
+                        cancelAiHandle(client, future)
+                    }
+                } else {
+                    activeAiClient.compareAndSet(client, null)
+                    if (reqId == activeRequestId) {
+                        assistantBusyState = false
+                        activeRequestId = ""
+                        if (conversationState.messages.isNotEmpty() && conversationState.messages.last().role == "user") {
+                            conversationState.messages.removeAt(conversationState.messages.lastIndex)
+                        }
+                        messagesVersion++
                     }
                 }
             }
