@@ -151,4 +151,74 @@ public class ScheduleTest {
     p.operations.add(o);
     p.preview(List.of(), term);
   }
+
+  @Test
+  public void itemSanitizeAndValidateRejectsSymbolOnlyTitlesAndPreservesMixedText() {
+    for (String bad : List.of("\u2605", "\uFEFF", " \u2605\u25C6\uFEFF ")) {
+      Item i = item("1-16", 510, 555);
+      i.title = bad;
+      assertThrows(IllegalArgumentException.class, i::validate);
+    }
+
+    Item mixed = item("1-16", 510, 555);
+    mixed.title = " \u2605 高等数学 ";
+    mixed.location = " \u25C6 致明楼_501 ";
+    mixed.teacher = "\uFEFF 张老师 ";
+    mixed.notes = " \u2606 带教材 ";
+    mixed.validate();
+    assertEquals("高等数学", mixed.title);
+    assertEquals("致明楼_501", mixed.location);
+    assertEquals("张老师", mixed.teacher);
+    assertEquals("带教材", mixed.notes);
+  }
+
+  @Test
+  public void planPreviewRejectsSymbolOnlyTitlesAcrossDirectAddAndUpdate() {
+    // Direct items payload with U+2605
+    Plan directStar = new Plan();
+    Item starItem = item("1-16", 510, 555);
+    starItem.title = "\u2605";
+    directStar.items = List.of(starItem);
+    assertThrows(IllegalArgumentException.class, () -> directStar.preview(List.of(), term));
+
+    // Direct items payload with U+FEFF
+    Plan directBom = new Plan();
+    Item bomItem = item("1-16", 510, 555);
+    bomItem.title = "\uFEFF";
+    directBom.items = List.of(bomItem);
+    assertThrows(IllegalArgumentException.class, () -> directBom.preview(List.of(), term));
+
+    // Add operation with symbol-only title
+    Plan addPlan = new Plan();
+    Plan.Operation addOp = new Plan.Operation();
+    addOp.action = "add";
+    addOp.item = item("1-16", 510, 555);
+    addOp.item.title = "\u2605";
+    addPlan.operations.add(addOp);
+    assertThrows(IllegalArgumentException.class, () -> addPlan.preview(List.of(), term));
+
+    // Update operation with symbol-only title
+    Item base = item("1-16", 510, 555);
+    Plan updatePlan = new Plan();
+    Plan.Operation updateOp = new Plan.Operation();
+    updateOp.action = "update";
+    updateOp.id = base.id;
+    updateOp.item = item("1-16", 510, 555);
+    updateOp.item.title = "\uFEFF";
+    updatePlan.operations.add(updateOp);
+    assertThrows(IllegalArgumentException.class, () -> updatePlan.preview(List.of(base), term));
+
+    // Mixed decorative symbol + normal text is normalized cleanly
+    Plan mixedPlan = new Plan();
+    Plan.Operation mixedOp = new Plan.Operation();
+    mixedOp.action = "add";
+    mixedOp.item = item("1-16", 510, 555);
+    mixedOp.item.title = "★ 高等数学";
+    mixedOp.item.location = "◆ 致明楼_201";
+    mixedPlan.operations.add(mixedOp);
+    List<Item> result = mixedPlan.preview(List.of(), term);
+    assertEquals(1, result.size());
+    assertEquals("高等数学", result.get(0).title);
+    assertEquals("致明楼_201", result.get(0).location);
+  }
 }

@@ -722,10 +722,10 @@ fun CourseEditorSheetContent(
         onClick = {
             try {
                 val out = Store.JSON.fromJson(Store.JSON.toJson(initDraft), Item::class.java)
-                out.title = title.trim()
-                out.location = location.trim()
-                out.teacher = teacher.trim()
-                out.notes = notes.trim()
+                out.title = title
+                out.location = location
+                out.teacher = teacher
+                out.notes = notes
                 out.type = if (typeIdx == 0) "COURSE" else "EVENT"
                 out.date = dateStr.trim()
                 out.day = dayIdx + 1
@@ -740,6 +740,7 @@ fun CourseEditorSheetContent(
                 if (out.date.isNotEmpty()) {
                     out.day = LocalDate.parse(out.date).dayOfWeek.value
                 }
+                out.sanitize()
                 out.validate()
                 onSave(out)
             } catch (e: Exception) {
