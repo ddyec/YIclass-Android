@@ -3,7 +3,6 @@ package com.ddyec.yiclass.ui.agenda
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -16,20 +15,24 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.hideFromAccessibility
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
 import com.ddyec.yiclass.R
 import com.ddyec.yiclass.core.Item
 import com.ddyec.yiclass.core.Schedule
@@ -245,7 +248,7 @@ fun AgendaScreen(
 }
 
 @Composable
-private fun FocusProgressCard(
+internal fun FocusProgressCard(
     total: Int,
     completed: Int,
     nextEvent: Item?,
@@ -253,12 +256,14 @@ private fun FocusProgressCard(
 ) {
     val cs = MaterialTheme.colorScheme
     val ext = LocalYIColors.current
-    val ratio = if (total == 0) 0f else completed.toFloat() / total.toFloat()
-    val animatedSweep by animateFloatAsState(
-        targetValue = (ratio * 360f).coerceIn(0f, 360f),
+    val ratio = if (total == 0) 0f else (completed.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+    val animatedProgress by animateFloatAsState(
+        targetValue = ratio,
         animationSpec = YIMotion.expressiveSpring(),
-        label = "ringSweep"
+        label = "ringProgress"
     )
+    val percent = (ratio * 100f).roundToInt()
+    val progressDescription = "日程完成进度：已完成 $completed 项，共 $total 项，完成率 $percent%"
     val shape = RoundedCornerShape(22.dp)
 
     Box(
@@ -277,38 +282,28 @@ private fun FocusProgressCard(
             .padding(18.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            // Animated Circular Progress Ring drawn via Canvas
+            // Material 3 CircularProgressIndicator wrapped in a single merged semantic container
             Box(
-                modifier = Modifier.size(62.dp),
+                modifier = Modifier
+                    .size(62.dp)
+                    .semantics(mergeDescendants = true) {
+                        contentDescription = progressDescription
+                        progressBarRangeInfo = ProgressBarRangeInfo(ratio, 0f..1f)
+                    },
                 contentAlignment = Alignment.Center
             ) {
                 val trackColor = cs.primary.copy(alpha = if (ext.isDark) 0.20f else 0.14f)
-                val arcColor = cs.primary
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val strokePx = 6.dp.toPx()
-                    val inset = strokePx / 2f
-                    val arcSize = Size(size.width - strokePx, size.height - strokePx)
-                    drawArc(
-                        color = trackColor,
-                        startAngle = 0f,
-                        sweepAngle = 360f,
-                        useCenter = false,
-                        topLeft = Offset(inset, inset),
-                        size = arcSize,
-                        style = Stroke(width = strokePx, cap = StrokeCap.Round)
-                    )
-                    if (animatedSweep > 0.5f) {
-                        drawArc(
-                            color = arcColor,
-                            startAngle = -90f,
-                            sweepAngle = animatedSweep,
-                            useCenter = false,
-                            topLeft = Offset(inset, inset),
-                            size = arcSize,
-                            style = Stroke(width = strokePx, cap = StrokeCap.Round)
-                        )
-                    }
-                }
+                CircularProgressIndicator(
+                    progress = { animatedProgress.coerceIn(0f, 1f) },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clearAndSetSemantics { hideFromAccessibility() },
+                    color = cs.primary,
+                    trackColor = trackColor,
+                    strokeWidth = 6.dp,
+                    strokeCap = StrokeCap.Round,
+                    gapSize = 0.dp
+                )
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
                         text = "$completed/$total",

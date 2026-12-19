@@ -2,6 +2,7 @@ package com.ddyec.yiclass.importer;
 
 import android.content.Context;
 import android.net.Uri;
+import com.ddyec.yiclass.core.Item;
 import com.ddyec.yiclass.core.PdfTableParser;
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader;
 import com.tom_roush.pdfbox.pdmodel.PDDocument;
@@ -89,6 +90,61 @@ public final class PdfImporter {
       }
       return text;
     }
+  }
+
+  public record PageContent(List<String> pageTexts, List<Item> parsedItems) {}
+
+  private static final int MAX_PAGE_TEXT_CHARS = 18_000;
+
+  public PageContent extractStructuredPages(Context context, File pdfFile) throws IOException {
+    if (pdfFile == null || !pdfFile.isFile()) throw new IOException("无法打开文件");
+    if (pdfFile.length() > 20L * 1024L * 1024L) throw new IOException("PDF 超过20MB，请精简后重试");
+    ensurePdfBoxInitialized(context);
+    List<String> pageTexts = new ArrayList<>();
+    List<PdfTableParser.Glyph> glyphs = new ArrayList<>();
+    try (PDDocument document = PDDocument.load(pdfFile)) {
+      int pageCount = document.getNumberOfPages();
+      if (pageCount > 40) throw new IOException("最多支持40页 PDF");
+      for (int page = 1; page <= pageCount; page++) {
+        BoundedTrimWriter writer = new BoundedTrimWriter(MAX_PAGE_TEXT_CHARS);
+        BoundedPdfTextStripper stripper =
+            new BoundedPdfTextStripper(MAX_EXTRACT_GLYPHS, writer);
+        stripper.setStartPage(page);
+        stripper.setEndPage(page);
+        try {
+          stripper.writeText(document, writer);
+        } catch (ExtractionLimitReachedException ignored) {
+          // Stop cleanly if a single page hits character or glyph bounds.
+        }
+        pageTexts.add(writer.getTrimmedText());
+      }
+      try {
+        new PDFTextStripper() {
+          @Override
+          protected void processTextPosition(TextPosition t) {
+            if (glyphs.size() > MAX_EXTRACT_GLYPHS) {
+              throw new ExtractionLimitReachedException();
+            }
+            glyphs.add(
+                new PdfTableParser.Glyph(
+                    getCurrentPageNo(), t.getXDirAdj(), t.getYDirAdj(), t.getUnicode()));
+          }
+        }.getText(document);
+      } catch (ExtractionLimitReachedException ignored) {
+        // Skip structured table parsing if document exceeds glyph safety bound.
+        glyphs.clear();
+      }
+    }
+    List<Item> parsedItems = Collections.emptyList();
+    if (!glyphs.isEmpty()) {
+      try {
+        parsedItems = new PdfTableParser().parse(glyphs).items();
+      } catch (IllegalArgumentException ignored) {
+        // Non-timetable or image-only PDFs gracefully fall back to raw per-page text.
+      }
+    }
+    return new PageContent(
+        Collections.unmodifiableList(pageTexts), Collections.unmodifiableList(parsedItems));
   }
 
   private static final class ExtractionLimitReachedException extends RuntimeException {
