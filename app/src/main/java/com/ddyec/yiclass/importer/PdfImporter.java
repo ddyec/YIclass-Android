@@ -3,6 +3,7 @@ package com.ddyec.yiclass.importer;
 import android.content.Context;
 import android.net.Uri;
 import com.ddyec.yiclass.core.PdfTableParser;
+import com.tom_roush.pdfbox.android.PDFBoxResourceLoader;
 import com.tom_roush.pdfbox.pdmodel.PDDocument;
 import com.tom_roush.pdfbox.pdmodel.PDPage;
 import com.tom_roush.pdfbox.text.*;
@@ -12,6 +13,18 @@ import java.util.*;
 public final class PdfImporter {
   private static final int MAX_EXTRACT_GLYPHS = 300_000;
   private static final int MIN_EXTRACT_GLYPHS = 16_384;
+  private static final Object PDFBOX_LOCK = new Object();
+  private static volatile boolean pdfBoxInitialized = false;
+
+  private static void ensurePdfBoxInitialized(Context context) {
+    if (pdfBoxInitialized) return;
+    synchronized (PDFBOX_LOCK) {
+      if (!pdfBoxInitialized) {
+        PDFBoxResourceLoader.init(context.getApplicationContext());
+        pdfBoxInitialized = true;
+      }
+    }
+  }
 
   public PdfTableParser.Result read(Context context, Uri uri) throws IOException {
     byte[] data;
@@ -28,6 +41,7 @@ public final class PdfImporter {
     }
     if (data.length > 20 * 1024 * 1024) throw new IOException("PDF 超过20MB，请精简后重试");
     List<PdfTableParser.Glyph> glyphs = new ArrayList<>();
+    ensurePdfBoxInitialized(context);
     try (PDDocument document = PDDocument.load(data)) {
       if (document.getNumberOfPages() > 40) throw new IOException("最多支持40页 PDF");
       new PDFTextStripper() {
@@ -60,6 +74,7 @@ public final class PdfImporter {
     int maxGlyphs =
         (int) Math.min(MAX_EXTRACT_GLYPHS, Math.max((long) maxChars * 4L, MIN_EXTRACT_GLYPHS));
     BoundedTrimWriter writer = new BoundedTrimWriter(maxChars);
+    ensurePdfBoxInitialized(context);
     try (PDDocument document = PDDocument.load(data)) {
       if (document.getNumberOfPages() > 40) throw new IOException("最多支持40页 PDF");
       BoundedPdfTextStripper stripper = new BoundedPdfTextStripper(maxGlyphs, writer);

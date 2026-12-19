@@ -48,16 +48,25 @@ public final class AssistantHistoryStore {
     public List<Revision> revisions = new ArrayList<>();
   }
 
-  private final File file;
+  private final Context appContext;
+  private File file;
 
   public AssistantHistoryStore(Context context) {
-    this.file = new File(context.getApplicationContext().getFilesDir(), "assistant-history.json");
+    this.appContext = context.getApplicationContext();
+  }
+
+  private File historyFile() {
+    if (file == null) {
+      file = new File(appContext.getFilesDir(), "assistant-history.json");
+    }
+    return file;
   }
 
   public synchronized Archive load() {
-    if (!file.exists()) return new Archive();
+    File target = historyFile();
+    if (!target.exists()) return new Archive();
     try {
-      String raw = readUtf8(file);
+      String raw = readUtf8(target);
       Archive parsed = JSON.fromJson(raw, Archive.class);
       if (parsed == null) return new Archive();
       if (parsed.conversations == null) parsed.conversations = new ArrayList<>();
@@ -122,14 +131,15 @@ public final class AssistantHistoryStore {
 
   private void write(Archive archive) {
     try {
+      File target = historyFile();
       byte[] payload = JSON.toJson(archive).getBytes(StandardCharsets.UTF_8);
-      File tmp = new File(file.getParentFile(), file.getName() + ".tmp");
+      File tmp = new File(target.getParentFile(), target.getName() + ".tmp");
       try (FileOutputStream out = new FileOutputStream(tmp)) {
         out.write(payload);
         out.getFD().sync();
       }
-      if (!tmp.renameTo(file)) {
-        try (FileOutputStream out = new FileOutputStream(file)) {
+      if (!tmp.renameTo(target)) {
+        try (FileOutputStream out = new FileOutputStream(target)) {
           out.write(payload);
         }
         tmp.delete();

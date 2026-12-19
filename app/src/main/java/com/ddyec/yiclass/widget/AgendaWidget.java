@@ -12,8 +12,52 @@ import com.ddyec.yiclass.data.*;
 import com.ddyec.yiclass.ui.MainActivity;
 import java.time.*;
 import java.util.*;
+import java.util.concurrent.Executor;
+import java.util.concurrent.Executors;
 
 public class AgendaWidget extends AppWidgetProvider {
+  private static final Executor DEFAULT_EXECUTOR =
+      Executors.newSingleThreadExecutor(
+          r -> {
+            Thread t = new Thread(r, "agenda-widget");
+            t.setDaemon(true);
+            return t;
+          });
+  static volatile Executor widgetExecutor = DEFAULT_EXECUTOR;
+  static volatile Runnable onAsyncFinallyForTest;
+
+  static void resetExecutorForTest() {
+    widgetExecutor = DEFAULT_EXECUTOR;
+    onAsyncFinallyForTest = null;
+  }
+
+  private static void dispatchAsync(PendingResult pending, Runnable work) {
+    try {
+      widgetExecutor.execute(
+          () -> {
+            try {
+              work.run();
+            } finally {
+              if (pending != null) {
+                pending.finish();
+              }
+              Runnable hook = onAsyncFinallyForTest;
+              if (hook != null) {
+                hook.run();
+              }
+            }
+          });
+    } catch (RuntimeException e) {
+      if (pending != null) {
+        pending.finish();
+      }
+      Runnable hook = onAsyncFinallyForTest;
+      if (hook != null) {
+        hook.run();
+      }
+      throw e;
+    }
+  }
   private static final String[] DAYS = {"", "周一", "周二", "周三", "周四", "周五", "周六", "周日"};
   private static final int[] ROW_IDS = {
     R.id.widget_row_0,
@@ -81,15 +125,27 @@ public class AgendaWidget extends AppWidgetProvider {
 
   @Override
   public void onUpdate(Context c, AppWidgetManager manager, int[] ids) {
-    Settings settings = new Settings(c);
-    updateAt(c, manager, ids, ZonedDateTime.now(settings.zone()));
+    Context appContext = c.getApplicationContext();
+    PendingResult pending = goAsync();
+    dispatchAsync(
+        pending,
+        () -> {
+          Settings settings = new Settings(appContext);
+          updateAt(appContext, manager, ids, ZonedDateTime.now(settings.zone()));
+        });
   }
 
   @Override
   public void onAppWidgetOptionsChanged(
       Context c, AppWidgetManager manager, int appWidgetId, Bundle newOptions) {
-    Settings settings = new Settings(c);
-    updateAt(c, manager, new int[] {appWidgetId}, ZonedDateTime.now(settings.zone()));
+    Context appContext = c.getApplicationContext();
+    PendingResult pending = goAsync();
+    dispatchAsync(
+        pending,
+        () -> {
+          Settings settings = new Settings(appContext);
+          updateAt(appContext, manager, new int[] {appWidgetId}, ZonedDateTime.now(settings.zone()));
+        });
   }
 
   public static void updateAt(Context c, AppWidgetManager manager, int[] ids, ZonedDateTime now) {

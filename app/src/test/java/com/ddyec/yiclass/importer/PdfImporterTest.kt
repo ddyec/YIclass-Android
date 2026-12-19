@@ -2,6 +2,7 @@ package com.ddyec.yiclass.importer
 
 import android.content.Context
 import android.net.Uri
+import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
@@ -33,6 +34,7 @@ class PdfImporterTest {
     @Before
     fun setup() {
         context = RuntimeEnvironment.getApplication()
+        PDFBoxResourceLoader.init(context)
     }
 
     private fun createCompressedSinglePagePdf(lines: List<String>): File {
