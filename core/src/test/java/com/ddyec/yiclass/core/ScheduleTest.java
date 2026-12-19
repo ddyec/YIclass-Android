@@ -151,4 +151,22 @@ public class ScheduleTest {
     p.operations.add(o);
     p.preview(List.of(), term);
   }
+
+  @Test
+  public void rejectsEmptyItemsReplacementUnlessExplicitlyAllowed() {
+    Item base = item("1-16", 510, 555);
+    Plan p = new Plan();
+    p.items = new ArrayList<>();
+
+    assertTrue(p.isDestructiveClear(List.of(base)));
+    IllegalArgumentException ex =
+        assertThrows(IllegalArgumentException.class, () -> p.preview(List.of(base), term));
+    assertTrue(ex.getMessage().contains("空课表"));
+
+    List<Item> allowed = p.preview(List.of(base), term, true);
+    assertTrue(allowed.isEmpty());
+
+    assertFalse(p.isDestructiveClear(List.of()));
+    assertTrue(p.preview(List.of(), term).isEmpty());
+  }
 }
