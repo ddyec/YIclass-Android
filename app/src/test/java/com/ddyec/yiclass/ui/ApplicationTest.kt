@@ -5,6 +5,7 @@ import android.appwidget.AppWidgetManager
 import android.content.ContentProvider
 import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
 import android.database.Cursor
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -14,6 +15,8 @@ import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
+import android.os.BadParcelableException
+import android.os.Bundle
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
@@ -51,6 +54,7 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows
@@ -931,6 +935,108 @@ class ApplicationTest {
             }
         }
         oversizedFile.delete()
+    }
+
+    @Test
+    fun mainActivityGuardsCraftedAndMalformedDateIntentExtras() {
+        val settings = Settings(context)
+        val today = LocalDate.now(settings.zone())
+        val todayMonday = today.with(DayOfWeek.MONDAY)
+
+        // 1. Extreme positive year (overflows monday.plusDays(6) in ScheduleNavigatorRow if unguarded)
+        val maxYearIntent = Intent(context, MainActivity::class.java)
+            .putExtra("date", "+999999999-12-31")
+        ActivityScenario.launch<MainActivity>(maxYearIntent).use { scenario ->
+            composeRule.waitForIdle()
+            scenario.onActivity { a ->
+                assertEquals(today, a.selectedDateState)
+                assertEquals(todayMonday, a.mondayState)
+            }
+        }
+
+        // 2. Extreme negative year (can overflow with(DayOfWeek.MONDAY))
+        val minYearIntent = Intent(context, MainActivity::class.java)
+            .putExtra("date", "-999999999-01-01")
+        ActivityScenario.launch<MainActivity>(minYearIntent).use { scenario ->
+            composeRule.waitForIdle()
+            scenario.onActivity { a ->
+                assertEquals(today, a.selectedDateState)
+                assertEquals(todayMonday, a.mondayState)
+            }
+        }
+
+        // 3. Malformed date string
+        val malformedIntent = Intent(context, MainActivity::class.java)
+            .putExtra("date", "not-a-valid-date")
+        ActivityScenario.launch<MainActivity>(malformedIntent).use { scenario ->
+            composeRule.waitForIdle()
+            scenario.onActivity { a ->
+                assertEquals(today, a.selectedDateState)
+                assertEquals(todayMonday, a.mondayState)
+            }
+        }
+
+        // 4. Non-string "date" extra
+        val nonStringIntent = Intent(context, MainActivity::class.java)
+            .putExtra("date", 20261110)
+        ActivityScenario.launch<MainActivity>(nonStringIntent).use { scenario ->
+            composeRule.waitForIdle()
+            scenario.onActivity { a ->
+                assertEquals(today, a.selectedDateState)
+                assertEquals(todayMonday, a.mondayState)
+            }
+        }
+
+        // 5. Intent whose extras throw BadParcelableException on unparceling
+        val throwingIntent = object : Intent(context, MainActivity::class.java) {
+            override fun getStringExtra(name: String?): String? {
+                throw BadParcelableException("Simulated unparcel failure")
+            }
+        }
+        val controller = Robolectric.buildActivity(MainActivity::class.java, throwingIntent)
+        try {
+            controller.create().start().resume().visible()
+            composeRule.waitForIdle()
+            val activity = controller.get()
+            assertEquals(today, activity.selectedDateState)
+            assertEquals(todayMonday, activity.mondayState)
+        } finally {
+            controller.pause().stop().destroy()
+        }
+
+        // 6. Valid date from widgets/reminders still selects requested day
+        val validDate = LocalDate.of(2026, 11, 10)
+        val validIntent = Intent(context, MainActivity::class.java)
+            .putExtra("date", validDate.toString())
+        ActivityScenario.launch<MainActivity>(validIntent).use { scenario ->
+            composeRule.waitForIdle()
+            scenario.onActivity { a ->
+                assertEquals(validDate, a.selectedDateState)
+                assertEquals(validDate.with(DayOfWeek.MONDAY), a.mondayState)
+            }
+        }
+    }
+
+    @Test
+    fun mainActivityGuardsInvalidSavedInstanceStateDates() {
+        val settings = Settings(context)
+        val today = LocalDate.now(settings.zone())
+        val todayMonday = today.with(DayOfWeek.MONDAY)
+
+        val malformedState = Bundle().apply {
+            putString("selected", "+999999999-12-31")
+            putString("monday", "corrupted-monday")
+        }
+        val controller = Robolectric.buildActivity(MainActivity::class.java)
+        try {
+            controller.create(malformedState).start().resume().visible()
+            composeRule.waitForIdle()
+            val activity = controller.get()
+            assertEquals(today, activity.selectedDateState)
+            assertEquals(todayMonday, activity.mondayState)
+        } finally {
+            controller.pause().stop().destroy()
+        }
     }
 
     private fun copyScreenshotToDrawable(screenshotName: String, drawableName: String) {
