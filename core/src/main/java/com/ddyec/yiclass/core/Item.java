@@ -19,10 +19,18 @@ public final class Item {
   public boolean done = false;
   public Set<String> excludedDates = new HashSet<>();
 
+  public void sanitize() {
+    if (title != null) title = PdfTableParser.cleanSymbols(title).trim();
+    if (location != null) location = PdfTableParser.cleanSymbols(location).trim();
+    if (teacher != null) teacher = PdfTableParser.cleanSymbols(teacher).trim();
+    if (notes != null) notes = PdfTableParser.cleanSymbols(notes).trim();
+  }
+
   public void validate() {
+    sanitize();
     if (id == null || id.trim().isEmpty() || id.length() > MAX_ID_LENGTH)
       throw new IllegalArgumentException("课程 ID 无效或过长（最多" + MAX_ID_LENGTH + "字）");
-    if (title == null || title.trim().isEmpty() || title.length() > MAX_TITLE_LENGTH)
+    if (title == null || title.isEmpty() || title.length() > MAX_TITLE_LENGTH)
       throw new IllegalArgumentException("请填写课程或日程名称（最多" + MAX_TITLE_LENGTH + "字）");
     if (location == null || teacher == null || notes == null || excludedDates == null)
       throw new IllegalArgumentException("课程字段不完整");
