@@ -4,11 +4,15 @@ import android.content.Context;
 import android.net.Uri;
 import com.ddyec.yiclass.core.PdfTableParser;
 import com.tom_roush.pdfbox.pdmodel.PDDocument;
+import com.tom_roush.pdfbox.pdmodel.PDPage;
 import com.tom_roush.pdfbox.text.*;
 import java.io.*;
 import java.util.*;
 
 public final class PdfImporter {
+  private static final int MAX_EXTRACT_GLYPHS = 300_000;
+  private static final int MIN_EXTRACT_GLYPHS = 16_384;
+
   public PdfTableParser.Result read(Context context, Uri uri) throws IOException {
     byte[] data;
     try (InputStream in = context.getContentResolver().openInputStream(uri)) {
@@ -40,6 +44,7 @@ public final class PdfImporter {
   }
 
   public String extractText(Context context, Uri uri, int maxChars) throws IOException {
+    if (maxChars <= 0) return "";
     byte[] data;
     try (InputStream in = context.getContentResolver().openInputStream(uri)) {
       if (in == null) throw new IOException("无法打开文件");
@@ -52,12 +57,115 @@ public final class PdfImporter {
       }
       data = out.toByteArray();
     }
+    int maxGlyphs =
+        (int) Math.min(MAX_EXTRACT_GLYPHS, Math.max((long) maxChars * 4L, MIN_EXTRACT_GLYPHS));
+    BoundedTrimWriter writer = new BoundedTrimWriter(maxChars);
     try (PDDocument document = PDDocument.load(data)) {
       if (document.getNumberOfPages() > 40) throw new IOException("最多支持40页 PDF");
-      String text = new PDFTextStripper().getText(document);
-      if (text == null) return "";
-      text = text.trim();
-      return text.length() > maxChars ? text.substring(0, maxChars) : text;
+      BoundedPdfTextStripper stripper = new BoundedPdfTextStripper(maxGlyphs, writer);
+      try {
+        stripper.writeText(document, writer);
+      } catch (ExtractionLimitReachedException ignored) {
+        // Early stop triggered once character or glyph limit was reached.
+      }
+      String text = writer.getTrimmedText();
+      if (text.isEmpty() && stripper.isGlyphLimitReached()) {
+        throw new IOException("PDF 文字过多，请精简后重试");
+      }
+      return text;
+    }
+  }
+
+  private static final class ExtractionLimitReachedException extends RuntimeException {
+    @Override
+    public synchronized Throwable fillInStackTrace() {
+      return this;
+    }
+  }
+
+  private static final class BoundedTrimWriter extends Writer {
+    private final int maxChars;
+    private final StringBuilder buffer;
+    private boolean started;
+    private boolean limitReached;
+
+    BoundedTrimWriter(int maxChars) {
+      this.maxChars = maxChars;
+      this.buffer = new StringBuilder(Math.min(maxChars, 4096));
+    }
+
+    @Override
+    public void write(char[] cbuf, int off, int len) {
+      for (int i = off, end = off + len; i < end; i++) {
+        char c = cbuf[i];
+        if (!started) {
+          if (c <= ' ') continue;
+          started = true;
+        }
+        if (buffer.length() >= maxChars) {
+          limitReached = true;
+          throw new ExtractionLimitReachedException();
+        }
+        buffer.append(c);
+      }
+    }
+
+    @Override
+    public void flush() {}
+
+    @Override
+    public void close() {}
+
+    boolean isLimitReached() {
+      return limitReached;
+    }
+
+    String getTrimmedText() {
+      return buffer.toString().trim();
+    }
+  }
+
+  private static final class BoundedPdfTextStripper extends PDFTextStripper {
+    private final int maxGlyphs;
+    private final BoundedTrimWriter writer;
+    private int glyphCount;
+    private boolean glyphLimitReached;
+
+    BoundedPdfTextStripper(int maxGlyphs, BoundedTrimWriter writer) throws IOException {
+      this.maxGlyphs = maxGlyphs;
+      this.writer = writer;
+    }
+
+    @Override
+    protected void processTextPosition(TextPosition text) {
+      String unicode = text.getUnicode();
+      int weight = (unicode != null && unicode.length() > 1) ? unicode.length() : 1;
+      glyphCount += weight;
+      if (glyphCount > maxGlyphs) {
+        glyphLimitReached = true;
+        throw new ExtractionLimitReachedException();
+      }
+      super.processTextPosition(text);
+    }
+
+    @Override
+    public void processPage(PDPage page) throws IOException {
+      try {
+        super.processPage(page);
+      } catch (ExtractionLimitReachedException e) {
+        if (glyphLimitReached && !writer.isLimitReached()) {
+          try {
+            writePage();
+          } catch (ExtractionLimitReachedException ignored) {
+            // Bounded writer reached maxChars while flushing collected glyphs.
+          }
+        }
+        throw e;
+      }
+    }
+
+    boolean isGlyphLimitReached() {
+      return glyphLimitReached;
     }
   }
 }

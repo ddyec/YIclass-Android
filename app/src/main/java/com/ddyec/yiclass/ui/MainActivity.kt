@@ -1212,6 +1212,8 @@ class MainActivity : AppCompatActivity() {
                 }
             } catch (e: Exception) {
                 runOnUiThread { errorMessageState = e.message ?: "读取文件失败" }
+            } catch (_: OutOfMemoryError) {
+                runOnUiThread { errorMessageState = "文件内容过大，无法读取" }
             }
         }
     }
