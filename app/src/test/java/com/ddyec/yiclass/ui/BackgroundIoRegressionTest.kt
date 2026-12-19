@@ -64,8 +64,17 @@ class BackgroundIoRegressionTest {
 
     @Test
     fun applicationOnCreateSkipsPdfBoxAndPdfImporterInitializesLazily() {
-        // YIApplication.onCreate() has already run as part of Robolectric process startup.
-        // If PDFBoxResourceLoader.init() were called in YIApplication.onCreate(), isReady() would be true.
+        // Reset static PDFBox state so this test is isolated from earlier tests (e.g. PdfImporterTest)
+        // running in the same JVM fork, then re-verify YIApplication.onCreate() skips eager init.
+        val assetManagerField = PDFBoxResourceLoader::class.java.getDeclaredField("ASSET_MANAGER")
+        assetManagerField.isAccessible = true
+        assetManagerField.set(null, null)
+        val pdfBoxInitField = PdfImporter::class.java.getDeclaredField("pdfBoxInitialized")
+        pdfBoxInitField.isAccessible = true
+        pdfBoxInitField.setBoolean(null, false)
+
+        RuntimeEnvironment.getApplication().onCreate()
+
         assertFalse(
             "YIApplication.onCreate() must not eagerly initialize PDFBoxResourceLoader",
             PDFBoxResourceLoader.isReady()

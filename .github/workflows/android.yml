@@ -16,9 +16,32 @@ jobs:
           java-version: '21'
       - uses: android-actions/setup-android@v4
       - uses: gradle/actions/setup-gradle@v4
-      - name: Test, lint and build
-        run: ./gradlew :core:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease --no-daemon
+      - name: Test, lint and build debug
+        run: ./gradlew :core:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug --no-daemon
+      - name: Build signed release APK
+        id: build_release
+        if: >-
+          github.event_name != 'pull_request' &&
+          (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/'))
+        env:
+          YICLASS_KEYSTORE_BASE64: ${{ secrets.YICLASS_KEYSTORE_BASE64 }}
+          YICLASS_STORE_PASSWORD: ${{ secrets.YICLASS_STORE_PASSWORD }}
+          YICLASS_KEY_ALIAS: ${{ secrets.YICLASS_KEY_ALIAS }}
+          YICLASS_KEY_PASSWORD: ${{ secrets.YICLASS_KEY_PASSWORD }}
+        run: |
+          if [ -z "${YICLASS_KEYSTORE_BASE64}" ] || [ -z "${YICLASS_STORE_PASSWORD}" ] || [ -z "${YICLASS_KEY_ALIAS}" ] || [ -z "${YICLASS_KEY_PASSWORD}" ]; then
+            echo "Release signing secrets are not configured; skipping signed release APK build."
+            echo "signed=false" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          KEYSTORE_PATH="${RUNNER_TEMP}/yiclass-release.keystore"
+          trap 'rm -f "${KEYSTORE_PATH}"' EXIT
+          printf '%s' "${YICLASS_KEYSTORE_BASE64}" | base64 --decode > "${KEYSTORE_PATH}"
+          chmod 600 "${KEYSTORE_PATH}"
+          YICLASS_KEYSTORE="${KEYSTORE_PATH}" ./gradlew :app:assembleRelease --no-daemon
+          echo "signed=true" >> "${GITHUB_OUTPUT}"
       - uses: actions/upload-artifact@v4
+        if: steps.build_release.outputs.signed == 'true'
         with:
           name: YIClass-Android-release
           path: app/build/outputs/apk/release/*.apk

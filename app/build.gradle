@@ -25,22 +25,28 @@ android {
     buildFeatures {
         compose true
     }
+    def releaseKeystorePath = System.getenv('YICLASS_KEYSTORE')?.trim()
+    def releaseStorePassword = System.getenv('YICLASS_STORE_PASSWORD')
+    def releaseKeyAlias = System.getenv('YICLASS_KEY_ALIAS')?.trim()
+    def releaseKeyPassword = System.getenv('YICLASS_KEY_PASSWORD')
+    def releaseKeystoreFile = releaseKeystorePath ? new File(releaseKeystorePath) : null
+
     signingConfigs {
-        def stableKeystore = new File(System.getenv('YICLASS_KEYSTORE') ?: '/home/ubuntu/.android/yiclass.keystore')
-        if (stableKeystore.exists()) {
-            stable {
-                storeFile stableKeystore
-                storePassword System.getenv('YICLASS_STORE_PASSWORD') ?: 'android'
-                keyAlias System.getenv('YICLASS_KEY_ALIAS') ?: 'androiddebugkey'
-                keyPassword System.getenv('YICLASS_KEY_PASSWORD') ?: 'android'
+        release {
+            if (releaseKeystoreFile != null) {
+                storeFile releaseKeystoreFile
             }
+            storePassword releaseStorePassword
+            keyAlias releaseKeyAlias
+            keyPassword releaseKeyPassword
         }
     }
     buildTypes {
-        def chosenSigning = signingConfigs.findByName('stable') ?: signingConfigs.debug
-        debug { signingConfig chosenSigning }
+        debug {
+            signingConfig signingConfigs.debug
+        }
         release {
-            signingConfig chosenSigning
+            signingConfig signingConfigs.release
             minifyEnabled true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
@@ -80,4 +86,45 @@ dependencies {
     testImplementation 'androidx.compose.ui:ui-test-junit4'
     androidTestImplementation 'androidx.test.ext:junit:1.2.1'
     androidTestImplementation 'androidx.test:runner:1.6.2'
+}
+
+def releaseSigningTaskNames = [
+    'validateSigningRelease',
+    'packageRelease',
+    'assembleRelease',
+    'bundleRelease',
+    'signReleaseBundle',
+] as Set
+
+gradle.taskGraph.whenReady { taskGraph ->
+    def requiresReleaseSigning = taskGraph.allTasks.any { task ->
+        task.project == project && releaseSigningTaskNames.contains(task.name)
+    }
+    if (!requiresReleaseSigning) {
+        return
+    }
+
+    def keystorePath = System.getenv('YICLASS_KEYSTORE')?.trim()
+    def storePassword = System.getenv('YICLASS_STORE_PASSWORD')
+    def keyAlias = System.getenv('YICLASS_KEY_ALIAS')?.trim()
+    def keyPassword = System.getenv('YICLASS_KEY_PASSWORD')
+
+    def missingVars = []
+    if (!keystorePath) missingVars << 'YICLASS_KEYSTORE'
+    if (!storePassword) missingVars << 'YICLASS_STORE_PASSWORD'
+    if (!keyAlias) missingVars << 'YICLASS_KEY_ALIAS'
+    if (!keyPassword) missingVars << 'YICLASS_KEY_PASSWORD'
+
+    if (!missingVars.isEmpty()) {
+        throw new GradleException(
+            "Release signing requires explicit credentials. Missing environment variable(s): ${missingVars.join(', ')}."
+        )
+    }
+
+    def keystoreFile = new File(keystorePath)
+    if (!keystoreFile.isFile() || !keystoreFile.canRead()) {
+        throw new GradleException(
+            "Release signing keystore file does not exist or is not readable: ${keystoreFile.path}"
+        )
+    }
 }
