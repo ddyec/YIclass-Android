@@ -54,6 +54,15 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.ZoneOffset
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 private val COURSE_COLOR_NAMES = listOf("玫瑰", "鸢尾", "翡翠", "琥珀", "紫藤", "霁蓝")
 
@@ -1387,54 +1396,158 @@ fun PdfImportReviewSheetContent(
     TextButton(onClick = onCancel, modifier = Modifier.fillMaxWidth()) { Text("取消") }
 }
 
+private class PdfReaderSession(
+    private val renderer: PdfRenderer,
+    private val fd: ParcelFileDescriptor,
+    private val temp: File
+) {
+    private val mutex = Mutex()
+
+    @Volatile
+    private var closed = false
+
+    val pageCount: Int = renderer.pageCount
+
+    suspend fun renderPage(pageIdx: Int): Bitmap? = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            if (closed || !isActive) return@withContext null
+            val safeIdx = pageIdx.coerceIn(0, (pageCount - 1).coerceAtLeast(0))
+            var bmp: Bitmap? = null
+            try {
+                renderer.openPage(safeIdx).use { p ->
+                    val scale = minOf(1400f / p.width, 2000f / p.height)
+                    bmp = Bitmap.createBitmap(
+                        (p.width * scale).toInt().coerceAtLeast(1),
+                        (p.height * scale).toInt().coerceAtLeast(1),
+                        Bitmap.Config.ARGB_8888
+                    )
+                    bmp!!.eraseColor(AndroidColor.WHITE)
+                    p.render(bmp!!, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                }
+                if (closed || !isActive) {
+                    bmp?.recycle()
+                    null
+                } else {
+                    bmp
+                }
+            } catch (e: CancellationException) {
+                bmp?.recycle()
+                throw e
+            } catch (t: Throwable) {
+                bmp?.recycle()
+                throw t
+            }
+        }
+    }
+
+    suspend fun close() {
+        withContext(NonCancellable + Dispatchers.IO) {
+            mutex.withLock {
+                if (closed) return@withLock
+                closed = true
+                runCatching { renderer.close() }
+                runCatching { fd.close() }
+                runCatching { temp.delete() }
+            }
+        }
+    }
+}
+
 @Composable
 fun PdfReaderSheetContent(uri: Uri, onClose: () -> Unit, onError: (String) -> Unit) {
     val context = LocalContext.current
     val cs = MaterialTheme.colorScheme
-    var pageIdx by remember { mutableIntStateOf(0) }
-    var pageCount by remember { mutableIntStateOf(0) }
-    var bitmap by remember { mutableStateOf<Bitmap?>(null) }
+    val currentOnError by rememberUpdatedState(onError)
+    var pageIdx by remember(uri) { mutableIntStateOf(0) }
+    var pageCount by remember(uri) { mutableIntStateOf(0) }
+    var session by remember(uri) { mutableStateOf<PdfReaderSession?>(null) }
+    var bitmap by remember(uri) { mutableStateOf<Bitmap?>(null) }
+    var isLoading by remember(uri) { mutableStateOf(true) }
 
-    DisposableEffect(uri, pageIdx) {
-        var renderer: PdfRenderer? = null
-        var fd: ParcelFileDescriptor? = null
-        var temp: File? = null
-        try {
-            temp = File.createTempFile("preview-", ".pdf", context.cacheDir)
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                FileOutputStream(temp).use { out ->
-                    val buf = ByteArray(8192)
-                    var n: Int
-                    var total = 0
-                    while (input.read(buf).also { n = it } != -1) {
-                        total += n
-                        if (total > 20 * 1024 * 1024) throw IOException("PDF 超过 20MB")
-                        out.write(buf, 0, n)
-                    }
-                }
-            } ?: throw IOException("无法打开 PDF")
-            fd = ParcelFileDescriptor.open(temp, ParcelFileDescriptor.MODE_READ_ONLY)
-            renderer = PdfRenderer(fd)
-            pageCount = renderer.pageCount
-            val safeIdx = pageIdx.coerceIn(0, (pageCount - 1).coerceAtLeast(0))
-            renderer.openPage(safeIdx).use { p ->
-                val scale = minOf(1400f / p.width, 2000f / p.height)
-                val bmp = Bitmap.createBitmap(
-                    (p.width * scale).toInt().coerceAtLeast(1),
-                    (p.height * scale).toInt().coerceAtLeast(1),
-                    Bitmap.Config.ARGB_8888
-                )
-                bmp.eraseColor(AndroidColor.WHITE)
-                p.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                bitmap = bmp
-            }
-        } catch (e: Exception) {
-            onError(e.message ?: "无法预览 PDF")
-        }
+    DisposableEffect(bitmap) {
+        val currentBitmap = bitmap
         onDispose {
-            runCatching { renderer?.close() }
-            runCatching { fd?.close() }
-            runCatching { temp?.delete() }
+            if (currentBitmap != null && !currentBitmap.isRecycled) {
+                currentBitmap.recycle()
+            }
+        }
+    }
+
+    LaunchedEffect(uri) {
+        isLoading = true
+        var openedSession: PdfReaderSession? = null
+        try {
+            withContext(Dispatchers.IO) {
+                var temp: File? = null
+                var fd: ParcelFileDescriptor? = null
+                var renderer: PdfRenderer? = null
+                try {
+                    temp = File.createTempFile("preview-", ".pdf", context.cacheDir)
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        FileOutputStream(temp).use { out ->
+                            val buf = ByteArray(8192)
+                            var n: Int
+                            var total = 0
+                            while (input.read(buf).also { n = it } != -1) {
+                                ensureActive()
+                                total += n
+                                if (total > 20 * 1024 * 1024) throw IOException("PDF 超过 20MB")
+                                out.write(buf, 0, n)
+                            }
+                        }
+                    } ?: throw IOException("无法打开 PDF")
+                    ensureActive()
+                    fd = ParcelFileDescriptor.open(temp, ParcelFileDescriptor.MODE_READ_ONLY)
+                    renderer = PdfRenderer(fd)
+                    if (renderer.pageCount <= 0) throw IOException("无法预览 PDF")
+                    openedSession = PdfReaderSession(renderer, fd, temp)
+                } catch (t: Throwable) {
+                    runCatching { renderer?.close() }
+                    runCatching { fd?.close() }
+                    runCatching { temp?.delete() }
+                    throw t
+                }
+            }
+            val active = openedSession ?: return@LaunchedEffect
+            ensureActive()
+            pageCount = active.pageCount
+            session = active
+            awaitCancellation()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            isLoading = false
+            currentOnError(e.message ?: "无法预览 PDF")
+        } finally {
+            if (session === openedSession) {
+                session = null
+            }
+            openedSession?.close()
+        }
+    }
+
+    LaunchedEffect(session, pageIdx) {
+        val activeSession = session ?: return@LaunchedEffect
+        isLoading = true
+        try {
+            val rendered = activeSession.renderPage(pageIdx)
+            if (rendered != null) {
+                if (isActive) {
+                    bitmap = rendered
+                } else {
+                    rendered.recycle()
+                }
+            }
+            if (isActive) {
+                isLoading = false
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (isActive) {
+                isLoading = false
+            }
+            currentOnError(e.message ?: "无法预览 PDF")
         }
     }
 
@@ -1458,16 +1571,26 @@ fun PdfReaderSheetContent(uri: Uri, onClose: () -> Unit, onError: (String) -> Un
         ) { Text("下一页") }
     }
     Spacer(Modifier.height(12.dp))
-    bitmap?.let { bmp ->
-        Image(
-            bitmap = bmp.asImageBitmap(),
-            contentDescription = "PDF 页面",
-            contentScale = ContentScale.FillWidth,
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
-                .background(Color.White)
-        )
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 200.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(Color.White),
+        contentAlignment = Alignment.Center
+    ) {
+        val activeBitmap = bitmap?.takeUnless { it.isRecycled }
+        if (activeBitmap != null) {
+            Image(
+                bitmap = activeBitmap.asImageBitmap(),
+                contentDescription = "PDF 页面",
+                contentScale = ContentScale.FillWidth,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+        if (isLoading) {
+            CircularProgressIndicator()
+        }
     }
     Spacer(Modifier.height(12.dp))
     Button(onClick = onClose, shape = CircleShape, modifier = Modifier.fillMaxWidth()) { Text("关闭") }
