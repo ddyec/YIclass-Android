@@ -147,4 +147,12 @@ public class PdfTableParserTest {
     assertEquals(7, result.items().get(2).day);
     assertEquals("周日课", result.items().get(2).title);
   }
+
+  @Test
+  public void cleanSymbolsStripsControlAndGeometricSymbolsAndHandlesNull() {
+    assertEquals("", PdfTableParser.cleanSymbols(null));
+    assertEquals(
+        "高等数学 101",
+        PdfTableParser.cleanSymbols("\uFEFF◆高等数学\uFFFD 101◇★■●\u0007"));
+  }
 }

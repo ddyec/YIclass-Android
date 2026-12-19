@@ -125,6 +125,30 @@ public class AgendaWidget extends AppWidgetProvider {
 
   public static void refreshAll(Context c) {
     AppWidgetManager manager = AppWidgetManager.getInstance(c);
+    Class<?>[] providers = {
+      AgendaWidget.class, AgendaMediumWidget.class, AgendaLargeWidget.class
+    };
+    List<int[]> activeIds = new ArrayList<>(providers.length);
+    for (Class<?> cls : providers) {
+      int[] ids = manager.getAppWidgetIds(new ComponentName(c, cls));
+      if (ids != null && ids.length > 0) {
+        activeIds.add(ids);
+      }
+    }
+    if (activeIds.isEmpty()) return;
+    Settings settings = new Settings(c);
+    ZonedDateTime now = ZonedDateTime.now(settings.zone());
+    List<Item> items;
+    try (Store store = new Store(c)) {
+      items = store.snapshot().items();
+    }
+    for (int[] ids : activeIds) {
+      updateAt(c, manager, ids, now, items);
+    }
+  }
+
+  public static void refreshAll(Context c, List<Item> items) {
+    AppWidgetManager manager = AppWidgetManager.getInstance(c);
     Settings settings = new Settings(c);
     ZonedDateTime now = ZonedDateTime.now(settings.zone());
     Class<?>[] providers = {
@@ -133,7 +157,7 @@ public class AgendaWidget extends AppWidgetProvider {
     for (Class<?> cls : providers) {
       int[] ids = manager.getAppWidgetIds(new ComponentName(c, cls));
       if (ids != null && ids.length > 0) {
-        updateAt(c, manager, ids, now);
+        updateAt(c, manager, ids, now, items);
       }
     }
   }
@@ -164,13 +188,18 @@ public class AgendaWidget extends AppWidgetProvider {
   }
 
   public static void updateAt(Context c, AppWidgetManager manager, int[] ids, ZonedDateTime now) {
-    Settings settings = new Settings(c);
-    LocalDate today = now.toLocalDate();
-    int nowMinute = now.getHour() * 60 + now.getMinute();
     List<Item> all;
     try (Store store = new Store(c)) {
       all = store.snapshot().items();
     }
+    updateAt(c, manager, ids, now, all);
+  }
+
+  public static void updateAt(
+      Context c, AppWidgetManager manager, int[] ids, ZonedDateTime now, List<Item> all) {
+    Settings settings = new Settings(c);
+    LocalDate today = now.toLocalDate();
+    int nowMinute = now.getHour() * 60 + now.getMinute();
 
     List<Item> allToday = new ArrayList<>();
     for (Item item : Schedule.on(all, today, settings.term())) {
