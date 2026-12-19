@@ -267,6 +267,13 @@ class StoreAndRefreshEfficiencyTest {
                 Shadows.shadowOf(Looper.getMainLooper()).idle()
             }
 
+            fun drainWorker() {
+                val latch = CountDownLatch(1)
+                scenario.onActivity { a -> a.worker.execute { latch.countDown() } }
+                assertTrue(latch.await(5, TimeUnit.SECONDS))
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+            }
+
             drainStorage()
 
             val snapshotCalls = AtomicInteger(0)
@@ -281,7 +288,7 @@ class StoreAndRefreshEfficiencyTest {
                     applied.set(true)
                 }
             }
-            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            drainWorker()
 
             scenario.onActivity { a ->
                 val prompt = a.reviewPromptState
@@ -306,7 +313,7 @@ class StoreAndRefreshEfficiencyTest {
                     appliedStale.set(true)
                 }
             }
-            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            drainWorker()
 
             scenario.onActivity { a ->
                 a.reviewPromptState!!.onConfirm()
