@@ -45,4 +45,114 @@ public class PdfTableParserTest {
   public void rejectsImageOrUnrecognizedTableInsteadOfInventingDays() {
     new PdfTableParser().parse(List.of());
   }
+
+  @Test
+  public void deduplicatesIdenticalCoursesAcrossPagesAndPreservesColors() {
+    List<PdfTableParser.Glyph> glyphs = new ArrayList<>();
+    String[] names = {"一", "二", "三", "四", "五", "六", "日"};
+    for (int d = 0; d < 7; d++) line(glyphs, 1, 100 + d * 110, 60, "星期" + names[d]);
+
+    // Course A on Monday page 1 (column 1 is [49, 159))
+    line(glyphs, 1, 55, 90, "线性代数");
+    line(glyphs, 1, 55, 105, "(1-2节)1-16周");
+    line(glyphs, 1, 55, 120, "/场地:一教101/教师:王老师/");
+    // Exact duplicate of Course A on Monday page 2 (canonical weeks equivalent: 第1-16周)
+    line(glyphs, 2, 55, 90, "线性代数");
+    line(glyphs, 2, 55, 105, "(1-2节)第1-16周");
+    line(glyphs, 2, 55, 120, "/场地:一教101/教师:王老师/");
+    // Course B on Tuesday page 1 (column 2 is [159, 269))
+    line(glyphs, 1, 165, 90, "概率论");
+    line(glyphs, 1, 165, 105, "(3-4节)1-8周");
+    line(glyphs, 1, 165, 120, "/场地:二教202/教师:李老师/");
+
+    var result = new PdfTableParser().parse(glyphs);
+    assertEquals(2, result.items().size());
+    assertEquals("线性代数", result.items().get(0).title);
+    assertEquals("一教101", result.items().get(0).location);
+    assertEquals("王老师", result.items().get(0).teacher);
+    assertEquals(0, result.items().get(0).color);
+    assertEquals("概率论", result.items().get(1).title);
+    assertEquals("二教202", result.items().get(1).location);
+    assertEquals("李老师", result.items().get(1).teacher);
+    assertEquals(1, result.items().get(1).color);
+  }
+
+  @Test
+  public void filtersFirstPageHeaderGlyphsWhileKeepingTopOfSubsequentPages() {
+    List<PdfTableParser.Glyph> glyphs = new ArrayList<>();
+    String[] names = {"一", "二", "三", "四", "五", "六", "日"};
+    for (int d = 0; d < 7; d++) line(glyphs, 1, 100 + d * 110, 60, "星期" + names[d]);
+
+    // Page 1 glyph at y = 62 (== headerY + 2) must be excluded
+    line(glyphs, 1, 55, 62, "表头噪声");
+    line(glyphs, 1, 55, 90, "数据结构");
+    line(glyphs, 1, 55, 105, "(1-2节)1-16周");
+    line(glyphs, 1, 55, 120, "/场地:机房1/教师:陈老师/");
+
+    // Page 2 course positioned at y <= headerY + 2 must still be parsed
+    line(glyphs, 2, 165, 40, "操作系统");
+    line(glyphs, 2, 165, 55, "(3-4节)2-14周(双)");
+    line(glyphs, 2, 165, 70, "/场地:机房2/教师:赵老师/");
+
+    var result = new PdfTableParser().parse(glyphs);
+    assertEquals(2, result.items().size());
+    assertEquals("数据结构", result.items().get(0).title);
+    assertEquals(1, result.items().get(0).day);
+    assertEquals("操作系统", result.items().get(1).title);
+    assertEquals(2, result.items().get(1).day);
+  }
+
+  @Test
+  public void stripsControlAndDecorativeSymbols() {
+    assertEquals("", PdfTableParser.cleanSymbols(null));
+    assertEquals("", PdfTableParser.cleanSymbols(""));
+    assertEquals(
+        "高等数学(上)",
+        PdfTableParser.cleanSymbols("\u0000\u001F\uFEFF\uFFFD\uE001高等数学(上)◆◇★☆■□●○▲△▼▽"));
+  }
+
+  @Test
+  public void assignsGlyphsUsingHalfOpenColumnBoundaries() {
+    List<PdfTableParser.Glyph> glyphs = new ArrayList<>();
+    String[] names = {"一", "二", "三", "四", "五", "六", "日"};
+    // "星期一" starts at x=100, so char '期' (idx+1) is at x=104; step is 110.
+    // centers[d] = 104 + d * 110:
+    //   centers = [104, 214, 324, 434, 544, 654, 764]
+    //   bounds  = [49, 159, 269, 379, 489, 599, 709, 819]
+    for (int d = 0; d < 7; d++) line(glyphs, 1, 100 + d * 110, 60, "星期" + names[d]);
+
+    // Left margin noise strictly before bounds[0] (49): excluded
+    glyphs.add(new PdfTableParser.Glyph(1, 48.9f, 90, "节"));
+    // Right margin noise at bounds[7] (819): excluded (half-open upper bound)
+    glyphs.add(new PdfTableParser.Glyph(1, 819.0f, 90, "末"));
+
+    // Course at exact left boundary of Day 1 (x = 49.0 -> Day 1)
+    glyphs.add(new PdfTableParser.Glyph(1, 49.0f, 90, "早课"));
+    glyphs.add(new PdfTableParser.Glyph(1, 55.0f, 105, "(1-2节)1-8周/场地:A1/教师:甲/"));
+
+    // Course at exact boundary between Day 1 and Day 2 (x = 159.0 -> Day 2, not Day 1)
+    glyphs.add(new PdfTableParser.Glyph(1, 159.0f, 90, "边界课"));
+    glyphs.add(new PdfTableParser.Glyph(1, 165.0f, 105, "(3-4节)1-8周/场地:B2/教师:乙/"));
+
+    // Course inside Day 7 just below bounds[7] (x = 818.5 -> Day 7)
+    glyphs.add(new PdfTableParser.Glyph(1, 750.0f, 90, "周日课"));
+    glyphs.add(new PdfTableParser.Glyph(1, 818.5f, 105, "(5-6节)1-8周/场地:C3/教师:丙/"));
+
+    var result = new PdfTableParser().parse(glyphs);
+    assertEquals(3, result.items().size());
+    assertEquals(1, result.items().get(0).day);
+    assertEquals("早课", result.items().get(0).title);
+    assertEquals(2, result.items().get(1).day);
+    assertEquals("边界课", result.items().get(1).title);
+    assertEquals(7, result.items().get(2).day);
+    assertEquals("周日课", result.items().get(2).title);
+  }
+
+  @Test
+  public void cleanSymbolsStripsControlAndGeometricSymbolsAndHandlesNull() {
+    assertEquals("", PdfTableParser.cleanSymbols(null));
+    assertEquals(
+        "高等数学 101",
+        PdfTableParser.cleanSymbols("\uFEFF◆高等数学\uFFFD 101◇★■●\u0007"));
+  }
 }

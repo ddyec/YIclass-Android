@@ -4,6 +4,14 @@ import java.time.LocalDate;
 import java.util.*;
 
 public final class Item {
+  public static final int MAX_ID_LENGTH = 128;
+  public static final int MAX_TITLE_LENGTH = 160;
+  public static final int MAX_LOCATION_LENGTH = 200;
+  public static final int MAX_TEACHER_LENGTH = 120;
+  public static final int MAX_NOTES_LENGTH = 2000;
+  public static final int MAX_WEEKS_LENGTH = 128;
+  public static final int MAX_EXCLUDED_DATES = 200;
+
   public String id = UUID.randomUUID().toString();
   public String title = "", location = "", teacher = "", notes = "";
   public String type = "COURSE", weeks = "1-20", date = "";
@@ -11,23 +19,43 @@ public final class Item {
   public boolean done = false;
   public Set<String> excludedDates = new HashSet<>();
 
+  public void sanitize() {
+    if (title != null) title = PdfTableParser.cleanSymbols(title).trim();
+    if (location != null) location = PdfTableParser.cleanSymbols(location).trim();
+    if (teacher != null) teacher = PdfTableParser.cleanSymbols(teacher).trim();
+    if (notes != null) notes = PdfTableParser.cleanSymbols(notes).trim();
+  }
+
   public void validate() {
-    if (id == null
-        || id.trim().isEmpty()
-        || title == null
-        || title.trim().isEmpty()
-        || title.length() > 160) throw new IllegalArgumentException("请填写课程或日程名称（最多160字）");
+    sanitize();
+    if (id == null || id.trim().isEmpty() || id.length() > MAX_ID_LENGTH)
+      throw new IllegalArgumentException("课程 ID 无效或过长（最多" + MAX_ID_LENGTH + "字）");
+    if (title == null || title.isEmpty() || title.length() > MAX_TITLE_LENGTH)
+      throw new IllegalArgumentException("请填写课程或日程名称（最多" + MAX_TITLE_LENGTH + "字）");
     if (location == null || teacher == null || notes == null || excludedDates == null)
       throw new IllegalArgumentException("课程字段不完整");
+    if (location.length() > MAX_LOCATION_LENGTH)
+      throw new IllegalArgumentException("地点过长（最多" + MAX_LOCATION_LENGTH + "字）");
+    if (teacher.length() > MAX_TEACHER_LENGTH)
+      throw new IllegalArgumentException("教师名称过长（最多" + MAX_TEACHER_LENGTH + "字）");
+    if (notes.length() > MAX_NOTES_LENGTH)
+      throw new IllegalArgumentException("备注过长（最多" + MAX_NOTES_LENGTH + "字）");
+    if (excludedDates.size() > MAX_EXCLUDED_DATES)
+      throw new IllegalArgumentException("例外日期数量过多（最多" + MAX_EXCLUDED_DATES + "个）");
     if (!Set.of("COURSE", "EVENT").contains(type)) throw new IllegalArgumentException("未知日程类型");
     if (day < 1 || day > 7 || start < 0 || end > 1440 || start >= end)
       throw new IllegalArgumentException("请检查星期和起止时间");
     if (reminder < -1 || reminder > 1440)
       throw new IllegalArgumentException("提醒提前量应为0–1440分钟，-1为关闭");
     if (date == null || weeks == null) throw new IllegalArgumentException("日期或周次缺失");
+    if (weeks.length() > MAX_WEEKS_LENGTH)
+      throw new IllegalArgumentException("周次描述过长（最多" + MAX_WEEKS_LENGTH + "字）");
     if (!date.isEmpty()) LocalDate.parse(date);
     else Weeks.parseMask(weeks);
-    for (String d : excludedDates) LocalDate.parse(d);
+    for (String d : excludedDates) {
+      if (d == null) throw new IllegalArgumentException("例外日期不能为空");
+      LocalDate.parse(d);
+    }
   }
 
   public boolean on(LocalDate d, LocalDate termStart) {

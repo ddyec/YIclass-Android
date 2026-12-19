@@ -47,6 +47,7 @@ public final class Plan {
         if (copy.type == null || copy.type.isEmpty()) copy.type = "COURSE";
         if (copy.weeks == null || copy.weeks.isEmpty()) copy.weeks = "1-16";
         if (copy.date == null) copy.date = "";
+        copy.sanitize();
         copy.validate();
         direct.add(copy);
       }
@@ -74,6 +75,7 @@ public final class Plan {
         if (copy.type == null || copy.type.isEmpty()) copy.type = "COURSE";
         if (copy.weeks == null || copy.weeks.isEmpty()) copy.weeks = "1-16";
         if (copy.date == null) copy.date = "";
+        copy.sanitize();
         copy.validate();
         next.add(copy);
         continue;
@@ -107,12 +109,14 @@ public final class Plan {
         if (single && copy.date.isEmpty()) copy.date = op.scopeDate;
         if (single) copy.excludedDates = new HashSet<>();
         if (!single) copy.excludedDates.addAll(existing.excludedDates);
+        copy.sanitize();
         copy.validate();
         next.add(copy);
       }
     }
     Set<String> ids = new HashSet<>();
     for (Item i : next) {
+      i.sanitize();
       i.validate();
       if (!ids.add(i.id)) throw new IllegalArgumentException("重复课程 ID");
     }

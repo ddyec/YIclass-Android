@@ -153,6 +153,220 @@ public class ScheduleTest {
   }
 
   @Test
+  public void rejectsOversizedItemFieldsAndAcceptsBoundaryLengths() {
+    Item boundary = item("1-20", 510, 555);
+    boundary.id = "i".repeat(Item.MAX_ID_LENGTH);
+    boundary.title = "t".repeat(Item.MAX_TITLE_LENGTH);
+    boundary.location = "l".repeat(Item.MAX_LOCATION_LENGTH);
+    boundary.teacher = "r".repeat(Item.MAX_TEACHER_LENGTH);
+    boundary.notes = "n".repeat(Item.MAX_NOTES_LENGTH);
+    for (int i = 0; i < Item.MAX_EXCLUDED_DATES; i++) {
+      boundary.excludedDates.add(term.plusDays(i).toString());
+    }
+    boundary.validate();
+
+    Item longId = item("1-20", 510, 555);
+    longId.id = "i".repeat(Item.MAX_ID_LENGTH + 1);
+    assertThrows(IllegalArgumentException.class, longId::validate);
+
+    Item longLocation = item("1-20", 510, 555);
+    longLocation.location = "l".repeat(Item.MAX_LOCATION_LENGTH + 1);
+    assertThrows(IllegalArgumentException.class, longLocation::validate);
+
+    Item longTeacher = item("1-20", 510, 555);
+    longTeacher.teacher = "r".repeat(Item.MAX_TEACHER_LENGTH + 1);
+    assertThrows(IllegalArgumentException.class, longTeacher::validate);
+
+    Item longNotes = item("1-20", 510, 555);
+    longNotes.notes = "n".repeat(Item.MAX_NOTES_LENGTH + 1);
+    assertThrows(IllegalArgumentException.class, longNotes::validate);
+
+    Item longWeeks = item("1-20", 510, 555);
+    longWeeks.weeks = String.join(",", Collections.nCopies(50000, "1"));
+    assertThrows(IllegalArgumentException.class, longWeeks::validate);
+
+    Item longWeeksOnDated = item("1-20", 510, 555);
+    longWeeksOnDated.date = "2026-09-07";
+    longWeeksOnDated.weeks = "1".repeat(Item.MAX_WEEKS_LENGTH + 1);
+    assertThrows(IllegalArgumentException.class, longWeeksOnDated::validate);
+
+    Item tooManyExcluded = item("1-20", 510, 555);
+    for (int i = 0; i < Item.MAX_EXCLUDED_DATES + 1; i++) {
+      tooManyExcluded.excludedDates.add(term.plusDays(i).toString());
+    }
+    assertThrows(IllegalArgumentException.class, tooManyExcluded::validate);
+  }
+
+  @Test
+  public void rejectsOversizedWeeksLengthAndTokenCount() {
+    String huge = String.join(",", Collections.nCopies(50000, "1"));
+    assertThrows(IllegalArgumentException.class, () -> Weeks.parse(huge));
+    assertThrows(IllegalArgumentException.class, () -> Weeks.parseMask(huge));
+
+    String tooManyTokens = String.join(",", Collections.nCopies(Weeks.MAX_TOKENS + 1, "1"));
+    assertTrue(tooManyTokens.length() <= Weeks.MAX_INPUT_LENGTH);
+    assertThrows(IllegalArgumentException.class, () -> Weeks.parseMask(tooManyTokens));
+
+    String maxTokensValid = String.join(",", Collections.nCopies(Weeks.MAX_TOKENS, "1"));
+    assertEquals(Set.of(1), Weeks.parse(maxTokensValid));
+  }
+
+  @Test
+  public void planPreviewRejectsOversizedFields() {
+    Plan directPlan = new Plan();
+    Item badWeeks = item("1-20", 510, 555);
+    badWeeks.weeks = String.join(",", Collections.nCopies(50000, "1"));
+    directPlan.items = List.of(badWeeks);
+    assertThrows(IllegalArgumentException.class, () -> directPlan.preview(List.of(), term));
+
+    Plan opPlan = new Plan();
+    Plan.Operation addOp = new Plan.Operation();
+    addOp.action = "add";
+    addOp.item = item("1-20", 510, 555);
+    addOp.item.notes = "n".repeat(Item.MAX_NOTES_LENGTH + 1);
+    opPlan.operations.add(addOp);
+    assertThrows(IllegalArgumentException.class, () -> opPlan.preview(List.of(), term));
+  }
+
+  @Test
+  public void conflictsHandlesDatedRecurringExcludedAndDoneItems() {
+    Item recurring = item("1-4", 510, 555);
+    recurring.title = "高数";
+    recurring.day = 1;
+
+    Item datedHit = item("1-4", 520, 570);
+    datedHit.title = "答疑";
+    datedHit.date = term.plusWeeks(1).toString(); // week 2 Monday
+
+    List<String> datedConflict = Schedule.conflicts(List.of(recurring, datedHit), term);
+    assertEquals(1, datedConflict.size());
+    assertTrue(datedConflict.get(0).contains(term.plusWeeks(1).toString()));
+
+    recurring.excludedDates.add(term.plusWeeks(1).toString());
+    assertTrue(Schedule.conflicts(List.of(recurring, datedHit), term).isEmpty());
+
+    Item doneItem = item("1-4", 510, 555);
+    doneItem.title = "已完成";
+    doneItem.done = true;
+    assertTrue(Schedule.conflicts(List.of(recurring, doneItem), term).isEmpty());
+
+    Item datedA = item("1-4", 600, 650);
+    datedA.title = "会议A";
+    datedA.date = "2026-09-07";
+    Item datedB = item("1-4", 610, 660);
+    datedB.title = "会议B";
+    datedB.date = "2026-09-07";
+    List<String> sameDate = Schedule.conflicts(List.of(datedA, datedB), term);
+    assertEquals(1, sameDate.size());
+    assertEquals("2026-09-07：会议A 与 会议B 时间冲突", sameDate.get(0));
+  }
+
+  @Test
+  public void conflictsCapsAndCompletesQuicklyFor5000OverlappingItems() {
+    List<Item> uniqueTitleItems = new ArrayList<>(5000);
+    for (int i = 0; i < 5000; i++) {
+      Item it = new Item();
+      it.title = "课程" + i;
+      it.day = 1;
+      it.start = 510;
+      it.end = 610;
+      it.weeks = "1-20";
+      uniqueTitleItems.add(it);
+    }
+    long t0 = System.nanoTime();
+    List<String> conflicts = Schedule.conflicts(uniqueTitleItems, LocalDate.of(2026, 9, 7));
+    long elapsedMs = (System.nanoTime() - t0) / 1_000_000L;
+    assertEquals(Schedule.MAX_CONFLICTS, conflicts.size());
+    assertTrue("Expected < 200ms, took " + elapsedMs + "ms", elapsedMs < 200);
+
+    List<Item> identicalTitleItems = new ArrayList<>(5000);
+    for (int i = 0; i < 5000; i++) {
+      Item it = new Item();
+      it.title = "同名课程";
+      it.day = 1;
+      it.start = 510;
+      it.end = 610;
+      it.weeks = "1-20";
+      identicalTitleItems.add(it);
+    }
+    long t1 = System.nanoTime();
+    List<String> dedupConflicts = Schedule.conflicts(identicalTitleItems, LocalDate.of(2026, 9, 7));
+    long elapsedMs2 = (System.nanoTime() - t1) / 1_000_000L;
+    assertEquals(1, dedupConflicts.size());
+    assertTrue("Expected < 200ms for identical titles, took " + elapsedMs2 + "ms", elapsedMs2 < 200);
+  }
+
+  @Test
+  public void itemSanitizeAndValidateRejectsSymbolOnlyTitlesAndPreservesMixedText() {
+    for (String bad : List.of("\u2605", "\uFEFF", " \u2605\u25C6\uFEFF ")) {
+      Item i = item("1-16", 510, 555);
+      i.title = bad;
+      assertThrows(IllegalArgumentException.class, i::validate);
+    }
+
+    Item mixed = item("1-16", 510, 555);
+    mixed.title = " \u2605 高等数学 ";
+    mixed.location = " \u25C6 致明楼_501 ";
+    mixed.teacher = "\uFEFF 张老师 ";
+    mixed.notes = " \u2606 带教材 ";
+    mixed.validate();
+    assertEquals("高等数学", mixed.title);
+    assertEquals("致明楼_501", mixed.location);
+    assertEquals("张老师", mixed.teacher);
+    assertEquals("带教材", mixed.notes);
+  }
+
+  @Test
+  public void planPreviewRejectsSymbolOnlyTitlesAcrossDirectAddAndUpdate() {
+    // Direct items payload with U+2605
+    Plan directStar = new Plan();
+    Item starItem = item("1-16", 510, 555);
+    starItem.title = "\u2605";
+    directStar.items = List.of(starItem);
+    assertThrows(IllegalArgumentException.class, () -> directStar.preview(List.of(), term));
+
+    // Direct items payload with U+FEFF
+    Plan directBom = new Plan();
+    Item bomItem = item("1-16", 510, 555);
+    bomItem.title = "\uFEFF";
+    directBom.items = List.of(bomItem);
+    assertThrows(IllegalArgumentException.class, () -> directBom.preview(List.of(), term));
+
+    // Add operation with symbol-only title
+    Plan addPlan = new Plan();
+    Plan.Operation addOp = new Plan.Operation();
+    addOp.action = "add";
+    addOp.item = item("1-16", 510, 555);
+    addOp.item.title = "\u2605";
+    addPlan.operations.add(addOp);
+    assertThrows(IllegalArgumentException.class, () -> addPlan.preview(List.of(), term));
+
+    // Update operation with symbol-only title
+    Item base = item("1-16", 510, 555);
+    Plan updatePlan = new Plan();
+    Plan.Operation updateOp = new Plan.Operation();
+    updateOp.action = "update";
+    updateOp.id = base.id;
+    updateOp.item = item("1-16", 510, 555);
+    updateOp.item.title = "\uFEFF";
+    updatePlan.operations.add(updateOp);
+    assertThrows(IllegalArgumentException.class, () -> updatePlan.preview(List.of(base), term));
+
+    // Mixed decorative symbol + normal text is normalized cleanly
+    Plan mixedPlan = new Plan();
+    Plan.Operation mixedOp = new Plan.Operation();
+    mixedOp.action = "add";
+    mixedOp.item = item("1-16", 510, 555);
+    mixedOp.item.title = "★ 高等数学";
+    mixedOp.item.location = "◆ 致明楼_201";
+    mixedPlan.operations.add(mixedOp);
+    List<Item> result = mixedPlan.preview(List.of(), term);
+    assertEquals(1, result.size());
+    assertEquals("高等数学", result.get(0).title);
+    assertEquals("致明楼_201", result.get(0).location);
+  }
+
+  @Test
   public void rejectsEmptyItemsReplacementUnlessExplicitlyAllowed() {
     Item base = item("1-16", 510, 555);
     Plan p = new Plan();

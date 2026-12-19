@@ -48,8 +48,11 @@ public final class AssistantHistoryStore {
     public List<Revision> revisions = new ArrayList<>();
   }
 
+  static volatile Runnable onLoadForTest;
+
   private final Context appContext;
   private File file;
+  private long writeGeneration = 0L;
 
   public AssistantHistoryStore(Context context) {
     this.appContext = context.getApplicationContext();
@@ -62,7 +65,15 @@ public final class AssistantHistoryStore {
     return file;
   }
 
+  public synchronized long stamp() {
+    File target = historyFile();
+    if (!target.exists()) return (writeGeneration << 32) ^ -1L;
+    return (writeGeneration << 32) ^ (target.lastModified() * 31L + target.length());
+  }
+
   public synchronized Archive load() {
+    Runnable hook = onLoadForTest;
+    if (hook != null) hook.run();
     File target = historyFile();
     if (!target.exists()) return new Archive();
     try {
@@ -86,6 +97,14 @@ public final class AssistantHistoryStore {
     conversation.updatedAt = System.currentTimeMillis();
     if (conversation.title == null || conversation.title.trim().isEmpty()) {
       conversation.title = deriveTitle(conversation.messages);
+    }
+    for (Message m : conversation.messages) {
+      if (m != null
+          && m.conflicts != null
+          && m.conflicts.size() > com.ddyec.yiclass.core.Schedule.MAX_CONFLICTS) {
+        m.conflicts =
+            new ArrayList<>(m.conflicts.subList(0, com.ddyec.yiclass.core.Schedule.MAX_CONFLICTS));
+      }
     }
     archive.conversations.add(0, conversation);
     if (archive.conversations.size() > MAX_CONVERSATIONS) {
@@ -144,6 +163,7 @@ public final class AssistantHistoryStore {
         }
         tmp.delete();
       }
+      writeGeneration++;
     } catch (Exception ignored) {
     }
   }

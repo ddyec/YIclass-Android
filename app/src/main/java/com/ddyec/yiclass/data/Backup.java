@@ -33,6 +33,8 @@ public final class Backup {
     if (array == null || array.length > 5000) throw new IllegalArgumentException("备份条目过多");
     Set<String> ids = new HashSet<>();
     for (Item i : array) {
+      if (i == null) throw new IllegalArgumentException("备份包含无效条目");
+      i.sanitize();
       i.validate();
       if (!ids.add(i.id)) throw new IllegalArgumentException("备份包含重复ID");
     }

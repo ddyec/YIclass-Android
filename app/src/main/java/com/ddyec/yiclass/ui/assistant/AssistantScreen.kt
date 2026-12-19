@@ -792,8 +792,13 @@ private fun MessageBubble(
 
                     if (!msg.conflicts.isNullOrEmpty()) {
                         Spacer(Modifier.height(8.dp))
+                        val suffix = if (msg.conflicts.size >= com.ddyec.yiclass.core.Schedule.MAX_CONFLICTS) {
+                            "\n… 冲突较多，仅显示前 ${com.ddyec.yiclass.core.Schedule.MAX_CONFLICTS} 条"
+                        } else {
+                            ""
+                        }
                         Text(
-                            text = "时间冲突：\n" + msg.conflicts.joinToString("\n"),
+                            text = "时间冲突：\n" + msg.conflicts.joinToString("\n") + suffix,
                             fontSize = 12.5.sp,
                             color = cs.onErrorContainer,
                             modifier = Modifier
