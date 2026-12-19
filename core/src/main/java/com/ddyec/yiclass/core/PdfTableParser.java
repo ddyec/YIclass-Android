@@ -11,6 +11,13 @@ public final class PdfTableParser {
 
   private static final Pattern SLOT =
       Pattern.compile("\\((\\d{1,2})-(\\d{1,2})节\\)(第?\\d{1,2}(?:-\\d{1,2})?周(?:\\([单双]\\))?)");
+  private static final Pattern SYMBOLS =
+      Pattern.compile(
+          "[\\u0000-\\u001F\\u007F-\\u009F\\uFFFD\\uFEFF\\uE000-\\uF8FF\\u25A0-\\u25FF\\u2600-\\u26FF\\u2700-\\u27BF\\u2B00-\\u2BFF◊◆◇◈❖♦♢★☆■□●○▲△▼▽]");
+  private static final Pattern WHITESPACE = Pattern.compile("\\s+");
+  private static final Pattern NUMERIC_LINE = Pattern.compile("[0-9.]+");
+  private static final Pattern LOCATION_FIELD = Pattern.compile("场地:([^/]+)");
+  private static final Pattern TEACHER_FIELD = Pattern.compile("教师:([^/]+)");
 
   public Result parse(List<Glyph> glyphs) {
     Map<Integer, List<Glyph>> pages = new TreeMap<>();
@@ -21,9 +28,11 @@ public final class PdfTableParser {
     List<Item> items = new ArrayList<>();
     List<String> warnings = new ArrayList<>();
     Map<String, Integer> colorByTitle = new LinkedHashMap<>();
+    Set<String> seenFingerprints = new HashSet<>();
     float[] centers = null;
     float headerY = -1;
     boolean hasAppendix = false;
+    Integer firstPage = pages.isEmpty() ? null : pages.keySet().iterator().next();
     for (var entry : pages.entrySet()) {
       List<List<Glyph>> lines = lines(entry.getValue());
       StringBuilder appendix = new StringBuilder();
@@ -55,25 +64,30 @@ public final class PdfTableParser {
       }
       if (centers == null)
         throw new IllegalArgumentException("未识别到星期表头。请使用教务系统导出的文字版 PDF；扫描件暂不支持。");
+      float[] bounds = new float[8];
+      bounds[0] = centers[0] - (centers[1] - centers[0]) / 2;
+      for (int d = 1; d < 7; d++) bounds[d] = (centers[d - 1] + centers[d]) / 2;
+      bounds[7] = centers[6] + (centers[6] - centers[5]) / 2;
+      List<List<Glyph>> columns = new ArrayList<>(7);
+      for (int d = 0; d < 7; d++) columns.add(new ArrayList<>());
+      boolean isFirstPage = entry.getKey().equals(firstPage);
+      float minY = headerY + 2;
+      for (Glyph g : entry.getValue()) {
+        if (isFirstPage && !(g.y() > minY)) continue;
+        float x = g.x();
+        if (x < bounds[0] || x >= bounds[7]) continue;
+        for (int d = 0; d < 7; d++) {
+          if (x < bounds[d + 1]) {
+            columns.get(d).add(g);
+            break;
+          }
+        }
+      }
       for (int day = 1; day <= 7; day++) {
-        List<Glyph> col = new ArrayList<>();
-        float left =
-            day == 1
-                ? centers[0] - (centers[1] - centers[0]) / 2
-                : (centers[day - 2] + centers[day - 1]) / 2;
-        float right =
-            day == 7
-                ? centers[6] + (centers[6] - centers[5]) / 2
-                : (centers[day - 1] + centers[day]) / 2;
-        for (Glyph g : entry.getValue())
-          if (g.x() >= left
-              && g.x() < right
-              && (entry.getKey() != pages.keySet().iterator().next() || g.y() > headerY + 2))
-            col.add(g);
-        List<List<Glyph>> columnLines = lines(col);
+        List<List<Glyph>> columnLines = lines(columns.get(day - 1));
         StringBuilder text = new StringBuilder();
         for (var line : columnLines) text.append(join(line).trim()).append('\n');
-        parseColumn(text.toString(), day, items, warnings, colorByTitle);
+        parseColumn(text.toString(), day, items, warnings, colorByTitle, seenFingerprints);
       }
     }
     if (items.isEmpty()) throw new IllegalArgumentException("PDF 中没有可识别的定时课程，请检查格式或手动录入。");
@@ -88,7 +102,8 @@ public final class PdfTableParser {
       int day,
       List<Item> out,
       List<String> warnings,
-      Map<String, Integer> colorByTitle) {
+      Map<String, Integer> colorByTitle,
+      Set<String> seenFingerprints) {
     Matcher m = SLOT.matcher(text);
     int lastEnd = 0;
     List<int[]> positions = new ArrayList<>();
@@ -101,15 +116,18 @@ public final class PdfTableParser {
       int begin = positions.get(i)[0], end = positions.get(i)[1];
       String prior = text.substring(lastEnd, begin);
       StringBuilder title = new StringBuilder();
-      String[] ls = prior.trim().split("\\n");
+      String[] ls = prior.trim().split("\n");
       for (int j = ls.length - 1; j >= 0; j--) {
         String l = ls[j].trim();
         if (l.isEmpty()) continue;
-        if (l.contains("/") || l.contains(":") || l.matches("[0-9.]+") || l.contains("其他课程")) break;
+        if (l.contains("/")
+            || l.contains(":")
+            || NUMERIC_LINE.matcher(l).matches()
+            || l.contains("其他课程")) break;
         title.insert(0, l);
       }
       int stop = i + 1 < positions.size() ? positions.get(i + 1)[0] : text.length();
-      String metadata = text.substring(end, stop).replaceAll("\\s+", "");
+      String metadata = WHITESPACE.matcher(text.substring(end, stop)).replaceAll("");
       int a = Integer.parseInt(fields.get(i)[0]), b = Integer.parseInt(fields.get(i)[1]);
       if (title.length() == 0 || a < 1 || b > 10 || a > b) {
         warnings.add("星期" + day + " 有未识别的课程，请核对原文");
@@ -122,26 +140,24 @@ public final class PdfTableParser {
       c.start = Schedule.STARTS[a - 1];
       c.end = Schedule.ENDS[b - 1];
       c.weeks = fields.get(i)[2];
-      c.location = cleanSymbols(field(metadata, "场地")).trim();
-      c.teacher = cleanSymbols(field(metadata, "教师")).trim();
+      c.location = cleanSymbols(field(metadata, LOCATION_FIELD)).trim();
+      c.teacher = cleanSymbols(field(metadata, TEACHER_FIELD)).trim();
       c.notes = "";
       c.color = colorByTitle.computeIfAbsent(c.title, k -> colorByTitle.size() % 6);
       c.validate();
-      if (out.stream().noneMatch(x -> x.fingerprint().equals(c.fingerprint()))) out.add(c);
+      if (seenFingerprints.add(c.fingerprint())) out.add(c);
       lastEnd = end;
     }
   }
 
-  private static String field(String text, String key) {
-    Matcher m = Pattern.compile(Pattern.quote(key) + ":([^/]+)").matcher(text);
+  private static String field(String text, Pattern pattern) {
+    Matcher m = pattern.matcher(text);
     return m.find() ? m.group(1) : "";
   }
 
   public static String cleanSymbols(String text) {
-    if (text == null) return "";
-    return text.replaceAll(
-        "[\\u0000-\\u001F\\u007F-\\u009F\\uFFFD\\uFEFF\\uE000-\\uF8FF\\u25A0-\\u25FF\\u2600-\\u26FF\\u2700-\\u27BF\\u2B00-\\u2BFF◊◆◇◈❖♦♢★☆■□●○▲△▼▽]",
-        "");
+    if (text == null || text.isEmpty()) return "";
+    return SYMBOLS.matcher(text).replaceAll("");
   }
 
   public static String normalize(String text) {
