@@ -22,6 +22,58 @@ public class ScheduleTest {
   public void parsesParityAndDiscontinuousWeeks() {
     assertEquals(Set.of(1, 3, 5, 8, 10), Weeks.parse("1-5(单),8,10"));
     assertEquals(Set.of(2, 4, 6), Weeks.parse("第2-6周（双）"));
+    assertEquals("[1, 3, 5, 8, 10]", Weeks.canonical("1-5(单),8,10"));
+    assertEquals("[2, 4, 6]", Weeks.canonical("第2-6周（双）"));
+  }
+
+  @Test
+  public void parsesFullWidthAndNormalizedInputs() {
+    assertEquals(Set.of(1, 2, 3, 5, 7, 9), Weeks.parse(" 第 １ ~ ３ 周 、 ５ – ９（单） "));
+    assertEquals(Set.of(2, 4, 6, 10), Weeks.parse("第2-6周（双），10周"));
+    assertEquals(Weeks.parseMask("1-3,5-9(单)"), Weeks.parseMask(" 第 １ ~ ３ 周 、 ５ – ９（单） "));
+  }
+
+  @Test
+  public void parsesBoundaryWeeksAndContainsChecksBounds() {
+    assertEquals(Set.of(1, 30), Weeks.parse("1,30"));
+    assertTrue(Weeks.contains("1,30", 1));
+    assertTrue(Weeks.contains("1,30", 30));
+    assertFalse(Weeks.contains("1,30", 2));
+    assertFalse(Weeks.contains("1-30", 0));
+    assertFalse(Weeks.contains("1-30", -1));
+    assertFalse(Weeks.contains("1-30", 31));
+    assertFalse(Weeks.contains("1-30", 32));
+    assertTrue(Weeks.contains("1-5(单),8,10", 3));
+    assertFalse(Weeks.contains("1-5(单),8,10", 4));
+    assertTrue(Weeks.contains("第2-6周（双）", 4));
+    assertFalse(Weeks.contains("第2-6周（双）", 5));
+  }
+
+  @Test
+  public void rejectsInvalidWeekRangesFormatsAndEmptyParity() {
+    IllegalArgumentException outOfRangeLow =
+        assertThrows(IllegalArgumentException.class, () -> Weeks.parse("0-16"));
+    assertEquals("周次必须在1–30周内", outOfRangeLow.getMessage());
+
+    IllegalArgumentException outOfRangeHigh =
+        assertThrows(IllegalArgumentException.class, () -> Weeks.parse("1-31"));
+    assertEquals("周次必须在1–30周内", outOfRangeHigh.getMessage());
+
+    IllegalArgumentException reversed =
+        assertThrows(IllegalArgumentException.class, () -> Weeks.parse("5-3"));
+    assertEquals("周次必须在1–30周内", reversed.getMessage());
+
+    IllegalArgumentException emptyParityOdd =
+        assertThrows(IllegalArgumentException.class, () -> Weeks.parse("2-2(单)"));
+    assertEquals("周次不能为空", emptyParityOdd.getMessage());
+
+    IllegalArgumentException emptyParityEven =
+        assertThrows(IllegalArgumentException.class, () -> Weeks.parse("3-3(双)"));
+    assertEquals("周次不能为空", emptyParityEven.getMessage());
+
+    IllegalArgumentException malformed =
+        assertThrows(IllegalArgumentException.class, () -> Weeks.parse("1-16,"));
+    assertEquals("周次格式示例：1-16、1-15(单)、2,4,6", malformed.getMessage());
   }
 
   @Test(expected = IllegalArgumentException.class)

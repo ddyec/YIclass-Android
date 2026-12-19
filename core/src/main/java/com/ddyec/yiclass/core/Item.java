@@ -26,15 +26,15 @@ public final class Item {
       throw new IllegalArgumentException("提醒提前量应为0–1440分钟，-1为关闭");
     if (date == null || weeks == null) throw new IllegalArgumentException("日期或周次缺失");
     if (!date.isEmpty()) LocalDate.parse(date);
-    else Weeks.parse(weeks);
+    else Weeks.parseMask(weeks);
     for (String d : excludedDates) LocalDate.parse(d);
   }
 
   public boolean on(LocalDate d, LocalDate termStart) {
-    if (excludedDates.contains(d.toString())) return false;
+    if (!excludedDates.isEmpty() && excludedDates.contains(d.toString())) return false;
     if (!date.isEmpty()) return date.equals(d.toString());
-    int week = Schedule.week(d, termStart);
-    return d.getDayOfWeek().getValue() == day && Weeks.parse(weeks).contains(week);
+    if (d.getDayOfWeek().getValue() != day) return false;
+    return Weeks.contains(weeks, Schedule.week(d, termStart));
   }
 
   public String fingerprint() {
