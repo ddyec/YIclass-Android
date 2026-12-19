@@ -14,7 +14,20 @@ public final class Plan {
     public Item item;
   }
 
+  public boolean isDestructiveClear(List<Item> current) {
+    if (items == null || (operations != null && !operations.isEmpty())) return false;
+    if (current == null || current.isEmpty()) return false;
+    for (Item raw : items) {
+      if (raw != null) return false;
+    }
+    return true;
+  }
+
   public List<Item> preview(List<Item> current, LocalDate term) {
+    return preview(current, term, false);
+  }
+
+  public List<Item> preview(List<Item> current, LocalDate term, boolean allowClear) {
     Gson gson = new Gson();
     if (items != null && (operations == null || operations.isEmpty())) {
       if (items.size() > 5000) throw new IllegalArgumentException("课程数量超过上限");
@@ -34,8 +47,12 @@ public final class Plan {
         if (copy.type == null || copy.type.isEmpty()) copy.type = "COURSE";
         if (copy.weeks == null || copy.weeks.isEmpty()) copy.weeks = "1-16";
         if (copy.date == null) copy.date = "";
+        copy.sanitize();
         copy.validate();
         direct.add(copy);
+      }
+      if (!allowClear && direct.isEmpty() && current != null && !current.isEmpty()) {
+        throw new IllegalArgumentException("AI 返回了空课表，已阻止自动清空现有安排");
       }
       return direct;
     }
@@ -58,6 +75,7 @@ public final class Plan {
         if (copy.type == null || copy.type.isEmpty()) copy.type = "COURSE";
         if (copy.weeks == null || copy.weeks.isEmpty()) copy.weeks = "1-16";
         if (copy.date == null) copy.date = "";
+        copy.sanitize();
         copy.validate();
         next.add(copy);
         continue;
@@ -91,12 +109,14 @@ public final class Plan {
         if (single && copy.date.isEmpty()) copy.date = op.scopeDate;
         if (single) copy.excludedDates = new HashSet<>();
         if (!single) copy.excludedDates.addAll(existing.excludedDates);
+        copy.sanitize();
         copy.validate();
         next.add(copy);
       }
     }
     Set<String> ids = new HashSet<>();
     for (Item i : next) {
+      i.sanitize();
       i.validate();
       if (!ids.add(i.id)) throw new IllegalArgumentException("重复课程 ID");
     }

@@ -55,31 +55,147 @@ public final class Schedule {
     return a.start < b.end && b.start < a.end;
   }
 
+  public static final int MAX_CONFLICTS = 100;
+
+  private static final class ConflictEntry {
+    final Item item;
+    final int index;
+    final int day;
+    final int start;
+    final int end;
+    final LocalDate exactDate;
+    final String dateStr;
+    final int exactWeek;
+    final int weekMask;
+    final Set<String> excludedDates;
+
+    ConflictEntry(
+        Item item,
+        int index,
+        int day,
+        LocalDate exactDate,
+        String dateStr,
+        int exactWeek,
+        int weekMask) {
+      this.item = item;
+      this.index = index;
+      this.day = day;
+      this.start = item.start;
+      this.end = item.end;
+      this.exactDate = exactDate;
+      this.dateStr = dateStr;
+      this.exactWeek = exactWeek;
+      this.weekMask = weekMask;
+      this.excludedDates = item.excludedDates;
+    }
+
+    boolean isExcluded(String d) {
+      return excludedDates != null && !excludedDates.isEmpty() && excludedDates.contains(d);
+    }
+  }
+
   public static List<String> conflicts(Collection<Item> items, LocalDate start) {
-    List<Item> list = new ArrayList<>(items);
+    return conflicts(items, start, MAX_CONFLICTS);
+  }
+
+  public static List<String> conflicts(Collection<Item> items, LocalDate start, int maxConflicts) {
+    if (items == null || items.isEmpty() || maxConflicts <= 0) return Collections.emptyList();
+    @SuppressWarnings("unchecked")
+    List<ConflictEntry>[] byDay = new List[8];
+    int idx = 0;
+    for (Item item : items) {
+      int currentIdx = idx++;
+      if (item == null || item.done) continue;
+      String dateStr = item.date == null ? "" : item.date;
+      ConflictEntry entry;
+      if (!dateStr.isEmpty()) {
+        if (item.excludedDates != null && item.excludedDates.contains(dateStr)) continue;
+        LocalDate exactDate = LocalDate.parse(dateStr);
+        int day = exactDate.getDayOfWeek().getValue();
+        int exactWeek = week(exactDate, start);
+        entry = new ConflictEntry(item, currentIdx, day, exactDate, dateStr, exactWeek, 0);
+      } else {
+        if (item.day < 1 || item.day > 7) continue;
+        int weekMask = Weeks.parseMask(item.weeks);
+        entry = new ConflictEntry(item, currentIdx, item.day, null, "", 0, weekMask);
+      }
+      List<ConflictEntry> bucket = byDay[entry.day];
+      if (bucket == null) {
+        bucket = new ArrayList<>();
+        byDay[entry.day] = bucket;
+      }
+      bucket.add(entry);
+    }
+
     Set<String> result = new LinkedHashSet<>();
-    for (int i = 0; i < list.size(); i++)
-      for (int j = i + 1; j < list.size(); j++) {
-        Item a = list.get(i), b = list.get(j);
-        if (a.done || b.done || !overlaps(a, b)) continue;
-        LocalDate date = null;
-        if (!a.date.isEmpty()) {
-          LocalDate d = LocalDate.parse(a.date);
-          if (a.on(d, start) && b.on(d, start)) date = d;
-        } else if (!b.date.isEmpty()) {
-          LocalDate d = LocalDate.parse(b.date);
-          if (a.on(d, start) && b.on(d, start)) date = d;
-        } else if (a.day == b.day)
-          for (int w : Weeks.parse(a.weeks)) {
-            LocalDate d = start.plusWeeks(w - 1).plusDays(a.day - 1);
-            if (a.on(d, start) && b.on(d, start)) {
-              date = d;
-              break;
+    int detectedPairs = 0;
+    int maxDetectedPairs = maxConflicts > Integer.MAX_VALUE / 10 ? Integer.MAX_VALUE : maxConflicts * 10;
+    Comparator<ConflictEntry> byStartThenIndex =
+        (a, b) -> {
+          int cmp = Integer.compare(a.start, b.start);
+          return cmp != 0 ? cmp : Integer.compare(a.index, b.index);
+        };
+
+    for (int d = 1; d <= 7; d++) {
+      List<ConflictEntry> bucket = byDay[d];
+      if (bucket == null || bucket.size() < 2) continue;
+      bucket.sort(byStartThenIndex);
+      int size = bucket.size();
+      for (int i = 0; i < size; i++) {
+        ConflictEntry a = bucket.get(i);
+        for (int j = i + 1; j < size; j++) {
+          ConflictEntry b = bucket.get(j);
+          if (b.start >= a.end) break;
+          LocalDate conflictDate = findFirstConflictDate(a, b, start);
+          if (conflictDate != null) {
+            result.add(conflictDate + "：" + a.item.title + " 与 " + b.item.title + " 时间冲突");
+            detectedPairs++;
+            if (result.size() >= maxConflicts || detectedPairs >= maxDetectedPairs) {
+              return new ArrayList<>(result);
             }
           }
-        if (date != null) result.add(date + "：" + a.title + " 与 " + b.title + " 时间冲突");
+        }
       }
+    }
     return new ArrayList<>(result);
+  }
+
+  private static LocalDate findFirstConflictDate(
+      ConflictEntry a, ConflictEntry b, LocalDate start) {
+    if (a.exactDate != null && b.exactDate != null) {
+      return a.exactDate.equals(b.exactDate) ? a.exactDate : null;
+    }
+    if (a.exactDate != null) {
+      return a.exactWeek >= 1
+              && a.exactWeek <= 30
+              && (b.weekMask & (1 << a.exactWeek)) != 0
+              && !b.isExcluded(a.dateStr)
+          ? a.exactDate
+          : null;
+    }
+    if (b.exactDate != null) {
+      return b.exactWeek >= 1
+              && b.exactWeek <= 30
+              && (a.weekMask & (1 << b.exactWeek)) != 0
+              && !a.isExcluded(b.dateStr)
+          ? b.exactDate
+          : null;
+    }
+    int commonMask = a.weekMask & b.weekMask;
+    while (commonMask != 0) {
+      int w = Integer.numberOfTrailingZeros(commonMask);
+      commonMask &= commonMask - 1;
+      LocalDate date = start.plusWeeks(w - 1).plusDays(a.day - 1);
+      if ((a.excludedDates == null || a.excludedDates.isEmpty())
+          && (b.excludedDates == null || b.excludedDates.isEmpty())) {
+        return date;
+      }
+      String ds = date.toString();
+      if (!a.isExcluded(ds) && !b.isExcluded(ds)) {
+        return date;
+      }
+    }
+    return null;
   }
 
   public static String time(int minute) {
