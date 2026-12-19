@@ -87,6 +87,14 @@ public final class AssistantHistoryStore {
     if (conversation.title == null || conversation.title.trim().isEmpty()) {
       conversation.title = deriveTitle(conversation.messages);
     }
+    for (Message m : conversation.messages) {
+      if (m != null
+          && m.conflicts != null
+          && m.conflicts.size() > com.ddyec.yiclass.core.Schedule.MAX_CONFLICTS) {
+        m.conflicts =
+            new ArrayList<>(m.conflicts.subList(0, com.ddyec.yiclass.core.Schedule.MAX_CONFLICTS));
+      }
+    }
     archive.conversations.add(0, conversation);
     if (archive.conversations.size() > MAX_CONVERSATIONS) {
       archive.conversations =
