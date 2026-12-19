@@ -45,8 +45,8 @@
 
 | 版本 | 安装包 | 说明 |
 | --- | --- | --- |
-| **v2.0.0** | [app-release.apk](https://github.com/ddyec/YIclass-Android/releases/download/v2.0.0/app-release.apk) | 推荐下载，已开启 R8 优化与体积精简（`v1.2.3`/`v1.2.4` 可直接覆盖升级） |
-| **v2.0.0** | [app-debug.apk](https://github.com/ddyec/YIclass-Android/releases/download/v2.0.0/app-debug.apk) | 调试版本 |
+| **v2.0.1** | [YIClass-v2.0.1.apk](https://github.com/ddyec/YIclass-Android/releases/download/v2.0.1/YIClass-v2.0.1.apk) | 推荐下载，已开启 R8 优化与体积精简（`v1.2.3`/`v1.2.4`/`v2.0.0` 可直接覆盖升级） |
+| **v2.0.1** | [YIClass-v2.0.1-debug.apk](https://github.com/ddyec/YIclass-Android/releases/download/v2.0.1/YIClass-v2.0.1-debug.apk) | 调试版本 |
 
 也可在 [Actions 页面](https://github.com/ddyec/YIclass-Android/actions) 获取每次提交自动构建的产物。
 
@@ -58,13 +58,21 @@
 
 ```bash
 # 在根目录 local.properties 中设置 sdk.dir=/your/Android/Sdk
-./gradlew :core:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease
+# Debug 构建与测试（无需签名凭据）
+./gradlew :core:test :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+
+# Release 构建（需显式提供签名环境变量）
+YICLASS_KEYSTORE=/path/to/release.keystore \
+YICLASS_STORE_PASSWORD=*** \
+YICLASS_KEY_ALIAS=*** \
+YICLASS_KEY_PASSWORD=*** \
+./gradlew :app:assembleRelease
 ```
 
 通过 ADB 安装到真机：
 
 ```bash
-adb install -r app/build/outputs/apk/release/app-release.apk
+adb install -r app/build/outputs/apk/release/YIClass-v2.0.1.apk
 ```
 
 如需使用本地私有教务 PDF 文件运行真实文档回归测试（包含 0°/90°/180°/270° 旋转页面校验）：
