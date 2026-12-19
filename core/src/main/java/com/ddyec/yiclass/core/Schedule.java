@@ -1,6 +1,7 @@
 package com.ddyec.yiclass.core;
 
 import java.time.*;
+import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
 import java.util.*;
 
@@ -55,30 +56,110 @@ public final class Schedule {
     return a.start < b.end && b.start < a.end;
   }
 
+  private static final class ConflictEntry {
+    final Item item;
+    final int index;
+    final LocalDate date;
+    final int weekMask;
+
+    ConflictEntry(Item item, int index, LocalDate date, int weekMask) {
+      this.item = item;
+      this.index = index;
+      this.date = date;
+      this.weekMask = weekMask;
+    }
+  }
+
   public static List<String> conflicts(Collection<Item> items, LocalDate start) {
-    List<Item> list = new ArrayList<>(items);
-    Set<String> result = new LinkedHashSet<>();
-    for (int i = 0; i < list.size(); i++)
-      for (int j = i + 1; j < list.size(); j++) {
-        Item a = list.get(i), b = list.get(j);
-        if (a.done || b.done || !overlaps(a, b)) continue;
-        LocalDate date = null;
-        if (!a.date.isEmpty()) {
-          LocalDate d = LocalDate.parse(a.date);
-          if (a.on(d, start) && b.on(d, start)) date = d;
-        } else if (!b.date.isEmpty()) {
-          LocalDate d = LocalDate.parse(b.date);
-          if (a.on(d, start) && b.on(d, start)) date = d;
-        } else if (a.day == b.day)
-          for (int w : Weeks.parse(a.weeks)) {
-            LocalDate d = start.plusWeeks(w - 1).plusDays(a.day - 1);
-            if (a.on(d, start) && b.on(d, start)) {
-              date = d;
-              break;
+    @SuppressWarnings("unchecked")
+    List<ConflictEntry>[] buckets = new List[7];
+    int index = 0;
+    for (Item item : items) {
+      int originalIndex = index++;
+      if (item.done) continue;
+      if (!item.date.isEmpty()) {
+        LocalDate parsedDate = LocalDate.parse(item.date);
+        if (!item.excludedDates.isEmpty()
+            && item.excludedDates.contains(parsedDate.toString())) {
+          continue;
+        }
+        int day = parsedDate.getDayOfWeek().getValue();
+        int w = week(parsedDate, start);
+        int weekBit = (w >= 1 && w <= 30) ? (1 << w) : 0;
+        List<ConflictEntry> bucket = buckets[day - 1];
+        if (bucket == null) {
+          bucket = new ArrayList<>();
+          buckets[day - 1] = bucket;
+        }
+        bucket.add(new ConflictEntry(item, originalIndex, parsedDate, weekBit));
+      } else {
+        if (item.day < 1 || item.day > 7) continue;
+        int mask = Weeks.parseMask(item.weeks);
+        if (!item.excludedDates.isEmpty()) {
+          for (String ex : item.excludedDates) {
+            try {
+              LocalDate exDate = LocalDate.parse(ex);
+              if (exDate.getDayOfWeek().getValue() == item.day) {
+                int w = week(exDate, start);
+                if (w >= 1 && w <= 30) {
+                  mask &= ~(1 << w);
+                }
+              }
+            } catch (DateTimeParseException ignored) {
+              // Matches Item.on which checks excludedDates.contains(d.toString()).
             }
           }
-        if (date != null) result.add(date + "：" + a.title + " 与 " + b.title + " 时间冲突");
+        }
+        if (mask == 0) continue;
+        List<ConflictEntry> bucket = buckets[item.day - 1];
+        if (bucket == null) {
+          bucket = new ArrayList<>();
+          buckets[item.day - 1] = bucket;
+        }
+        bucket.add(new ConflictEntry(item, originalIndex, null, mask));
       }
+    }
+
+    boolean startIsMonday = start.getDayOfWeek() == DayOfWeek.MONDAY;
+    Set<String> result = new LinkedHashSet<>();
+    for (int day = 1; day <= 7; day++) {
+      List<ConflictEntry> bucket = buckets[day - 1];
+      if (bucket == null || bucket.size() < 2) continue;
+      bucket.sort(
+          (a, b) -> {
+            int cmp = Integer.compare(a.item.start, b.item.start);
+            return cmp != 0 ? cmp : Integer.compare(a.index, b.index);
+          });
+      int size = bucket.size();
+      for (int i = 0; i < size; i++) {
+        ConflictEntry a = bucket.get(i);
+        for (int j = i + 1; j < size; j++) {
+          ConflictEntry b = bucket.get(j);
+          if (b.item.start >= a.item.end) break;
+          if (a.item.start >= b.item.end) continue;
+          LocalDate date = null;
+          if (a.date != null && b.date != null) {
+            if (a.date.equals(b.date)) date = a.date;
+          } else if (a.date != null) {
+            if ((b.weekMask & a.weekMask) != 0) date = a.date;
+          } else if (b.date != null) {
+            if ((a.weekMask & b.weekMask) != 0) date = b.date;
+          } else if (startIsMonday) {
+            int common = a.weekMask & b.weekMask;
+            if (common != 0) {
+              int w = Integer.numberOfTrailingZeros(common);
+              LocalDate d = start.plusWeeks(w - 1).plusDays(day - 1);
+              if (d.getDayOfWeek().getValue() == day) date = d;
+            }
+          }
+          if (date != null) {
+            Item first = a.index < b.index ? a.item : b.item;
+            Item second = a.index < b.index ? b.item : a.item;
+            result.add(date + "：" + first.title + " 与 " + second.title + " 时间冲突");
+          }
+        }
+      }
+    }
     return new ArrayList<>(result);
   }
 

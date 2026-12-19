@@ -105,6 +105,186 @@ public class ScheduleTest {
   }
 
   @Test
+  public void conflictsDetectDatedVsRecurringEvenWithMismatchedDayField() {
+    Item recurring = item("1-16", 510, 555);
+    recurring.title = "高等数学";
+    recurring.day = 3; // Wednesday
+
+    Item dated = item("1-16", 530, 580);
+    dated.title = "实验报告";
+    dated.type = "EVENT";
+    dated.day = 1; // intentionally differs from parsed date's weekday (Wednesday)
+    dated.date = term.plusWeeks(1).plusDays(2).toString(); // Week 2 Wednesday: 2026-09-09
+
+    List<String> conflicts = Schedule.conflicts(List.of(recurring, dated), term);
+    assertEquals(List.of("2026-09-09：高等数学 与 实验报告 时间冲突"), conflicts);
+
+    // Excluding that date on either item removes the conflict.
+    dated.excludedDates.add(dated.date);
+    assertTrue(Schedule.conflicts(List.of(recurring, dated), term).isEmpty());
+
+    dated.excludedDates.clear();
+    recurring.excludedDates.add(dated.date);
+    assertTrue(Schedule.conflicts(List.of(recurring, dated), term).isEmpty());
+  }
+
+  @Test
+  public void conflictsSkipExcludedEarliestWeekAndReportNextActiveWeek() {
+    Item a = item("1-4", 600, 660);
+    a.title = "线性代数";
+    a.day = 2; // Tuesday
+
+    Item b = item("2-5", 630, 690);
+    b.title = "大学物理";
+    b.day = 2; // Tuesday
+
+    // Earliest overlapping week is week 2 (2026-09-08).
+    String week2Tuesday = term.plusWeeks(1).plusDays(1).toString();
+    String week3Tuesday = term.plusWeeks(2).plusDays(1).toString();
+    String week4Tuesday = term.plusWeeks(3).plusDays(1).toString();
+
+    assertEquals(
+        List.of(week2Tuesday + "：线性代数 与 大学物理 时间冲突"),
+        Schedule.conflicts(List.of(a, b), term));
+
+    // Exclude week 2 on a -> should report week 3.
+    a.excludedDates.add(week2Tuesday);
+    assertEquals(
+        List.of(week3Tuesday + "：线性代数 与 大学物理 时间冲突"),
+        Schedule.conflicts(List.of(a, b), term));
+
+    // Exclude week 3 on b -> should report week 4.
+    b.excludedDates.add(week3Tuesday);
+    assertEquals(
+        List.of(week4Tuesday + "：线性代数 与 大学物理 时间冲突"),
+        Schedule.conflicts(List.of(a, b), term));
+
+    // Exclude week 4 on a -> no remaining overlapping week.
+    a.excludedDates.add(week4Tuesday);
+    assertTrue(Schedule.conflicts(List.of(a, b), term).isEmpty());
+  }
+
+  @Test
+  public void conflictsIgnoreDoneItemsAndPreserveOriginalPairTitleOrder() {
+    // First item in input starts LATER than second item, yet still overlaps.
+    Item firstInInput = item("1-16", 540, 600);
+    firstInInput.title = "先出现的课";
+    firstInInput.day = 4;
+
+    Item secondInInput = item("1-16", 510, 560);
+    secondInInput.title = "后出现但更早开始的课";
+    secondInInput.day = 4;
+
+    String week1Thursday = term.plusDays(3).toString();
+    assertEquals(
+        List.of(week1Thursday + "：先出现的课 与 后出现但更早开始的课 时间冲突"),
+        Schedule.conflicts(List.of(firstInInput, secondInInput), term));
+
+    // Marking either item done suppresses the conflict.
+    firstInInput.done = true;
+    assertTrue(Schedule.conflicts(List.of(firstInInput, secondInInput), term).isEmpty());
+    firstInInput.done = false;
+    secondInInput.done = true;
+    assertTrue(Schedule.conflicts(List.of(firstInInput, secondInInput), term).isEmpty());
+  }
+
+  @Test
+  public void conflictsWithNonMondayStartMatchItemOnBehavior() {
+    LocalDate wednesdayStart = LocalDate.of(2026, 9, 2);
+    Item a = item("1-10", 510, 555);
+    a.title = "课程A";
+    a.day = 1;
+    Item b = item("1-10", 520, 570);
+    b.title = "课程B";
+    b.day = 1;
+
+    // For non-Monday start, start.plusWeeks(w - 1).plusDays(day - 1) does not land on item.day,
+    // so Item.on returns false for recurring-vs-recurring.
+    assertTrue(Schedule.conflicts(List.of(a, b), wednesdayStart).isEmpty());
+
+    // Dated-vs-recurring on Monday 2026-09-07 (week 1 relative to 2026-09-02) still conflicts.
+    Item dated = item("1-10", 530, 580);
+    dated.title = "临时会议";
+    dated.type = "EVENT";
+    dated.date = "2026-09-07";
+    assertEquals(
+        Set.of(
+            "2026-09-07：课程A 与 临时会议 时间冲突",
+            "2026-09-07：课程B 与 临时会议 时间冲突"),
+        new HashSet<>(Schedule.conflicts(List.of(a, b, dated), wednesdayStart)));
+  }
+
+  @Test
+  public void conflictsMatchReferenceAllPairsOnLargeMixedSchedule() {
+    Random rng = new Random(20260831L);
+    String[] weekSpecs = {
+      "1-16", "1-15(单)", "2-16(双)", "1-8,12-16", "3,5,7,9,11", "1-30", "10-20(双)", "5-15(单)"
+    };
+    List<Item> items = new ArrayList<>();
+    for (int i = 0; i < 200; i++) {
+      Item c = new Item();
+      c.title = "课程" + i;
+      c.type = "COURSE";
+      c.day = 1 + rng.nextInt(7);
+      int slot = rng.nextInt(Schedule.STARTS.length);
+      c.start = Schedule.STARTS[slot] + (rng.nextInt(3) - 1) * 10;
+      c.end = Schedule.ENDS[slot] + (rng.nextInt(3) - 1) * 10;
+      c.weeks = weekSpecs[rng.nextInt(weekSpecs.length)];
+      c.done = rng.nextInt(15) == 0;
+      if (rng.nextInt(4) == 0) {
+        int exWeek = 1 + rng.nextInt(16);
+        c.excludedDates.add(term.plusWeeks(exWeek - 1).plusDays(c.day - 1).toString());
+      }
+      items.add(c);
+    }
+    for (int i = 0; i < 50; i++) {
+      Item e = new Item();
+      e.title = "日程" + i;
+      e.type = "EVENT";
+      e.day = 1 + rng.nextInt(7); // intentionally decoupled from date's weekday
+      LocalDate d = term.plusDays(rng.nextInt(180));
+      e.date = d.toString();
+      int slot = rng.nextInt(Schedule.STARTS.length);
+      e.start = Schedule.STARTS[slot];
+      e.end = Schedule.ENDS[slot] + 15;
+      e.done = rng.nextInt(10) == 0;
+      if (rng.nextInt(8) == 0) {
+        e.excludedDates.add(e.date);
+      }
+      items.add(e);
+    }
+
+    Set<String> expected = new LinkedHashSet<>();
+    for (int i = 0; i < items.size(); i++) {
+      for (int j = i + 1; j < items.size(); j++) {
+        Item a = items.get(i), b = items.get(j);
+        if (a.done || b.done || !Schedule.overlaps(a, b)) continue;
+        LocalDate date = null;
+        if (!a.date.isEmpty()) {
+          LocalDate d = LocalDate.parse(a.date);
+          if (a.on(d, term) && b.on(d, term)) date = d;
+        } else if (!b.date.isEmpty()) {
+          LocalDate d = LocalDate.parse(b.date);
+          if (a.on(d, term) && b.on(d, term)) date = d;
+        } else if (a.day == b.day) {
+          for (int w : Weeks.parse(a.weeks)) {
+            LocalDate d = term.plusWeeks(w - 1).plusDays(a.day - 1);
+            if (a.on(d, term) && b.on(d, term)) {
+              date = d;
+              break;
+            }
+          }
+        }
+        if (date != null) expected.add(date + "：" + a.title + " 与 " + b.title + " 时间冲突");
+      }
+    }
+
+    List<String> actual = Schedule.conflicts(items, term);
+    assertEquals(expected.size(), actual.size());
+    assertEquals(expected, new LinkedHashSet<>(actual));
+  }
+
+  @Test
   public void reminderUsesExplicitTimezoneAndPriorDay() {
     Item i = item("1", 10, 50);
     i.reminder = 30;
