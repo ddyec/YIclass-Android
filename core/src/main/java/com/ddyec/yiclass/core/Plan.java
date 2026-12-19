@@ -14,7 +14,20 @@ public final class Plan {
     public Item item;
   }
 
+  public boolean isDestructiveClear(List<Item> current) {
+    if (items == null || (operations != null && !operations.isEmpty())) return false;
+    if (current == null || current.isEmpty()) return false;
+    for (Item raw : items) {
+      if (raw != null) return false;
+    }
+    return true;
+  }
+
   public List<Item> preview(List<Item> current, LocalDate term) {
+    return preview(current, term, false);
+  }
+
+  public List<Item> preview(List<Item> current, LocalDate term, boolean allowClear) {
     Gson gson = new Gson();
     if (items != null && (operations == null || operations.isEmpty())) {
       if (items.size() > 5000) throw new IllegalArgumentException("课程数量超过上限");
@@ -37,6 +50,9 @@ public final class Plan {
         copy.sanitize();
         copy.validate();
         direct.add(copy);
+      }
+      if (!allowClear && direct.isEmpty() && current != null && !current.isEmpty()) {
+        throw new IllegalArgumentException("AI 返回了空课表，已阻止自动清空现有安排");
       }
       return direct;
     }
