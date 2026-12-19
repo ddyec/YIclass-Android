@@ -512,6 +512,7 @@ class ApplicationTest {
 
         val widgets = Shadows.shadowOf(AppWidgetManager.getInstance(context))
         val id = widgets.createWidget(AgendaWidget::class.java, R.layout.agenda_widget)
+        AgendaWidget.awaitIdleForTest()
         Store(context).use { db ->
             settings.put("term", "2026-08-31")
             db.replace(db.snapshot().revision(), sampleSchedule())
