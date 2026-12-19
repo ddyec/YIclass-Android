@@ -412,8 +412,10 @@ private fun WeekGridStage(
     val ext = LocalYIColors.current
     val density = LocalDensity.current
     val today = remember(zone) { LocalDate.now(zone) }
-    val nowZdt = ZonedDateTime.now(zone)
-    val nowMin = nowZdt.hour * 60 + nowZdt.minute
+    val nowMin = remember(zone) {
+        val nowZdt = ZonedDateTime.now(zone)
+        nowZdt.hour * 60 + nowZdt.minute
+    }
     val axisW = 36.dp
     val nightStart = if (starts.size > 8) starts[8] else 1140
 
@@ -1011,8 +1013,10 @@ private fun DayTimelineStage(
     val density = LocalDensity.current
     val navBottomDp = with(density) { WindowInsets.navigationBars.getBottom(this).toDp() }
     val today = remember(zone) { LocalDate.now(zone) }
-    val nowZdt = ZonedDateTime.now(zone)
-    val nowMin = nowZdt.hour * 60 + nowZdt.minute
+    val nowMin = remember(zone) {
+        val nowZdt = ZonedDateTime.now(zone)
+        nowZdt.hour * 60 + nowZdt.minute
+    }
     val weekItems = rememberWeekItems(items, monday, termMonday)
     val dayItems = remember(weekItems, items, monday, selectedDate, termMonday) {
         val selectedIndex = (0 until 7).firstOrNull {
@@ -1127,11 +1131,15 @@ private fun DayTimelineStage(
         ) {
             // Daily Rhythm Hero Card
             item {
-                val courses = dayItems.count { it.type != "EVENT" }
+                val courses = remember(dayItems) { dayItems.count { it.type != "EVENT" } }
                 val events = dayItems.size - courses
-                val morningCount = dayItems.count { it.start < 780 }
-                val afternoonCount = dayItems.count { it.start in 780..1079 }
-                val eveningCount = dayItems.count { it.start >= 1080 }
+                val (morningCount, afternoonCount, eveningCount) = remember(dayItems) {
+                    Triple(
+                        dayItems.count { it.start < 780 },
+                        dayItems.count { it.start in 780..1079 },
+                        dayItems.count { it.start >= 1080 }
+                    )
+                }
 
                 Surface(
                     shape = RoundedCornerShape(20.dp),
@@ -1481,7 +1489,7 @@ private fun CatalogListStage(
     }
 
     val grouped = remember(filtered) { filtered.groupBy { it.day } }
-    val courseCount = items.count { it.type != "EVENT" }
+    val courseCount = remember(items) { items.count { it.type != "EVENT" } }
     val eventCount = items.size - courseCount
 
     LazyColumn(

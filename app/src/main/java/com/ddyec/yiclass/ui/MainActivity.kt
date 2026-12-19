@@ -164,6 +164,8 @@ class MainActivity : AppCompatActivity() {
     internal var exactAlarmEnabledState by mutableStateOf(true)
     internal var activeSheetState by mutableStateOf<ActiveSheet>(ActiveSheet.None)
     internal var showAssistantState by mutableStateOf(false)
+    internal val dockCompactState = mutableStateOf(false)
+    internal var onActiveScreenComposed: (() -> Unit)? = null
 
     // Dialog / Snackbar state
     private var loadingMessageState by mutableStateOf<String?>(null)
@@ -490,19 +492,18 @@ class MainActivity : AppCompatActivity() {
         val pendingEvents = remember(itemsState) {
             itemsState.count { it.type == "EVENT" && !it.done }
         }
-        var dockCompact by remember { mutableStateOf(false) }
 
         LaunchedEffect(pageState, modeState) {
-            dockCompact = false
+            dockCompactState.value = false
         }
 
         val dockScrollConnection = remember {
             object : NestedScrollConnection {
                 override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                    if (available.y < -8f && !dockCompact) {
-                        dockCompact = true
-                    } else if (available.y > 8f && dockCompact) {
-                        dockCompact = false
+                    if (available.y < -8f && !dockCompactState.value) {
+                        dockCompactState.value = true
+                    } else if (available.y > 8f && dockCompactState.value) {
+                        dockCompactState.value = false
                     }
                     return Offset.Zero
                 }
@@ -531,6 +532,7 @@ class MainActivity : AppCompatActivity() {
                     label = "mainPage",
                     modifier = Modifier.fillMaxSize()
                 ) { p ->
+                        onActiveScreenComposed?.invoke()
                         when (p) {
                             0 -> ScheduleScreen(
                                 tableTitle = tableTitleState,
@@ -689,7 +691,7 @@ class MainActivity : AppCompatActivity() {
                 FloatingGlassDock(
                     selectedPage = pageState,
                     pendingEventCount = pendingEvents,
-                    compact = dockCompact,
+                    compactProvider = { dockCompactState.value },
                     onSelectPage = { pageState = it },
                     onOpenAssistant = {
                         showAssistantState = true
