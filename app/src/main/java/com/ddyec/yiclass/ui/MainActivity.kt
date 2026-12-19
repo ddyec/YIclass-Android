@@ -11,6 +11,7 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Looper
 import android.provider.OpenableColumns
 import android.provider.Settings as AndroidSettings
 import android.util.Base64
@@ -29,6 +30,8 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -381,31 +384,43 @@ class MainActivity : AppCompatActivity() {
         term: LocalDate,
         onApplyOnStorage: () -> Unit
     ) {
-        val conflicts = Schedule.conflicts(next, term)
-        val body = detail + if (conflicts.isEmpty()) {
-            "\n\n未检测到时间冲突。"
-        } else {
-            "\n\n发现时间冲突：\n" + conflicts.joinToString("\n")
-        }
-        postToUi {
-            reviewPromptState = ReviewPrompt(
-                title = title,
-                message = body,
-                confirmLabel = if (conflicts.isEmpty()) "确认保存" else "仍然保存",
-                onConfirm = {
-                    runOnStorage {
-                        try {
-                            if (store.snapshot().revision() != base.revision()) {
-                                postToUi { errorMessageState = "课表已变化，请重新预览" }
-                            } else {
-                                onApplyOnStorage()
+        val computeAndShow = {
+            val conflicts = Schedule.conflicts(next, term)
+            val body = detail + if (conflicts.isEmpty()) {
+                "\n\n未检测到时间冲突。"
+            } else {
+                val suffix = if (conflicts.size >= Schedule.MAX_CONFLICTS) {
+                    "\n… 冲突较多，仅显示前 ${Schedule.MAX_CONFLICTS} 条"
+                } else {
+                    ""
+                }
+                "\n\n发现时间冲突：\n" + conflicts.joinToString("\n") + suffix
+            }
+            postToUi {
+                reviewPromptState = ReviewPrompt(
+                    title = title,
+                    message = body,
+                    confirmLabel = if (conflicts.isEmpty()) "确认保存" else "仍然保存",
+                    onConfirm = {
+                        runOnStorage {
+                            try {
+                                if (store.snapshot().revision() != base.revision()) {
+                                    postToUi { errorMessageState = "课表已变化，请重新预览" }
+                                } else {
+                                    onApplyOnStorage()
+                                }
+                            } catch (e: Exception) {
+                                postToUi { errorMessageState = e.message ?: "保存失败，请重试" }
                             }
-                        } catch (e: Exception) {
-                            postToUi { errorMessageState = e.message ?: "保存失败，请重试" }
                         }
                     }
-                }
-            )
+                )
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            runOnWorker(computeAndShow)
+        } else {
+            computeAndShow()
         }
     }
 
@@ -1049,7 +1064,15 @@ class MainActivity : AppCompatActivity() {
             AlertDialog(
                 onDismissRequest = { reviewPromptState = null },
                 title = { Text(prompt.title) },
-                text = { Text(prompt.message) },
+                text = {
+                    Box(
+                        modifier = Modifier
+                            .heightIn(max = 360.dp)
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        Text(prompt.message)
+                    }
+                },
                 dismissButton = {
                     TextButton(onClick = { reviewPromptState = null }) { Text("取消") }
                 },
