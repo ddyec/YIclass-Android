@@ -198,12 +198,14 @@ class MainActivity : AppCompatActivity() {
         store = Store(this)
         historyStore = AssistantHistoryStore(this)
 
-        var initSelected = LocalDate.now(settings.zone())
-        if (intent.hasExtra("date")) {
-            runCatching { initSelected = LocalDate.parse(intent.getStringExtra("date")) }
-        }
+        val today = LocalDate.now(settings.zone())
+        val intentDate = runCatching { intent?.getStringExtra("date") }.getOrNull()
+        var initSelected = parseBoundedDate(intentDate, today)
         if (savedInstanceState != null) {
-            initSelected = LocalDate.parse(savedInstanceState.getString("selected", initSelected.toString()))
+            initSelected = parseBoundedDate(
+                runCatching { savedInstanceState.getString("selected") }.getOrNull(),
+                initSelected
+            )
             modeState = savedInstanceState.getInt("mode")
             pageState = savedInstanceState.getInt("page")
             if (savedInstanceState.containsKey("evening")) {
@@ -211,9 +213,15 @@ class MainActivity : AppCompatActivity() {
             }
         }
         selectedDateState = initSelected
+        val defaultMonday = initSelected.with(DayOfWeek.MONDAY)
         mondayState = if (savedInstanceState != null) {
-            LocalDate.parse(savedInstanceState.getString("monday", initSelected.with(DayOfWeek.MONDAY).toString()))
-        } else initSelected.with(DayOfWeek.MONDAY)
+            parseBoundedDate(
+                runCatching { savedInstanceState.getString("monday") }.getOrNull(),
+                defaultMonday
+            )
+        } else {
+            defaultMonday
+        }
 
         syncFromStorage()
 
@@ -1521,6 +1529,17 @@ class MainActivity : AppCompatActivity() {
             FileOutputStream(File(filesDir, "yiclass-schedule.json")).use {
                 it.write(json.toByteArray(StandardCharsets.UTF_8))
             }
+        }
+    }
+
+    internal companion object {
+        internal const val MIN_SUPPORTED_YEAR = 1970
+        internal const val MAX_SUPPORTED_YEAR = 2100
+
+        internal fun parseBoundedDate(raw: String?, fallback: LocalDate): LocalDate {
+            if (raw.isNullOrBlank()) return fallback
+            val parsed = runCatching { LocalDate.parse(raw) }.getOrNull() ?: return fallback
+            return if (parsed.year in MIN_SUPPORTED_YEAR..MAX_SUPPORTED_YEAR) parsed else fallback
         }
     }
 }
