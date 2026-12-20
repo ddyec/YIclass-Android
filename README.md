@@ -27,11 +27,11 @@
   - 提供 **小号（2×2）**、**中号（4×2）**、**大号（4×3）** 三种支持自由缩放的桌面小组件：正在上课时独占展示当前课程，课前展示今日待上列表，晚间最后一节课结束后自动切换明日预告。
   - 支持在设置中开启**锁屏常驻课表卡片**，并支持长按桌面图标的快捷方式。
 - **AI 课表助手**：
-  - 采用与 iOS 版一致的极简全屏对话界面，内置 **DeepSeek V4.1 Flash / V4 Pro** 两档模型切换与**深度思考**开关。
-  - 支持自然语言查询冲突、增删课程、单次调课、安排日程，以及附加**截图**或 **PDF / 文本文件**供 AI 识别整理。
-  - 每次 AI 修改课表前自动保存恢复点，支持对话内一键撤销，也可在历史记录中切换对话或恢复到任意更改前的课表。
+  - 采用与 iOS 版一致的极简全屏对话界面，内置 **DeepSeek V4.1 Flash / V4 Pro** 两档模型切换与**深度思考**开关；AI 请求运行在独立可取消执行器中，不阻塞本地导入与备份。
+  - 自动注入本校真实作息节次表、当前教学周与 14 天日历对照，支持多轮上下文与附件摘要记忆、局部更新自动保留原有课程字段以及 JSON 校验自愈重试。
+  - 支持自然语言查询冲突、增删课程、单次调课、安排日程，以及附加**截图**或 **PDF / 文本文件**（带不可信附件防注入隔离）；所有 AI 课表修改均先经二次确认弹窗并自动保存恢复点，支持对话内一键撤销与历史版本回滚。
 - **本地 PDF 导入与备份**：
-  - 本地按真实星期表头与文字坐标解析教务 PDF（支持旋转页面、多页续表与单双周），逐项勾选核对并去重后导入；支持应用内直接查看原始 PDF。
+  - 本地按真实星期表头与文字坐标解析教务 PDF（支持旋转页面、多页续表与单双周），逐项勾选核对并去重后导入；应用内 PDF 预览支持**图片预览 / 结构化文本**双模式与后台异步渲染。
   - 支持课表、学期首周、时区与作息时间的 JSON 导出与恢复；备份文件不包含 API Key。
 - **外观与安全**：
   - 设置页内置主题色工坊，支持跟随系统 / 浅色 / 深色模式、5 套精选品牌配色（深海蓝、翡松绿、暮光紫、琥珀橙、绯樱粉）以及 Android 12+ 动态配色（Material You）。
@@ -45,8 +45,8 @@
 
 | 版本 | 安装包 | 说明 |
 | --- | --- | --- |
-| **v2.0.1** | [YIClass-v2.0.1.apk](https://github.com/ddyec/YIclass-Android/releases/download/v2.0.1/YIClass-v2.0.1.apk) | 推荐下载，已开启 R8 优化与体积精简（`v1.2.3`/`v1.2.4`/`v2.0.0` 可直接覆盖升级） |
-| **v2.0.1** | [YIClass-v2.0.1-debug.apk](https://github.com/ddyec/YIclass-Android/releases/download/v2.0.1/YIClass-v2.0.1-debug.apk) | 调试版本 |
+| **v2.0.2** | [YIClass-v2.0.2.apk](https://github.com/ddyec/YIclass-Android/releases/download/v2.0.2/YIClass-v2.0.2.apk) | 推荐下载，已开启 R8 优化与体积精简（`v1.2.3`/`v1.2.4`/`v2.0.0`/`v2.0.1` 可直接覆盖升级） |
+| **v2.0.2** | [YIClass-v2.0.2-debug.apk](https://github.com/ddyec/YIclass-Android/releases/download/v2.0.2/YIClass-v2.0.2-debug.apk) | 调试版本 |
 
 也可在 [Actions 页面](https://github.com/ddyec/YIclass-Android/actions) 获取每次提交自动构建的产物。
 
@@ -72,7 +72,7 @@ YICLASS_KEY_PASSWORD=*** \
 通过 ADB 安装到真机：
 
 ```bash
-adb install -r app/build/outputs/apk/release/YIClass-v2.0.1.apk
+adb install -r app/build/outputs/apk/release/YIClass-v2.0.2.apk
 ```
 
 如需使用本地私有教务 PDF 文件运行真实文档回归测试（包含 0°/90°/180°/270° 旋转页面校验）：
