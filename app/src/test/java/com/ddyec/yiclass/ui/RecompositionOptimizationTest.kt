@@ -480,17 +480,13 @@ class RecompositionOptimizationTest {
                 }
                 composeRule.waitForIdle()
 
-                // Verify initial collapsed (8-period) layout geometry
+                // Verify initial collapsed (8-period) layout geometry (overlapping courses stack into one full-column card after PR #35)
                 val singleBefore = composeRule.onNode(hasContentDescription(singleCourse.title, substring = true))
                     .fetchSemanticsNode().boundsInRoot
-                val overlapABefore = composeRule.onNode(hasContentDescription(overlapA.title, substring = true))
+                val overlapBefore = composeRule.onNode(hasContentDescription(overlapA.title, substring = true))
                     .fetchSemanticsNode().boundsInRoot
-                val overlapBBefore = composeRule.onNode(hasContentDescription(overlapB.title, substring = true))
-                    .fetchSemanticsNode().boundsInRoot
-                assertTrue("Overlapping cards must sit side by side", overlapABefore.right <= overlapBBefore.left + 1f)
-                assertEquals("Overlapping cards must share top coordinate", overlapABefore.top, overlapBBefore.top, 1f)
-                assertEquals("Overlapping cards must share height", overlapABefore.height, overlapBBefore.height, 1f)
-                assertEquals("Single and overlapping 2-period cards share top", singleBefore.top, overlapABefore.top, 1f)
+                assertEquals("Stacked conflict card shares top with single 2-period card", singleBefore.top, overlapBefore.top, 1f)
+                assertEquals("Stacked conflict card shares height with single 2-period card", singleBefore.height, overlapBefore.height, 1f)
 
                 // Step frame-by-frame through the full spring animation when expanding evening classes
                 composeRule.mainClock.autoAdvance = false
@@ -570,18 +566,15 @@ class RecompositionOptimizationTest {
                     // Verify expanded (10-period) layout geometry shrunk smoothly and evening items appeared
                     val singleAfterExpand = composeRule.onNode(hasContentDescription(singleCourse.title, substring = true))
                         .fetchSemanticsNode().boundsInRoot
-                    val overlapAAfterExpand = composeRule.onNode(hasContentDescription(overlapA.title, substring = true))
-                        .fetchSemanticsNode().boundsInRoot
-                    val overlapBAfterExpand = composeRule.onNode(hasContentDescription(overlapB.title, substring = true))
+                    val overlapAfterExpand = composeRule.onNode(hasContentDescription(overlapA.title, substring = true))
                         .fetchSemanticsNode().boundsInRoot
 
                     assertTrue(
                         "Expanding to 10 periods must shrink 2-period card height (${singleBefore.height} -> ${singleAfterExpand.height})",
                         singleAfterExpand.height < singleBefore.height - 5f
                     )
-                    assertTrue("Overlapping cards still sit side by side after expand", overlapAAfterExpand.right <= overlapBAfterExpand.left + 1f)
-                    assertEquals("Overlapping cards share top after expand", overlapAAfterExpand.top, overlapBAfterExpand.top, 1f)
-                    assertEquals("Overlapping cards share height after expand", overlapAAfterExpand.height, overlapBAfterExpand.height, 1f)
+                    assertEquals("Stacked conflict card shares top after expand", singleAfterExpand.top, overlapAfterExpand.top, 1f)
+                    assertEquals("Stacked conflict card shares height after expand", singleAfterExpand.height, overlapAfterExpand.height, 1f)
                     composeRule.onNode(hasContentDescription("晚间研讨D1", substring = true)).assertExists()
 
                     // Collapse evening classes back to 8 periods and verify animation recompositions + exact return coordinates

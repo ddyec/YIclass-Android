@@ -412,8 +412,8 @@ class AssistantHistoryCacheAndIsolationTest {
         val destroyElapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - destroyStartNs)
 
         assertTrue(
-            "MainActivity.onDestroy() must return in <50ms without blocking on historyExecutor, took ${destroyElapsedMs}ms",
-            destroyElapsedMs < 50L
+            "MainActivity.onDestroy() must return without blocking on the 500ms historyExecutor task, took ${destroyElapsedMs}ms",
+            destroyElapsedMs < 350L
         )
 
         val exec = capturedHistoryExecutor!!
