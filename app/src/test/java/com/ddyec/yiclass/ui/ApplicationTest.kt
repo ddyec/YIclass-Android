@@ -778,7 +778,7 @@ class ApplicationTest {
             }) {
                 composeRule.onAllNodesWithText("第 1 / 6 页").fetchSemanticsNodes().isNotEmpty() &&
                     TestShadowPdfRenderer.renderedBitmaps.size >= 1 &&
-                    composeRule.onAllNodesWithContentDescription("PDF 页面").fetchSemanticsNodes().isNotEmpty()
+                    composeRule.onAllNodesWithContentDescription("PDF 页面，第 1 页，共 6 页").fetchSemanticsNodes().isNotEmpty()
             }
 
             // Perform 5 page turns (pages 1 -> 2 -> 3 -> 4 -> 5 -> 6), waiting for each render to commit

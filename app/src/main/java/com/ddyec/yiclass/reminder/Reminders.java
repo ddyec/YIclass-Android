@@ -23,14 +23,18 @@ public final class Reminders {
   private Reminders() {}
 
   public static void refresh(Context c) {
-    var nm = c.getSystemService(NotificationManager.class);
-    nm.createNotificationChannel(
-        new NotificationChannel(CHANNEL, "上课与日程提醒", NotificationManager.IMPORTANCE_HIGH));
-    Settings s = new Settings(c);
     List<Item> items;
     try (Store store = new Store(c)) {
       items = store.snapshot().items();
     }
+    refresh(c, items);
+  }
+
+  public static void refresh(Context c, List<Item> items) {
+    var nm = c.getSystemService(NotificationManager.class);
+    nm.createNotificationChannel(
+        new NotificationChannel(CHANNEL, "上课与日程提醒", NotificationManager.IMPORTANCE_HIGH));
+    Settings s = new Settings(c);
     Instant now = Instant.now();
     LocalDate today = now.atZone(s.zone()).toLocalDate();
     Instant next = today.plusDays(1).atStartOfDay(s.zone()).toInstant();
@@ -70,7 +74,7 @@ public final class Reminders {
     if (exact)
       alarm.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next.toEpochMilli(), pending);
     else alarm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next.toEpochMilli(), pending);
-    AgendaWidget.refreshAll(c);
+    AgendaWidget.refreshAll(c, items);
     updateLiveCardAndShortcuts(c, s, items);
   }
 
@@ -203,45 +207,56 @@ public final class Reminders {
             .build());
   }
 
-  public static void deliver(Context c, long scheduledAt) {
-    Settings s = new Settings(c);
+  private static boolean canDeliver(Context c, long scheduledAt) {
     Instant at = Instant.ofEpochMilli(scheduledAt), now = Instant.now();
-    if (at.isAfter(now) || Duration.between(at, now).toMinutes() > 60) return;
-    if (Build.VERSION.SDK_INT >= 33
-        && ContextCompat.checkSelfPermission(c, Manifest.permission.POST_NOTIFICATIONS)
-            != PackageManager.PERMISSION_GRANTED) return;
-    var nm = c.getSystemService(NotificationManager.class);
+    if (at.isAfter(now) || Duration.between(at, now).toMinutes() > 60) return false;
+    return Build.VERSION.SDK_INT < 33
+        || ContextCompat.checkSelfPermission(c, Manifest.permission.POST_NOTIFICATIONS)
+            == PackageManager.PERMISSION_GRANTED;
+  }
+
+  public static void deliver(Context c, long scheduledAt) {
+    if (!canDeliver(c, scheduledAt)) return;
+    List<Item> items;
     try (Store store = new Store(c)) {
-      var snapshot = store.snapshot();
-      LocalDate day = at.atZone(s.zone()).toLocalDate();
-      var prefs = c.getSharedPreferences("delivered", 0);
-      for (int d = 0; d <= 1; d++)
-        for (Item i : Schedule.on(snapshot.items(), day.plusDays(d), s.term())) {
-          LocalDate date = day.plusDays(d);
-          if (i.done
-              || i.reminder < 0
-              || Schedule.reminder(i, date, s.zone()).toEpochMilli() != scheduledAt) continue;
-          String token = i.id + ":" + date + ":" + i.start;
-          if (prefs.getBoolean(token, false)) continue;
-          if (prefs.getAll().size() > 2000) prefs.edit().clear().apply();
-          prefs.edit().putBoolean(token, true).apply();
-          PendingIntent open =
-              PendingIntent.getActivity(
-                  c,
-                  token.hashCode(),
-                  new Intent(c, MainActivity.class).putExtra("date", date.toString()),
-                  PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-          nm.notify(
-              token.hashCode(),
-              new NotificationCompat.Builder(c, CHANNEL)
-                  .setSmallIcon(R.drawable.ic_notification)
-                  .setContentTitle(i.title)
-                  .setContentText(Schedule.time(i.start) + " · " + i.location)
-                  .setContentIntent(open)
-                  .setAutoCancel(true)
-                  .setPriority(NotificationCompat.PRIORITY_HIGH)
-                  .build());
-        }
+      items = store.snapshot().items();
     }
+    deliver(c, scheduledAt, items);
+  }
+
+  public static void deliver(Context c, long scheduledAt, List<Item> items) {
+    if (!canDeliver(c, scheduledAt)) return;
+    Settings s = new Settings(c);
+    Instant at = Instant.ofEpochMilli(scheduledAt);
+    var nm = c.getSystemService(NotificationManager.class);
+    LocalDate day = at.atZone(s.zone()).toLocalDate();
+    var prefs = c.getSharedPreferences("delivered", 0);
+    for (int d = 0; d <= 1; d++)
+      for (Item i : Schedule.on(items, day.plusDays(d), s.term())) {
+        LocalDate date = day.plusDays(d);
+        if (i.done
+            || i.reminder < 0
+            || Schedule.reminder(i, date, s.zone()).toEpochMilli() != scheduledAt) continue;
+        String token = i.id + ":" + date + ":" + i.start;
+        if (prefs.getBoolean(token, false)) continue;
+        if (prefs.getAll().size() > 2000) prefs.edit().clear().apply();
+        prefs.edit().putBoolean(token, true).apply();
+        PendingIntent open =
+            PendingIntent.getActivity(
+                c,
+                token.hashCode(),
+                new Intent(c, MainActivity.class).putExtra("date", date.toString()),
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        nm.notify(
+            token.hashCode(),
+            new NotificationCompat.Builder(c, CHANNEL)
+                .setSmallIcon(R.drawable.ic_notification)
+                .setContentTitle(i.title)
+                .setContentText(Schedule.time(i.start) + " · " + i.location)
+                .setContentIntent(open)
+                .setAutoCancel(true)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .build());
+      }
   }
 }

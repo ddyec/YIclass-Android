@@ -2,6 +2,7 @@
 
 package com.ddyec.yiclass.ui.sheets
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
 import android.graphics.pdf.PdfRenderer
@@ -18,6 +19,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -30,6 +32,11 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -43,6 +50,7 @@ import com.ddyec.yiclass.core.PdfTableParser
 import com.ddyec.yiclass.core.Schedule
 import com.ddyec.yiclass.data.Backup
 import com.ddyec.yiclass.data.Store
+import com.ddyec.yiclass.importer.PdfImporter
 import com.ddyec.yiclass.ui.components.*
 import com.ddyec.yiclass.ui.theme.LocalYIColors
 import java.io.File
@@ -1407,7 +1415,20 @@ private class PdfReaderSession(
     @Volatile
     private var closed = false
 
+    private var cachedStructured: PdfImporter.PageContent? = null
+
     val pageCount: Int = renderer.pageCount
+
+    suspend fun loadStructuredContent(context: Context): PdfImporter.PageContent? = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            if (closed || !isActive) return@withContext null
+            cachedStructured?.let { return@withContext it }
+            val extracted = PdfImporter().extractStructuredPages(context, temp)
+            if (closed || !isActive) return@withContext null
+            cachedStructured = extracted
+            extracted
+        }
+    }
 
     suspend fun renderPage(pageIdx: Int): Bitmap? = withContext(Dispatchers.IO) {
         mutex.withLock {
@@ -1458,12 +1479,17 @@ private class PdfReaderSession(
 fun PdfReaderSheetContent(uri: Uri, onClose: () -> Unit, onError: (String) -> Unit) {
     val context = LocalContext.current
     val cs = MaterialTheme.colorScheme
+    val ext = LocalYIColors.current
     val currentOnError by rememberUpdatedState(onError)
     var pageIdx by remember(uri) { mutableIntStateOf(0) }
     var pageCount by remember(uri) { mutableIntStateOf(0) }
+    var viewMode by remember(uri) { mutableIntStateOf(0) } // 0 = 图片预览, 1 = 结构化文本
     var session by remember(uri) { mutableStateOf<PdfReaderSession?>(null) }
     var bitmap by remember(uri) { mutableStateOf<Bitmap?>(null) }
     var isLoading by remember(uri) { mutableStateOf(true) }
+    var structuredContent by remember(uri) { mutableStateOf<PdfImporter.PageContent?>(null) }
+    var isExtractingText by remember(uri) { mutableStateOf(false) }
+    var textExtractError by remember(uri) { mutableStateOf<String?>(null) }
 
     DisposableEffect(bitmap) {
         val currentBitmap = bitmap
@@ -1552,12 +1578,49 @@ fun PdfReaderSheetContent(uri: Uri, onClose: () -> Unit, onError: (String) -> Un
         }
     }
 
+    LaunchedEffect(session, viewMode) {
+        val activeSession = session ?: return@LaunchedEffect
+        if (viewMode != 1 || structuredContent != null) return@LaunchedEffect
+        isExtractingText = true
+        textExtractError = null
+        try {
+            val extracted = activeSession.loadStructuredContent(context)
+            if (isActive) {
+                structuredContent = extracted
+                isExtractingText = false
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (isActive) {
+                isExtractingText = false
+                textExtractError = e.message ?: "无法提取 PDF 文本"
+            }
+        }
+    }
+
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
         Text("原始课表 PDF", style = MaterialTheme.typography.headlineSmall, color = cs.onSurface, modifier = Modifier.weight(1f))
         if (pageCount > 0) {
-            Text("第 ${pageIdx + 1} / $pageCount 页", fontSize = 13.sp, color = cs.onSurfaceVariant)
+            val pageAnnouncement = "当前显示第 ${pageIdx + 1} 页，共 $pageCount 页"
+            Text(
+                text = "第 ${pageIdx + 1} / $pageCount 页",
+                fontSize = 13.sp,
+                color = cs.onSurfaceVariant,
+                modifier = Modifier.semantics {
+                    liveRegion = LiveRegionMode.Polite
+                    contentDescription = pageAnnouncement
+                }
+            )
         }
     }
+    Spacer(Modifier.height(10.dp))
+    ExpressiveSegmentedControl(
+        labels = listOf("图片预览", "结构化文本"),
+        selectedIndex = viewMode,
+        onSelect = { viewMode = it },
+        modifier = Modifier.fillMaxWidth()
+    )
     Spacer(Modifier.height(10.dp))
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
         FilledTonalButton(
@@ -1572,25 +1635,164 @@ fun PdfReaderSheetContent(uri: Uri, onClose: () -> Unit, onError: (String) -> Un
         ) { Text("下一页") }
     }
     Spacer(Modifier.height(12.dp))
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .defaultMinSize(minHeight = 200.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .background(Color.White),
-        contentAlignment = Alignment.Center
-    ) {
-        val activeBitmap = bitmap?.takeUnless { it.isRecycled }
-        if (activeBitmap != null) {
-            Image(
-                bitmap = activeBitmap.asImageBitmap(),
-                contentDescription = "PDF 页面",
-                contentScale = ContentScale.FillWidth,
-                modifier = Modifier.fillMaxWidth()
-            )
+    if (viewMode == 0) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 200.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(Color.White),
+            contentAlignment = Alignment.Center
+        ) {
+            val activeBitmap = bitmap?.takeUnless { it.isRecycled }
+            if (activeBitmap != null) {
+                val pageDesc = if (pageCount > 0) {
+                    "PDF 页面，第 ${pageIdx + 1} 页，共 $pageCount 页"
+                } else {
+                    "PDF 页面"
+                }
+                Image(
+                    bitmap = activeBitmap.asImageBitmap(),
+                    contentDescription = pageDesc,
+                    contentScale = ContentScale.FillWidth,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            if (isLoading) {
+                CircularProgressIndicator()
+            }
         }
-        if (isLoading) {
-            CircularProgressIndicator()
+    } else {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 200.dp, max = 380.dp),
+            shape = RoundedCornerShape(16.dp),
+            color = ext.cardSurface,
+            border = BorderStroke(0.65.dp, ext.subtleDivider)
+        ) {
+            val textScroll = rememberScrollState()
+            val pageText = structuredContent?.pageTexts()?.getOrNull(pageIdx).orEmpty().trim()
+            val parsedItems = structuredContent?.parsedItems().orEmpty()
+            when {
+                isExtractingText || (structuredContent == null && textExtractError == null && session != null) -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 200.dp)
+                            .padding(20.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.5.dp)
+                            Spacer(Modifier.height(10.dp))
+                            Text("正在提取页面文本…", fontSize = 13.sp, color = cs.onSurfaceVariant)
+                        }
+                    }
+                }
+                textExtractError != null -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 200.dp)
+                            .padding(20.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = textExtractError ?: "无法提取 PDF 文本",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = cs.error
+                        )
+                    }
+                }
+                pageText.isEmpty() && parsedItems.isEmpty() -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 200.dp)
+                            .padding(20.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "当前页面未检测到可提取文本，可能是扫描图片型 PDF，暂不支持图片文字识别，请切换至「图片预览」查看。",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = cs.onSurfaceVariant
+                        )
+                    }
+                }
+                else -> {
+                    SelectionContainer {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .verticalScroll(textScroll)
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            if (parsedItems.isNotEmpty()) {
+                                Text(
+                                    text = "已解析课程条目（共 ${parsedItems.size} 项）",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = cs.primary,
+                                    modifier = Modifier.semantics { heading() }
+                                )
+                                parsedItems.forEach { course ->
+                                    val loc = YIFormat.cleanLocation(course.location)
+                                    val meta = buildList {
+                                        add(YIFormat.dayName(course.day))
+                                        add("${Schedule.time(course.start)}-${Schedule.time(course.end)}")
+                                        if (course.weeks.isNotBlank()) add("${course.weeks}周")
+                                        if (loc.isNotBlank() && loc != "未排地点") add(loc)
+                                        if (course.teacher.isNotBlank()) add(course.teacher)
+                                    }.joinToString(" · ")
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = cs.surfaceContainerLow,
+                                        border = BorderStroke(0.5.dp, ext.subtleDivider),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                                            Text(
+                                                text = course.title,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = cs.onSurface
+                                            )
+                                            Spacer(Modifier.height(2.dp))
+                                            Text(
+                                                text = meta,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = cs.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            if (pageText.isNotEmpty()) {
+                                Text(
+                                    text = "第 ${pageIdx + 1} 页文本内容",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = cs.onSurface,
+                                    modifier = Modifier.semantics { heading() }
+                                )
+                                Text(
+                                    text = pageText,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = cs.onSurface
+                                )
+                            } else {
+                                Text(
+                                    text = "第 ${pageIdx + 1} 页未检测到可提取文本，可能是扫描图片页。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = cs.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
     Spacer(Modifier.height(12.dp))

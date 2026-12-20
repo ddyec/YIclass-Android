@@ -144,9 +144,9 @@ class StoreAndBackupSanitizationTest {
             // Initialize schema and insert one valid item.
             store.replace(0L, listOf(validItem("valid-1", "大学英语")))
 
-            // Manually inject legacy corrupt rows directly into SQLite (version 1 schema unchanged).
+            // Manually inject corrupt rows directly into SQLite (schema v2 after PR #14).
             val db = store.writableDatabase
-            assertEquals(1, db.version)
+            assertEquals(2, db.version)
             val corruptRows = listOf(
                 "legacy-star" to "{\"id\":\"legacy-star\",\"title\":\"\\u2605\",\"type\":\"COURSE\",\"day\":1,\"start\":510,\"end\":555,\"weeks\":\"1-16\",\"date\":\"\",\"location\":\"\",\"teacher\":\"\",\"notes\":\"\",\"color\":0,\"reminder\":15,\"done\":false,\"excludedDates\":[]}",
                 "legacy-bom" to "{\"id\":\"legacy-bom\",\"title\":\"\\uFEFF\",\"type\":\"COURSE\",\"day\":1,\"start\":510,\"end\":555,\"weeks\":\"1-16\",\"date\":\"\",\"location\":\"\",\"teacher\":\"\",\"notes\":\"\",\"color\":0,\"reminder\":15,\"done\":false,\"excludedDates\":[]}",
