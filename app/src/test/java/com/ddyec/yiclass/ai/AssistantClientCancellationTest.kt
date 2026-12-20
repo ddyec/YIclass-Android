@@ -1,10 +1,13 @@
 package com.ddyec.yiclass.ai
 
+import com.ddyec.yiclass.core.Item
 import com.ddyec.yiclass.data.Settings
 import com.ddyec.yiclass.data.Store
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import java.time.LocalDate
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -219,7 +222,7 @@ class AssistantClientCancellationTest {
                 // 2. Measure uncancelled baseline wait time against the same delayed server
                 val baselineClient = createLocalAssistantClient(server.port)
                 val baselineStartNs = System.nanoTime()
-                val plan = baselineClient.propose(
+                val result = baselineClient.propose(
                     "正常等待测试",
                     Store.Snapshot(0, emptyList()),
                     settings,
@@ -228,7 +231,10 @@ class AssistantClientCancellationTest {
                 )
                 val uncancelledWaitMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - baselineStartNs)
 
-                assertNotNull(plan)
+                assertNotNull(result)
+                assertNotNull(result.plan())
+                assertTrue(result.previewItems().isEmpty())
+                assertEquals(LocalDate.of(2026, 8, 31), result.termDate())
                 assertTrue(
                     "Expected uncancelled request to wait at least ${delayMs - 200} ms, took ${uncancelledWaitMs} ms",
                     uncancelledWaitMs >= delayMs - 200L
@@ -240,6 +246,40 @@ class AssistantClientCancellationTest {
                 releaseBlockedServer.countDown()
                 callerExecutor.shutdownNow()
             }
+        }
+    }
+
+    @Test
+    fun proposeReturnsValidatedPreviewItemsAndTermDate() {
+        val addBody = """{"choices":[{"message":{"content":"{\"message\":\"已新增课程\",\"operations\":[{\"action\":\"add\",\"item\":{\"title\":\"高等数学\",\"type\":\"COURSE\",\"day\":1,\"start\":510,\"end\":610,\"weeks\":\"1-16\",\"location\":\"教学楼101\"}}]}"}}]}"""
+        LocalDelayedHttpServer { _ -> addBody }.use { server ->
+            val settings = Settings(RuntimeEnvironment.getApplication())
+            settings.put("endpoint", "https://api.deepseek.com")
+            settings.put("term", "2026-08-31")
+
+            val existing = Item().apply {
+                id = "existing-1"
+                title = "线性代数"
+                weeks = "1-16"
+                day = 2
+                start = 510
+                end = 555
+            }
+            val client = createLocalAssistantClient(server.port)
+            val result = client.propose(
+                "添加高数",
+                Store.Snapshot(1, listOf(existing)),
+                settings,
+                "sk-test",
+                emptyList()
+            )
+
+            assertEquals("已新增课程", result.plan().message)
+            assertEquals(LocalDate.of(2026, 8, 31), result.termDate())
+            assertEquals(2, result.previewItems().size)
+            assertEquals("existing-1", result.previewItems()[0].id)
+            assertEquals("高等数学", result.previewItems()[1].title)
+            assertEquals("教学楼101", result.previewItems()[1].location)
         }
     }
 }
