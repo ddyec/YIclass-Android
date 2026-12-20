@@ -26,6 +26,39 @@ public final class Plan {
     return preview(current, term, false);
   }
 
+  private static void syncDayFromDate(Item item) {
+    if (item != null && item.date != null) {
+      item.date = item.date.trim();
+      if (!item.date.isEmpty()) {
+        item.day = LocalDate.parse(item.date).getDayOfWeek().getValue();
+      }
+    }
+  }
+
+  private static Item resolveExisting(
+      String rawId, List<Item> originalOrder, Map<String, Item> byId) {
+    if (rawId == null) return null;
+    Item direct = byId.get(rawId);
+    if (direct != null) return direct;
+    String trimmed = rawId.trim();
+    if (trimmed.isEmpty()) return null;
+    Item byTrimmed = byId.get(trimmed);
+    if (byTrimmed != null) return byTrimmed;
+    if (trimmed.startsWith("#") && trimmed.length() > 1 && originalOrder != null) {
+      try {
+        int idx = Integer.parseInt(trimmed.substring(1)) - 1;
+        if (idx >= 0 && idx < originalOrder.size()) {
+          Item orig = originalOrder.get(idx);
+          if (orig != null && orig.id != null) {
+            return byId.get(orig.id);
+          }
+        }
+      } catch (NumberFormatException ignored) {
+      }
+    }
+    return null;
+  }
+
   public List<Item> preview(List<Item> current, LocalDate term, boolean allowClear) {
     if (items != null && (operations == null || operations.isEmpty())) {
       if (items.size() > 5000) throw new IllegalArgumentException("课程数量超过上限");
@@ -45,6 +78,7 @@ public final class Plan {
         if (copy.type == null || copy.type.isEmpty()) copy.type = "COURSE";
         if (copy.weeks == null || copy.weeks.isEmpty()) copy.weeks = "1-16";
         if (copy.date == null) copy.date = "";
+        syncDayFromDate(copy);
         copy.validate();
         direct.add(copy);
       }
@@ -81,18 +115,21 @@ public final class Plan {
         if (copy.type == null || copy.type.isEmpty()) copy.type = "COURSE";
         if (copy.weeks == null || copy.weeks.isEmpty()) copy.weeks = "1-16";
         if (copy.date == null) copy.date = "";
+        syncDayFromDate(copy);
         copy.validate();
         if (byId.put(copy.id, copy) != null) throw new IllegalArgumentException("重复课程 ID");
         continue;
       }
-      Item existing = op.id == null ? null : byId.get(op.id);
-      if (existing == null) throw new IllegalArgumentException("未找到原课程，请重试");
+      Item existing = resolveExisting(op.id, current, byId);
+      if (existing == null) throw new IllegalArgumentException("未找到原课程（id=" + op.id + "），请核对课表中的课程 ID");
+      op.id = existing.id;
       if (!"update".equals(op.action) && !"delete".equals(op.action))
         throw new IllegalArgumentException("未知操作：" + op.action);
+      op.scopeDate = op.scopeDate.trim();
       boolean scoped = !op.scopeDate.isEmpty();
       if (scoped) {
         LocalDate date = LocalDate.parse(op.scopeDate);
-        if (!existing.on(date, term)) throw new IllegalArgumentException("指定日期没有这门课");
+        if (!existing.on(date, term)) throw new IllegalArgumentException("指定日期（" + op.scopeDate + "）没有《" + existing.title + "》这门课");
       }
       boolean single = scoped && existing.date.isEmpty();
       if (single) existing.excludedDates.add(op.scopeDate);
@@ -102,15 +139,18 @@ public final class Plan {
         Item copy = op.item.copy();
         copy.id = single ? UUID.randomUUID().toString() : existing.id;
         if (copy.excludedDates == null) copy.excludedDates = new HashSet<>();
-        if (copy.location == null) copy.location = "";
-        if (copy.teacher == null) copy.teacher = "";
-        if (copy.notes == null) copy.notes = "";
+        if (copy.title == null || copy.title.isEmpty()) copy.title = existing.title;
+        if (copy.location == null || copy.location.isEmpty()) copy.location = existing.location;
+        if (copy.teacher == null || copy.teacher.isEmpty()) copy.teacher = existing.teacher;
+        if (copy.notes == null || copy.notes.isEmpty()) copy.notes = existing.notes;
         if (copy.type == null || copy.type.isEmpty()) copy.type = existing.type;
         if (copy.weeks == null || copy.weeks.isEmpty()) copy.weeks = existing.weeks;
         if (copy.date == null) copy.date = "";
+        if (copy.color == 0 && existing.color != 0) copy.color = existing.color;
         if (single && copy.date.isEmpty()) copy.date = op.scopeDate;
         if (single) copy.excludedDates = new HashSet<>();
         if (!single) copy.excludedDates.addAll(existing.excludedDates);
+        syncDayFromDate(copy);
         copy.validate();
         if (byId.put(copy.id, copy) != null) throw new IllegalArgumentException("重复课程 ID");
       }

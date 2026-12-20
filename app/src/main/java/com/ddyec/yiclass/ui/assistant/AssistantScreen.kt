@@ -100,12 +100,22 @@ fun AssistantOverlay(
     onClearAttachment: () -> Unit,
     onSend: (String) -> Unit,
     onCancelBusy: () -> Unit,
-    onUndoLastChange: () -> Unit
+    onUndoLastChange: () -> Unit,
+    restoredDraft: String? = null,
+    onDraftRestored: () -> Unit = {}
 ) {
     val cs = MaterialTheme.colorScheme
     val ext = LocalYIColors.current
     AssistantRecompositionProbe.onOverlayComposed?.invoke()
     val composerState = remember { AssistantComposerState() }
+    LaunchedEffect(restoredDraft) {
+        if (!restoredDraft.isNullOrEmpty()) {
+            if (composerState.text.isBlank()) {
+                composerState.setDraft(restoredDraft)
+            }
+            onDraftRestored()
+        }
+    }
     var showHistory by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
 

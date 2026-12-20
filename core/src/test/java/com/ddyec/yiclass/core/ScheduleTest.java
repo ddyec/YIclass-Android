@@ -585,4 +585,44 @@ public class ScheduleTest {
     List<String> noDeleteLines = noDeletePlan.summarize(List.of(firstDup), List.of());
     assertEquals(List.of("＋ 新增：新增课 · 周一 1-16 08:30–09:15 · 教学楼101"), noDeleteLines);
   }
+
+  @Test
+  public void planUpdatePreservesUnmodifiedMetadataResolvesIndexAliasAndSyncsDayFromDate() {
+    Item math = item("1-16", 510, 605);
+    math.id = "course-math-uuid";
+    math.title = "高等数学";
+    math.location = "致明楼 501";
+    math.teacher = "张老师";
+    math.notes = "带计算器";
+    math.color = 3;
+
+    // 1. Partial update via #1 alias omits location/teacher/notes/color/title
+    Plan partial = new Plan();
+    Plan.Operation op = new Plan.Operation();
+    op.action = "update";
+    op.id = "#1";
+    op.scopeDate = "2026-08-31";
+    op.item = new Item();
+    op.item.title = "";
+    op.item.date = "2026-09-02"; // Wednesday
+    op.item.day = 1; // intentionally stale day; should auto-sync to 3 (Wednesday)
+    op.item.start = 620;
+    op.item.end = 715;
+    partial.operations.add(op);
+
+    List<Item> next = partial.preview(List.of(math), term);
+    assertEquals(2, next.size());
+    assertEquals("course-math-uuid", op.id);
+
+    Item moved =
+        next.stream().filter(i -> "2026-09-02".equals(i.date)).findFirst().orElseThrow();
+    assertEquals("高等数学", moved.title);
+    assertEquals("致明楼 501", moved.location);
+    assertEquals("张老师", moved.teacher);
+    assertEquals("带计算器", moved.notes);
+    assertEquals(3, moved.color);
+    assertEquals(3, moved.day); // auto-synced to Wednesday
+    assertEquals(620, moved.start);
+    assertEquals(715, moved.end);
+  }
 }

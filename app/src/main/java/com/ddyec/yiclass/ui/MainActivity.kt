@@ -101,7 +101,8 @@ data class ReviewPrompt(
     val title: String,
     val message: String,
     val confirmLabel: String,
-    val onConfirm: () -> Unit
+    val onConfirm: () -> Unit,
+    val onDismiss: () -> Unit = {}
 )
 
 class MainActivity : AppCompatActivity() {
@@ -189,6 +190,8 @@ class MainActivity : AppCompatActivity() {
     internal var lastUndoSnapshot: List<Item>? = null
     internal var lastUndoMsgIdxState by mutableIntStateOf(-1)
     internal var archiveState by mutableStateOf(AssistantHistoryStore.Archive())
+    private var lastTypedPrompt = ""
+    private var restoredDraftState by mutableStateOf<String?>(null)
 
     private val pdfPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) importPdf(uri)
@@ -666,6 +669,7 @@ class MainActivity : AppCompatActivity() {
         next: List<Item>,
         detail: String,
         term: LocalDate,
+        onCancel: () -> Unit = {},
         onApplyOnStorage: () -> Unit
     ) {
         val computeAndShow = {
@@ -697,7 +701,8 @@ class MainActivity : AppCompatActivity() {
                                 postToUi { errorMessageState = e.message ?: "保存失败，请重试" }
                             }
                         }
-                    }
+                    },
+                    onDismiss = onCancel
                 )
             }
         }
@@ -954,7 +959,9 @@ class MainActivity : AppCompatActivity() {
                     onClearAttachment = { clearPendingAttachment() },
                     onSend = { text -> sendAssistantPrompt(text) },
                     onCancelBusy = { cancelAssistantRequest() },
-                    onUndoLastChange = { undoLastAssistantChange() }
+                    onUndoLastChange = { undoLastAssistantChange() },
+                    restoredDraft = restoredDraftState,
+                    onDraftRestored = { restoredDraftState = null }
                 )
             }
         }
@@ -1264,7 +1271,10 @@ class MainActivity : AppCompatActivity() {
 
         reviewPromptState?.let { prompt ->
             AlertDialog(
-                onDismissRequest = { reviewPromptState = null },
+                onDismissRequest = {
+                    reviewPromptState = null
+                    prompt.onDismiss()
+                },
                 title = { Text(prompt.title) },
                 text = {
                     Box(
@@ -1276,7 +1286,10 @@ class MainActivity : AppCompatActivity() {
                     }
                 },
                 dismissButton = {
-                    TextButton(onClick = { reviewPromptState = null }) { Text("取消") }
+                    TextButton(onClick = {
+                        reviewPromptState = null
+                        prompt.onDismiss()
+                    }) { Text("取消") }
                 },
                 confirmButton = {
                     TextButton(onClick = {
@@ -1517,6 +1530,10 @@ class MainActivity : AppCompatActivity() {
         assistantBusyState = false
         if (wasBusy && conversationState.messages.isNotEmpty() && conversationState.messages.last().role == "user") {
             conversationState.messages.removeAt(conversationState.messages.lastIndex)
+            if (lastTypedPrompt.isNotBlank()) {
+                restoredDraftState = lastTypedPrompt
+                lastTypedPrompt = ""
+            }
             messagesVersion++
         }
         cancelAiHandle(client, future)
@@ -1534,6 +1551,10 @@ class MainActivity : AppCompatActivity() {
                     lastUndoSnapshot = null
                     lastUndoMsgIdxState = -1
                     applyStorageState(state)
+                    conversationState.modelHistory.add(
+                        AssistantClient.Turn("user", "[系统状态] 用户撤销了上一次课表修改，课表已恢复修改前状态。")
+                    )
+                    persistAssistantConversation()
                     showToast("已撤销本次修改")
                 }
                 refreshRemindersOnStorage(state.snapshot.items())
@@ -1552,6 +1573,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
+        lastTypedPrompt = typed
         val reqId = UUID.randomUUID().toString()
         activeRequestId = reqId
         assistantBusyState = true
@@ -1639,8 +1661,19 @@ class MainActivity : AppCompatActivity() {
                                 this.conflicts = ArrayList(conflicts)
                             }
                             conversationState.messages.add(reply)
-                            conversationState.modelHistory.add(AssistantClient.Turn("user", question))
-                            conversationState.modelHistory.add(AssistantClient.Turn("assistant", Store.JSON.toJson(plan)))
+                            conversationState.modelHistory.add(
+                                AssistantClient.Turn(
+                                    "user",
+                                    AssistantClient.formatUserTurnWithAttachment(question, attachment)
+                                )
+                            )
+                            conversationState.modelHistory.add(
+                                AssistantClient.Turn(
+                                    "assistant",
+                                    AssistantClient.formatAssistantHistoryTurn(plan.message, summaryLines)
+                                )
+                            )
+                            lastTypedPrompt = ""
                             persistAssistantConversation()
                             messagesVersion++
                             if (changed) {
@@ -1652,7 +1685,20 @@ class MainActivity : AppCompatActivity() {
                                     "AI 建议进行以下 ${summaryLines.size} 项变更：\n\n" +
                                         summaryLines.joinToString("\n")
                                 }
-                                openReview(title, base, next, detail, termDate) {
+                                openReview(
+                                    title = title,
+                                    base = base,
+                                    next = next,
+                                    detail = detail,
+                                    term = termDate,
+                                    onCancel = {
+                                        conversationState.modelHistory.add(
+                                            AssistantClient.Turn("user", "[系统状态] 用户取消了上述修改建议，课表保持原样。")
+                                        )
+                                        persistAssistantConversation()
+                                        showToast("已取消本次修改")
+                                    }
+                                ) {
                                     val beforeItems = base.items().map { it.copy() }
                                     store.replace(base.revision(), next)
                                     writeLocalScheduleJson(next)
@@ -1665,6 +1711,10 @@ class MainActivity : AppCompatActivity() {
                                             lastUndoSnapshot = beforeItems
                                             lastUndoMsgIdxState = idx
                                         }
+                                        conversationState.modelHistory.add(
+                                            AssistantClient.Turn("user", "[系统状态] 用户已确认并应用了上述课表修改。")
+                                        )
+                                        persistAssistantConversation()
                                         showToast("课表已更新")
                                     }
                                     refreshRemindersOnStorage(updatedState.snapshot.items())
@@ -1680,6 +1730,10 @@ class MainActivity : AppCompatActivity() {
                             activeRequestId = ""
                             if (conversationState.messages.isNotEmpty() && conversationState.messages.last().role == "user") {
                                 conversationState.messages.removeAt(conversationState.messages.lastIndex)
+                            }
+                            if (lastTypedPrompt.isNotBlank()) {
+                                restoredDraftState = lastTypedPrompt
+                                lastTypedPrompt = ""
                             }
                             messagesVersion++
                             errorMessageState = e.message ?: "请求失败，请检查网络与 API Key"

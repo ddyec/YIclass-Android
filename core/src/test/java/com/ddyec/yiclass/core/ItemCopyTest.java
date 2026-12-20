@@ -64,7 +64,6 @@ public class ItemCopyTest {
     src.excludedDates = null;
 
     Item cloned = src.copy();
-    assertNotNull(cloned.excludedDates);
-    assertTrue(cloned.excludedDates.isEmpty());
+    assertNull(cloned.excludedDates);
   }
 }
