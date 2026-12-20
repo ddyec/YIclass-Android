@@ -42,6 +42,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.unit.dp
 import androidx.core.app.NotificationManagerCompat
+import com.ddyec.yiclass.YIApplication
 import com.ddyec.yiclass.ai.AssistantClient
 import com.ddyec.yiclass.core.Item
 import com.ddyec.yiclass.core.PdfTableParser
@@ -77,7 +78,7 @@ import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.RejectedExecutionException
-import java.util.concurrent.TimeUnit
+import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.atomic.AtomicReference
 
 sealed interface ActiveSheet {
@@ -113,9 +114,7 @@ class MainActivity : AppCompatActivity() {
     internal val storageExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "yiclass-storage").apply { isDaemon = true }
     }
-    internal val historyExecutor = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "yiclass-history").apply { isDaemon = true }
-    }
+    internal lateinit var historyExecutor: ScheduledExecutorService
     internal var assistantClientFactory: () -> AssistantClient = { AssistantClient() }
     internal lateinit var store: Store
     internal lateinit var settings: Settings
@@ -142,7 +141,7 @@ class MainActivity : AppCompatActivity() {
     internal var snapshot: Store.Snapshot = Store.Snapshot(0, emptyList())
     private var initialSyncPending = false
     private var cachedSnapshot: Store.Snapshot? = null
-    private var cachedArchive: AssistantHistoryStore.Archive? = null
+    private var hasLoadedArchive = false
     private var cachedArchiveStamp: Long = Long.MIN_VALUE
 
     // Reactive Compose UI state (accessible to Robolectric visual QA tests)
@@ -179,6 +178,9 @@ class MainActivity : AppCompatActivity() {
 
     // AI Assistant reactive state
     internal var conversationState by mutableStateOf(AssistantHistoryStore.Conversation())
+    private var conversationMutationVersion: Long = 0L
+    private var lastPersistedConversationRef: AssistantHistoryStore.Conversation? = null
+    private var lastPersistedConversationVersion: Long = -1L
     private var messagesVersion by mutableIntStateOf(0)
     internal var assistantBusyState by mutableStateOf(false)
     @Volatile
@@ -220,7 +222,8 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         settings = Settings(this)
         store = Store(this)
-        historyStore = AssistantHistoryStore(this)
+        historyExecutor = YIApplication.historyExecutor(this)
+        historyStore = AssistantHistoryStore(this, historyExecutor)
 
         val today = LocalDate.now(settings.zone())
         val intentDate = runCatching { intent?.getStringExtra("date") }.getOrNull()
@@ -280,6 +283,11 @@ class MainActivity : AppCompatActivity() {
         eveningState?.let { outState.putBoolean("evening", it) }
     }
 
+    override fun onStop() {
+        super.onStop()
+        flushHistoryAsync()
+    }
+
     override fun onDestroy() {
         cancelAssistantRequest()
         aiExecutor.shutdownNow()
@@ -293,12 +301,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         storageExecutor.shutdown()
-        historyExecutor.shutdown()
-        try {
-            historyExecutor.awaitTermination(3, TimeUnit.SECONDS)
-        } catch (_: InterruptedException) {
-            Thread.currentThread().interrupt()
-        }
+        flushHistoryAsync()
         super.onDestroy()
     }
 
@@ -329,37 +332,38 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun runOnHistory(task: () -> Unit) {
-        if (historyExecutor.isShutdown) return
+        if (!::historyExecutor.isInitialized || historyExecutor.isShutdown) return
         try {
             historyExecutor.execute(task)
         } catch (_: RejectedExecutionException) {
         }
     }
 
-    private fun refreshHistoryArchive() {
+    internal fun flushHistoryAsync() {
+        if (!::historyStore.isInitialized) return
+        val storeRef = historyStore
+        runOnHistory { storeRef.flush() }
+    }
+
+    internal fun refreshHistoryArchive() {
         runOnHistory {
             val stamp = historyStore.stamp()
-            val cached = cachedArchive
-            val archive = if (cached != null && stamp == cachedArchiveStamp) {
-                cached
-            } else {
-                historyStore.load().also {
-                    cachedArchive = it
-                    cachedArchiveStamp = historyStore.stamp()
-                }
+            if (hasLoadedArchive && stamp == cachedArchiveStamp) {
+                return@runOnHistory
             }
-            val uiCopy = AssistantHistoryStore.copyArchive(archive)
-            postToUi { archiveState = uiCopy }
+            val loaded = historyStore.load()
+            cachedArchiveStamp = historyStore.stamp()
+            hasLoadedArchive = true
+            postToUi { archiveState = loaded }
         }
     }
 
     private fun recordRevisionAsync(title: String, beforeItems: List<Item>) {
         runOnHistory {
             val updated = historyStore.recordRevision(title, beforeItems)
-            cachedArchive = updated
             cachedArchiveStamp = historyStore.stamp()
-            val uiCopy = AssistantHistoryStore.copyArchive(updated)
-            postToUi { archiveState = uiCopy }
+            hasLoadedArchive = true
+            postToUi { archiveState = updated }
         }
     }
 
@@ -1449,10 +1453,9 @@ class MainActivity : AppCompatActivity() {
     internal fun deleteAssistantConversation(id: String) {
         runOnHistory {
             val updated = historyStore.deleteConversation(id)
-            cachedArchive = updated
             cachedArchiveStamp = historyStore.stamp()
-            val uiCopy = AssistantHistoryStore.copyArchive(updated)
-            postToUi { archiveState = uiCopy }
+            hasLoadedArchive = true
+            postToUi { archiveState = updated }
         }
     }
 
@@ -1477,39 +1480,59 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun closeAssistant() {
+    private fun markConversationDirty() {
+        conversationMutationVersion++
+    }
+
+    private fun markConversationClean(conv: AssistantHistoryStore.Conversation) {
+        lastPersistedConversationRef = conv
+        lastPersistedConversationVersion = conversationMutationVersion
+    }
+
+    private fun isConversationDirty(conv: AssistantHistoryStore.Conversation): Boolean {
+        if (conv.messages.isEmpty()) return false
+        return conv !== lastPersistedConversationRef ||
+            conversationMutationVersion != lastPersistedConversationVersion
+    }
+
+    internal fun closeAssistant() {
         cancelAssistantRequest()
         persistAssistantConversation()
+        flushHistoryAsync()
         showAssistantState = false
     }
 
     internal fun persistAssistantConversation() {
         val current = conversationState
-        if (current.messages.isEmpty()) return
+        if (!isConversationDirty(current)) return
+        markConversationClean(current)
         val copy = AssistantHistoryStore.copyConversation(current)
         runOnHistory {
             val updated = historyStore.saveConversation(copy)
-            cachedArchive = updated
             cachedArchiveStamp = historyStore.stamp()
-            val uiCopy = AssistantHistoryStore.copyArchive(updated)
-            postToUi { archiveState = uiCopy }
+            hasLoadedArchive = true
+            postToUi { archiveState = updated }
         }
     }
 
-    private fun resetAssistantConversation() {
+    internal fun resetAssistantConversation() {
         cancelAssistantRequest()
         persistAssistantConversation()
-        conversationState = AssistantHistoryStore.Conversation()
+        val fresh = AssistantHistoryStore.Conversation()
+        conversationState = fresh
+        markConversationClean(fresh)
         lastUndoSnapshot = null
         lastUndoMsgIdxState = -1
         clearPendingAttachment()
         messagesVersion++
     }
 
-    private fun openAssistantConversation(target: AssistantHistoryStore.Conversation) {
+    internal fun openAssistantConversation(target: AssistantHistoryStore.Conversation) {
         cancelAssistantRequest()
         persistAssistantConversation()
-        conversationState = AssistantHistoryStore.copyConversation(target)
+        val opened = AssistantHistoryStore.copyConversation(target)
+        conversationState = opened
+        markConversationClean(opened)
         lastUndoSnapshot = null
         lastUndoMsgIdxState = -1
         clearPendingAttachment()
@@ -1554,6 +1577,7 @@ class MainActivity : AppCompatActivity() {
                     conversationState.modelHistory.add(
                         AssistantClient.Turn("user", "[系统状态] 用户撤销了上一次课表修改，课表已恢复修改前状态。")
                     )
+                    markConversationDirty()
                     persistAssistantConversation()
                     showToast("已撤销本次修改")
                 }
@@ -1674,6 +1698,7 @@ class MainActivity : AppCompatActivity() {
                                 )
                             )
                             lastTypedPrompt = ""
+                            markConversationDirty()
                             persistAssistantConversation()
                             messagesVersion++
                             if (changed) {
@@ -1695,6 +1720,7 @@ class MainActivity : AppCompatActivity() {
                                         conversationState.modelHistory.add(
                                             AssistantClient.Turn("user", "[系统状态] 用户取消了上述修改建议，课表保持原样。")
                                         )
+                                        markConversationDirty()
                                         persistAssistantConversation()
                                         showToast("已取消本次修改")
                                     }
@@ -1714,6 +1740,7 @@ class MainActivity : AppCompatActivity() {
                                         conversationState.modelHistory.add(
                                             AssistantClient.Turn("user", "[系统状态] 用户已确认并应用了上述课表修改。")
                                         )
+                                        markConversationDirty()
                                         persistAssistantConversation()
                                         showToast("课表已更新")
                                     }
