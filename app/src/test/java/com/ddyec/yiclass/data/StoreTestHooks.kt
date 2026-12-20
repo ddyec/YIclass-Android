@@ -27,6 +27,10 @@ object StoreTestHooks {
         AssistantHistoryStore.onWriteForTest = hook
     }
 
+    fun setOnHistoryCopyArchive(hook: Runnable?) {
+        AssistantHistoryStore.onCopyArchiveForTest = hook
+    }
+
     fun reset() {
         Store.onSnapshotForTest = null
         Store.onRevisionForTest = null
@@ -34,5 +38,6 @@ object StoreTestHooks {
         Store.onRowWritesForTest = null
         AssistantHistoryStore.onLoadForTest = null
         AssistantHistoryStore.onWriteForTest = null
+        AssistantHistoryStore.onCopyArchiveForTest = null
     }
 }
