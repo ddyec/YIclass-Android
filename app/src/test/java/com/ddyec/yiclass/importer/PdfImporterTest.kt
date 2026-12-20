@@ -2,13 +2,19 @@ package com.ddyec.yiclass.importer
 
 import android.content.Context
 import android.net.Uri
+import com.ddyec.yiclass.core.Item
+import com.ddyec.yiclass.core.PdfTableParser
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import com.tom_roush.pdfbox.cos.COSName
+import com.tom_roush.pdfbox.cos.COSStream
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
 import com.tom_roush.pdfbox.pdmodel.font.PDType1Font
 import com.tom_roush.pdfbox.text.PDFTextStripper
+import com.tom_roush.pdfbox.text.TextPosition
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
@@ -19,8 +25,15 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
+import java.io.Writer
+import java.nio.charset.StandardCharsets
+import java.util.concurrent.CancellationException
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.function.BooleanSupplier
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -135,6 +148,447 @@ class PdfImporterTest {
         val missingUri = Uri.fromFile(File(tempFolder.root, "does-not-exist.pdf"))
         assertEquals("", PdfImporter().extractText(context, missingUri, 0))
         assertEquals("", PdfImporter().extractText(context, missingUri, -100))
+    }
+
+    private data class BaselineExtraction(
+        val content: PdfImporter.PageContent,
+        val pageScanCount: Int
+    )
+
+    private class BaselineLimitReached : RuntimeException() {
+        override fun fillInStackTrace(): Throwable = this
+    }
+
+    private class BaselineBoundedWriter(private val maxChars: Int) : Writer() {
+        private val buffer = StringBuilder(minOf(maxChars, 4096))
+        private var started = false
+        var limitReached = false
+            private set
+
+        override fun write(cbuf: CharArray, off: Int, len: Int) {
+            for (i in off until off + len) {
+                val c = cbuf[i]
+                if (!started) {
+                    if (c <= ' ') continue
+                    started = true
+                }
+                if (buffer.length >= maxChars) {
+                    limitReached = true
+                    throw BaselineLimitReached()
+                }
+                buffer.append(c)
+            }
+        }
+
+        override fun flush() {}
+        override fun close() {}
+        fun getTrimmedText(): String = buffer.toString().trim()
+    }
+
+    private fun extractStructuredPagesBaselineDoublePass(pdfFile: File): BaselineExtraction {
+        val maxPageTextChars = 18_000
+        val maxExtractGlyphs = 300_000
+        val pageTexts = ArrayList<String>()
+        val glyphs = ArrayList<PdfTableParser.Glyph>()
+        var scanCount = 0
+
+        PDDocument.load(pdfFile).use { document ->
+            val pageCount = document.numberOfPages
+            // Pass 1: per-page text stripping
+            for (page in 1..pageCount) {
+                val writer = BaselineBoundedWriter(maxPageTextChars)
+                var glyphCount = 0
+                var glyphLimitReached = false
+                val stripper = object : PDFTextStripper() {
+                    override fun processTextPosition(text: TextPosition) {
+                        val unicode = text.unicode
+                        val weight = if (unicode != null && unicode.length > 1) unicode.length else 1
+                        glyphCount += weight
+                        if (glyphCount > maxExtractGlyphs) {
+                            glyphLimitReached = true
+                            throw BaselineLimitReached()
+                        }
+                        super.processTextPosition(text)
+                    }
+
+                    override fun startPage(pdPage: PDPage) {
+                        scanCount++
+                        super.startPage(pdPage)
+                    }
+
+                    override fun processPage(pdPage: PDPage) {
+                        try {
+                            super.processPage(pdPage)
+                        } catch (e: BaselineLimitReached) {
+                            if (glyphLimitReached && !writer.limitReached) {
+                                try {
+                                    writePage()
+                                } catch (_: BaselineLimitReached) {
+                                }
+                            }
+                            throw e
+                        }
+                    }
+                }
+                stripper.startPage = page
+                stripper.endPage = page
+                try {
+                    stripper.writeText(document, writer)
+                } catch (_: BaselineLimitReached) {
+                }
+                pageTexts.add(writer.getTrimmedText())
+            }
+            // Pass 2: whole-document glyph collection
+            try {
+                object : PDFTextStripper() {
+                    override fun processPage(pdPage: PDPage) {
+                        scanCount++
+                        super.processPage(pdPage)
+                    }
+
+                    override fun processTextPosition(t: TextPosition) {
+                        if (glyphs.size > maxExtractGlyphs) {
+                            throw BaselineLimitReached()
+                        }
+                        glyphs.add(
+                            PdfTableParser.Glyph(
+                                currentPageNo,
+                                t.xDirAdj,
+                                t.yDirAdj,
+                                t.unicode
+                            )
+                        )
+                    }
+                }.getText(document)
+            } catch (_: BaselineLimitReached) {
+                glyphs.clear()
+            }
+        }
+
+        val parsedItems: List<Item> = if (glyphs.isNotEmpty()) {
+            try {
+                PdfTableParser().parse(glyphs).items()
+            } catch (_: IllegalArgumentException) {
+                emptyList()
+            }
+        } else {
+            emptyList()
+        }
+
+        return BaselineExtraction(
+            content = PdfImporter.PageContent(pageTexts, parsedItems),
+            pageScanCount = scanCount
+        )
+    }
+
+    private fun assertItemsEqual(expected: List<Item>, actual: List<Item>) {
+        assertEquals(expected.size, actual.size)
+        for (i in expected.indices) {
+            val e = expected[i]
+            val a = actual[i]
+            assertEquals("title[$i]", e.title, a.title)
+            assertEquals("day[$i]", e.day, a.day)
+            assertEquals("start[$i]", e.start, a.start)
+            assertEquals("end[$i]", e.end, a.end)
+            assertEquals("weeks[$i]", e.weeks, a.weeks)
+            assertEquals("location[$i]", e.location, a.location)
+            assertEquals("teacher[$i]", e.teacher, a.teacher)
+        }
+    }
+
+    private fun createMultiPageTextPdf(pages: List<List<String>>): File {
+        val file = tempFolder.newFile("multipage-${System.nanoTime()}.pdf")
+        PDDocument().use { doc ->
+            for (lines in pages) {
+                val page = PDPage()
+                doc.addPage(page)
+                PDPageContentStream(doc, page, PDPageContentStream.AppendMode.OVERWRITE, true).use { cs ->
+                    if (lines.isNotEmpty()) {
+                        cs.beginText()
+                        cs.setFont(PDType1Font.HELVETICA, 10f)
+                        cs.setLeading(12f)
+                        cs.newLineAtOffset(20f, 750f)
+                        for (line in lines) {
+                            cs.showText(line)
+                            cs.newLine()
+                        }
+                        cs.endText()
+                    }
+                }
+            }
+            doc.save(file)
+        }
+        return file
+    }
+
+    private fun createTimetableGlyphPdf(extraFillerPages: Int = 0, fillerLinesPerPage: Int = 0): File {
+        val file = tempFolder.newFile("timetable-${System.nanoTime()}.pdf")
+        val headerEntries = listOf(
+            "星期一" to 40f,
+            "星期二" to 120f,
+            "星期三" to 200f,
+            "星期四" to 280f,
+            "星期五" to 360f,
+            "星期六" to 440f,
+            "星期日" to 520f
+        )
+        val mondayLines = listOf(
+            "高等数学" to 660f,
+            "(1-2节)1-16周" to 645f,
+            "场地:A101/教师:张老师" to 630f
+        )
+        val wednesdayLines = listOf(
+            "数据结构" to 660f,
+            "(3-4节)1-16周(单)" to 645f,
+            "场地:B202/教师:李老师" to 630f
+        )
+
+        val allText = buildString {
+            headerEntries.forEach { append(it.first) }
+            mondayLines.forEach { append(it.first) }
+            wednesdayLines.forEach { append(it.first) }
+        }
+        val charToByte = LinkedHashMap<Char, Int>()
+        var nextCode = 0x21
+        for (ch in allText) {
+            if (!charToByte.containsKey(ch)) {
+                charToByte[ch] = nextCode++
+            }
+        }
+
+        val cmap = buildString {
+            append("/CIDInit /ProcSet findresource begin\n")
+            append("12 dict begin\n")
+            append("begincmap\n")
+            append("/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n")
+            append("/CMapName /Adobe-Identity-UCS def\n")
+            append("/CMapType 2 def\n")
+            append("1 begincodespacerange\n")
+            append("<00> <FF>\n")
+            append("endcodespacerange\n")
+            append("${charToByte.size} beginbfchar\n")
+            for ((ch, code) in charToByte) {
+                append(String.format("<%02X> <%04X>\n", code, ch.code))
+            }
+            append("endbfchar\n")
+            append("endcmap\n")
+            append("CMapName currentdict /CMap defineresource pop\n")
+            append("end\n")
+            append("end\n")
+        }
+
+        fun encode(s: String): String =
+            s.map { ch -> charToByte.getValue(ch).toChar() }.joinToString("")
+
+        PDDocument().use { doc ->
+            val fontDict = com.tom_roush.pdfbox.cos.COSDictionary().apply {
+                setItem(COSName.TYPE, COSName.FONT)
+                setItem(COSName.SUBTYPE, COSName.TYPE1)
+                setItem(COSName.BASE_FONT, COSName.getPDFName("Helvetica"))
+                setItem(COSName.ENCODING, COSName.WIN_ANSI_ENCODING)
+                val toUnicodeStream = COSStream()
+                toUnicodeStream.createOutputStream().use { out ->
+                    out.write(cmap.toByteArray(StandardCharsets.US_ASCII))
+                }
+                setItem(COSName.TO_UNICODE, toUnicodeStream)
+            }
+            val cjkMappedFont = PDType1Font(fontDict)
+
+            val page = PDPage()
+            doc.addPage(page)
+            PDPageContentStream(doc, page, PDPageContentStream.AppendMode.OVERWRITE, true).use { cs ->
+                for ((label, x) in headerEntries) {
+                    cs.beginText()
+                    cs.setFont(cjkMappedFont, 10f)
+                    cs.newLineAtOffset(x, 720f)
+                    cs.showText(encode(label))
+                    cs.endText()
+                }
+                for ((line, y) in mondayLines) {
+                    cs.beginText()
+                    cs.setFont(cjkMappedFont, 6f)
+                    cs.newLineAtOffset(20f, y)
+                    cs.showText(encode(line))
+                    cs.endText()
+                }
+                for ((line, y) in wednesdayLines) {
+                    cs.beginText()
+                    cs.setFont(cjkMappedFont, 6f)
+                    cs.newLineAtOffset(180f, y)
+                    cs.showText(encode(line))
+                    cs.endText()
+                }
+            }
+
+            if (extraFillerPages > 0 && fillerLinesPerPage > 0) {
+                val fillerLine = "X".repeat(1000)
+                for (p in 0 until extraFillerPages) {
+                    val fillerPage = PDPage()
+                    doc.addPage(fillerPage)
+                    PDPageContentStream(doc, fillerPage, PDPageContentStream.AppendMode.OVERWRITE, true).use { cs ->
+                        cs.beginText()
+                        cs.setFont(PDType1Font.HELVETICA, 8f)
+                        cs.setLeading(9f)
+                        cs.newLineAtOffset(20f, 750f)
+                        for (l in 0 until fillerLinesPerPage) {
+                            cs.showText(fillerLine)
+                            cs.newLine()
+                        }
+                        cs.endText()
+                    }
+                }
+            }
+            doc.save(file)
+        }
+        return file
+    }
+
+    @Test
+    fun extractStructuredPagesMatchesBaselineOnMultiPageTextPdf() {
+        val pdfFile = createMultiPageTextPdf(
+            listOf(
+                listOf("   ", "Page 1 Header", "Course A 08:30-10:00"),
+                listOf("Page 2 Header", "Course B 10:20-11:50", "   "),
+                listOf("Page 3 Notes", "Lab Room 302")
+            )
+        )
+
+        val baseline = extractStructuredPagesBaselineDoublePass(pdfFile)
+        val importer = PdfImporter()
+        val actual = importer.extractStructuredPages(context, pdfFile)
+
+        assertEquals(baseline.content.pageTexts(), actual.pageTexts())
+        assertItemsEqual(baseline.content.parsedItems(), actual.parsedItems())
+        assertEquals(6, baseline.pageScanCount)
+        assertEquals(3, importer.lastStructuredPageScanCount)
+    }
+
+    @Test
+    fun extractStructuredPagesMatchesBaselineOnTimetableGlyphPdf() {
+        val pdfFile = createTimetableGlyphPdf()
+
+        val baseline = extractStructuredPagesBaselineDoublePass(pdfFile)
+        val importer = PdfImporter()
+        val actual = importer.extractStructuredPages(context, pdfFile)
+
+        assertTrue(
+            "Expected timetable PDF to parse at least 2 courses, got=${actual.parsedItems().size}, text=${actual.pageTexts()}",
+            actual.parsedItems().size >= 2
+        )
+        assertEquals(baseline.content.pageTexts(), actual.pageTexts())
+        assertItemsEqual(baseline.content.parsedItems(), actual.parsedItems())
+        assertEquals(1, importer.lastStructuredPageScanCount)
+    }
+
+    @Test
+    fun extractStructuredPagesMatchesBaselineOnScannedEmptyTextPdf() {
+        val pdfFile = createMultiPageTextPdf(listOf(emptyList(), emptyList()))
+
+        val baseline = extractStructuredPagesBaselineDoublePass(pdfFile)
+        val importer = PdfImporter()
+        val actual = importer.extractStructuredPages(context, pdfFile)
+
+        assertEquals(listOf("", ""), actual.pageTexts())
+        assertTrue(actual.parsedItems().isEmpty())
+        assertEquals(baseline.content.pageTexts(), actual.pageTexts())
+        assertItemsEqual(baseline.content.parsedItems(), actual.parsedItems())
+        assertEquals(2, importer.lastStructuredPageScanCount)
+    }
+
+    @Test
+    fun extractStructuredPagesEnforcesDocumentWideGlyphLimitWhilePreservingPageTexts() {
+        // Page 1 has a valid timetable; pages 2..5 add 4 * 85,000 = 340,000 glyphs (> 300,000).
+        val pdfFile = createTimetableGlyphPdf(extraFillerPages = 4, fillerLinesPerPage = 85)
+
+        val baseline = extractStructuredPagesBaselineDoublePass(pdfFile)
+        val importer = PdfImporter()
+        val actual = importer.extractStructuredPages(context, pdfFile)
+
+        assertTrue(
+            "Expected parsedItems to be empty when document exceeds MAX_EXTRACT_GLYPHS",
+            actual.parsedItems().isEmpty()
+        )
+        assertEquals(5, actual.pageTexts().size)
+        assertTrue("Expected page 1 text to be preserved", actual.pageTexts()[0].isNotEmpty())
+        assertTrue("Expected page 5 text to be preserved", actual.pageTexts()[4].isNotEmpty())
+        assertEquals(baseline.content.pageTexts(), actual.pageTexts())
+        assertItemsEqual(baseline.content.parsedItems(), actual.parsedItems())
+        assertEquals(5, importer.lastStructuredPageScanCount)
+    }
+
+    @Test
+    fun extractStructuredPages40PageBenchmarkVerifiesSinglePassAndMatchesBaseline() {
+        val pages = (1..40).map { pageNum ->
+            (1..25).map { lineNum ->
+                "Schedule Page $pageNum Row $lineNum - Computer Science Lab Room ${100 + lineNum}"
+            }
+        }
+        val pdfFile = createMultiPageTextPdf(pages)
+
+        // Warm up JIT / PDFBox caches once.
+        val importer = PdfImporter()
+        importer.extractStructuredPages(context, pdfFile)
+
+        val baselineStartNs = System.nanoTime()
+        val baseline = extractStructuredPagesBaselineDoublePass(pdfFile)
+        val baselineMs = (System.nanoTime() - baselineStartNs) / 1_000_000.0
+
+        val singlePassStartNs = System.nanoTime()
+        val actual = importer.extractStructuredPages(context, pdfFile)
+        val singlePassMs = (System.nanoTime() - singlePassStartNs) / 1_000_000.0
+
+        println(
+            String.format(
+                "40-page PDF benchmark: baseline_double_pass=%.2f ms (%d page scans), single_pass=%.2f ms (%d page scans), speedup=%.2fx",
+                baselineMs,
+                baseline.pageScanCount,
+                singlePassMs,
+                importer.lastStructuredPageScanCount,
+                if (singlePassMs > 0.0) baselineMs / singlePassMs else 0.0
+            )
+        )
+
+        assertEquals(40, actual.pageTexts().size)
+        assertEquals(baseline.content.pageTexts(), actual.pageTexts())
+        assertItemsEqual(baseline.content.parsedItems(), actual.parsedItems())
+        assertEquals("Baseline double-pass should scan each of 40 pages twice", 80, baseline.pageScanCount)
+        assertEquals("Single-pass should scan each of 40 pages exactly once", 40, importer.lastStructuredPageScanCount)
+    }
+
+    @Test
+    fun extractStructuredPagesAbortsEarlyWhenCancelledCooperatively() {
+        val pages = (1..15).map { pageNum ->
+            (1..20).map { lineNum -> "Page $pageNum Line $lineNum Content" }
+        }
+        val pdfFile = createMultiPageTextPdf(pages)
+        val importer = PdfImporter()
+
+        // Immediate cancellation before any page is scanned.
+        try {
+            importer.extractStructuredPages(context, pdfFile, BooleanSupplier { true })
+            fail("Expected CancellationException when already cancelled")
+        } catch (_: CancellationException) {
+            assertEquals(0, importer.lastStructuredPageScanCount)
+        }
+
+        // Mid-extraction cancellation triggered inside processTextPosition.
+        val checks = AtomicInteger(0)
+        val cancelled = AtomicBoolean(false)
+        try {
+            importer.extractStructuredPages(context, pdfFile, BooleanSupplier {
+                if (checks.incrementAndGet() >= 50) {
+                    cancelled.set(true)
+                }
+                cancelled.get()
+            })
+            fail("Expected CancellationException during cooperative cancellation")
+        } catch (_: CancellationException) {
+            assertTrue("Cancellation predicate should have triggered", cancelled.get())
+            assertTrue(
+                "Expected extraction to abort early (< 15 pages), scanned=${importer.lastStructuredPageScanCount}",
+                importer.lastStructuredPageScanCount in 1 until 15
+            )
+        }
     }
 
     private fun toUtf16BeHex(text: String): String {

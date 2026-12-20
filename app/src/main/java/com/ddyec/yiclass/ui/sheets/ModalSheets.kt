@@ -1405,35 +1405,21 @@ fun PdfImportReviewSheetContent(
     TextButton(onClick = onCancel, modifier = Modifier.fillMaxWidth()) { Text("取消") }
 }
 
-private class PdfReaderSession(
-    private val renderer: PdfRenderer,
-    private val fd: ParcelFileDescriptor,
-    private val temp: File
+internal class PdfReaderSession internal constructor(
+    val pageCount: Int,
+    private val temp: File,
+    private val renderPageBlock: (Int) -> Bitmap?,
+    private val closeRendererBlock: () -> Unit,
+    private val extractStructuredBlock: (Context, File, () -> Boolean) -> PdfImporter.PageContent
 ) {
-    private val mutex = Mutex()
-
-    @Volatile
-    private var closed = false
-
-    private var cachedStructured: PdfImporter.PageContent? = null
-
-    val pageCount: Int = renderer.pageCount
-
-    suspend fun loadStructuredContent(context: Context): PdfImporter.PageContent? = withContext(Dispatchers.IO) {
-        mutex.withLock {
-            if (closed || !isActive) return@withContext null
-            cachedStructured?.let { return@withContext it }
-            val extracted = PdfImporter().extractStructuredPages(context, temp)
-            if (closed || !isActive) return@withContext null
-            cachedStructured = extracted
-            extracted
-        }
-    }
-
-    suspend fun renderPage(pageIdx: Int): Bitmap? = withContext(Dispatchers.IO) {
-        mutex.withLock {
-            if (closed || !isActive) return@withContext null
-            val safeIdx = pageIdx.coerceIn(0, (pageCount - 1).coerceAtLeast(0))
+    constructor(
+        renderer: PdfRenderer,
+        fd: ParcelFileDescriptor,
+        temp: File
+    ) : this(
+        pageCount = renderer.pageCount,
+        temp = temp,
+        renderPageBlock = { safeIdx ->
             var bmp: Bitmap? = null
             try {
                 renderer.openPage(safeIdx).use { p ->
@@ -1446,6 +1432,81 @@ private class PdfReaderSession(
                     bmp!!.eraseColor(AndroidColor.WHITE)
                     p.render(bmp!!, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
                 }
+                bmp
+            } catch (t: Throwable) {
+                bmp?.recycle()
+                throw t
+            }
+        },
+        closeRendererBlock = {
+            kotlin.runCatching { renderer.close() }
+            kotlin.runCatching { fd.close() }
+        },
+        extractStructuredBlock = { ctx, file, isCancelled ->
+            PdfImporter().extractStructuredPages(ctx, file, isCancelled)
+        }
+    )
+
+    private val renderMutex = Mutex()
+    private val extractMutex = Mutex()
+    private val tempCleanupLock = Any()
+
+    @Volatile
+    private var closed = false
+    private var activeExtractions = 0
+    private var tempDeleted = false
+
+    private var cachedStructured: PdfImporter.PageContent? = null
+
+    suspend fun loadStructuredContent(context: Context): PdfImporter.PageContent? = withContext(Dispatchers.IO) {
+        extractMutex.withLock {
+            if (closed || !isActive) return@withContext null
+            cachedStructured?.let { return@withContext it }
+            val acquired = synchronized(tempCleanupLock) {
+                if (closed || tempDeleted) {
+                    false
+                } else {
+                    activeExtractions++
+                    true
+                }
+            }
+            if (!acquired) return@withContext null
+            try {
+                if (closed || !isActive) return@withContext null
+                val extracted = extractStructuredBlock(context, temp) { closed || !isActive }
+                if (closed || !isActive) return@withContext null
+                cachedStructured = extracted
+                extracted
+            } catch (e: CancellationException) {
+                if (closed) {
+                    null
+                } else {
+                    throw e
+                }
+            } finally {
+                val shouldDeleteTemp = synchronized(tempCleanupLock) {
+                    activeExtractions--
+                    if (closed && activeExtractions == 0 && !tempDeleted) {
+                        tempDeleted = true
+                        true
+                    } else {
+                        false
+                    }
+                }
+                if (shouldDeleteTemp) {
+                    runCatching { temp.delete() }
+                }
+            }
+        }
+    }
+
+    suspend fun renderPage(pageIdx: Int): Bitmap? = withContext(Dispatchers.IO) {
+        renderMutex.withLock {
+            if (closed || !isActive) return@withContext null
+            val safeIdx = pageIdx.coerceIn(0, (pageCount - 1).coerceAtLeast(0))
+            var bmp: Bitmap? = null
+            try {
+                bmp = renderPageBlock(safeIdx)
                 if (closed || !isActive) {
                     bmp?.recycle()
                     null
@@ -1464,11 +1525,27 @@ private class PdfReaderSession(
 
     suspend fun close() {
         withContext(NonCancellable + Dispatchers.IO) {
-            mutex.withLock {
-                if (closed) return@withLock
-                closed = true
-                runCatching { renderer.close() }
-                runCatching { fd.close() }
+            val shouldDeleteTemp = renderMutex.withLock {
+                val alreadyClosed = synchronized(tempCleanupLock) {
+                    if (closed) {
+                        true
+                    } else {
+                        closed = true
+                        false
+                    }
+                }
+                if (alreadyClosed) return@withLock false
+                closeRendererBlock()
+                synchronized(tempCleanupLock) {
+                    if (activeExtractions == 0 && !tempDeleted) {
+                        tempDeleted = true
+                        true
+                    } else {
+                        false
+                    }
+                }
+            }
+            if (shouldDeleteTemp) {
                 runCatching { temp.delete() }
             }
         }
