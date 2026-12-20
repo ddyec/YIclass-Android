@@ -1,5 +1,7 @@
 package com.ddyec.yiclass.data
 
+import java.util.function.IntConsumer
+
 object StoreTestHooks {
     fun setOnSnapshot(hook: Runnable?) {
         Store.onSnapshotForTest = hook
@@ -9,6 +11,14 @@ object StoreTestHooks {
         Store.onRevisionForTest = hook
     }
 
+    fun setOnReplace(hook: Runnable?) {
+        Store.onReplaceForTest = hook
+    }
+
+    fun setOnRowWrites(hook: IntConsumer?) {
+        Store.onRowWritesForTest = hook
+    }
+
     fun setOnHistoryLoad(hook: Runnable?) {
         AssistantHistoryStore.onLoadForTest = hook
     }
@@ -16,6 +26,8 @@ object StoreTestHooks {
     fun reset() {
         Store.onSnapshotForTest = null
         Store.onRevisionForTest = null
+        Store.onReplaceForTest = null
+        Store.onRowWritesForTest = null
         AssistantHistoryStore.onLoadForTest = null
     }
 }

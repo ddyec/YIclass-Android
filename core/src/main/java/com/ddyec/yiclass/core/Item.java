@@ -12,12 +12,39 @@ public final class Item {
   public static final int MAX_WEEKS_LENGTH = 128;
   public static final int MAX_EXCLUDED_DATES = 200;
 
-  public String id = UUID.randomUUID().toString();
+  public String id;
   public String title = "", location = "", teacher = "", notes = "";
   public String type = "COURSE", weeks = "1-20", date = "";
   public int day = 1, start = 510, end = 555, color = 0, reminder = 15;
   public boolean done = false;
-  public Set<String> excludedDates = new HashSet<>();
+  public Set<String> excludedDates;
+
+  public Item() {
+    this.id = UUID.randomUUID().toString();
+    this.excludedDates = new HashSet<>();
+  }
+
+  private Item(Item src) {
+    this.id = src.id;
+    this.title = src.title;
+    this.location = src.location;
+    this.teacher = src.teacher;
+    this.notes = src.notes;
+    this.type = src.type;
+    this.weeks = src.weeks;
+    this.date = src.date;
+    this.day = src.day;
+    this.start = src.start;
+    this.end = src.end;
+    this.color = src.color;
+    this.reminder = src.reminder;
+    this.done = src.done;
+    this.excludedDates = src.excludedDates == null ? null : new HashSet<>(src.excludedDates);
+  }
+
+  public Item copy() {
+    return new Item(this);
+  }
 
   public void sanitize() {
     if (title != null) title = PdfTableParser.cleanSymbols(title).trim();

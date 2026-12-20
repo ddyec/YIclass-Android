@@ -488,4 +488,358 @@ class StoreAndRefreshEfficiencyTest {
             assertTrue("Expected revision() to be faster than snapshot()", revAvgMs < snapAvgMs)
         }
     }
+
+    private fun readRowIds(store: Store): Map<String, Long> {
+        val result = LinkedHashMap<String, Long>()
+        store.readableDatabase.rawQuery("SELECT id, rowid FROM items ORDER BY rowid", null).use { c ->
+            while (c.moveToNext()) {
+                result[c.getString(0)] = c.getLong(1)
+            }
+        }
+        return result
+    }
+
+    @Test
+    fun targetedStoreMutationsPreserveRowIdOrderRejectStaleAndInvalidAndIsolateCaller() {
+        val schedule = buildSchedule(5)
+        Store(context).use { store ->
+            store.replace(0L, schedule)
+            val initialRowIds = readRowIds(store)
+            assertEquals(listOf("course-0", "course-1", "course-2", "course-3", "course-4"), initialRowIds.keys.toList())
+
+            val replaceCalls = AtomicInteger(0)
+            val writeCounts = mutableListOf<Int>()
+            StoreTestHooks.setOnReplace { replaceCalls.incrementAndGet() }
+            StoreTestHooks.setOnRowWrites { writeCounts.add(it) }
+
+            // 1. toggleDone flips done, increments revision, preserves rowid order, writes 1 row
+            val toggled = store.toggleDone(1L, "course-2")
+            assertNotNull(toggled)
+            assertEquals(true, toggled!!.done)
+            assertEquals(2L, store.revision())
+            assertEquals(initialRowIds, readRowIds(store))
+            assertEquals(listOf(1), writeCounts)
+
+            // 2. upsert existing row cleans symbols & legacy PDF notes, preserves rowid, isolates caller
+            val edited = schedule[1].copy().apply {
+                title = "★ 高等数学(修订)"
+                notes = "由本地 PDF 导入"
+            }
+            val persistedEdit = store.upsert(2L, edited)
+            edited.title = "调用方后续修改"
+            edited.excludedDates.add("2026-09-14")
+            assertEquals("高等数学(修订)", persistedEdit.title)
+            assertEquals("", persistedEdit.notes)
+            assertEquals(3L, store.revision())
+            assertEquals(initialRowIds, readRowIds(store))
+            val snapAfterEdit = store.snapshot()
+            assertEquals("高等数学(修订)", snapAfterEdit.items()[1].title)
+            assertTrue(snapAfterEdit.items()[1].excludedDates.isEmpty())
+            assertEquals(listOf(1, 1), writeCounts)
+
+            // 3. Stale revision is rejected with exact error message
+            try {
+                store.upsert(2L, schedule[0])
+                fail("Expected stale revision to throw")
+            } catch (e: IllegalStateException) {
+                assertEquals("课表已改变，请重新预览后保存", e.message)
+            }
+            try {
+                store.toggleDone(2L, "course-0")
+                fail("Expected stale revision to throw")
+            } catch (e: IllegalStateException) {
+                assertEquals("课表已改变，请重新预览后保存", e.message)
+            }
+            try {
+                store.delete(2L, "course-0")
+                fail("Expected stale revision to throw")
+            } catch (e: IllegalStateException) {
+                assertEquals("课表已改变，请重新预览后保存", e.message)
+            }
+            assertEquals(3L, store.revision())
+
+            // 4. Invalid item is rejected without bumping revision or mutating DB
+            val invalid = schedule[0].copy().apply { title = "◆◇" }
+            try {
+                store.upsert(3L, invalid)
+                fail("Expected invalid item to throw")
+            } catch (_: IllegalArgumentException) {
+            }
+            assertEquals(3L, store.revision())
+
+            // 5. delete removes only the targeted row and increments revision
+            store.delete(3L, "course-3")
+            assertEquals(4L, store.revision())
+            val idsAfterDelete = readRowIds(store)
+            assertEquals(listOf("course-0", "course-1", "course-2", "course-4"), idsAfterDelete.keys.toList())
+            assertEquals(initialRowIds["course-0"], idsAfterDelete["course-0"])
+            assertEquals(initialRowIds["course-2"], idsAfterDelete["course-2"])
+            assertEquals(initialRowIds["course-4"], idsAfterDelete["course-4"])
+            assertEquals(listOf(1, 1, 1), writeCounts)
+
+            // 6. applyChanges with 1 update + 1 insert writes 2 rows and preserves existing rowid
+            val modifiedOriginal = schedule[0].copy().apply { excludedDates.add("2026-09-07") }
+            val extra = Item().apply {
+                id = "course-extra"
+                title = "补课"
+                day = 6
+                weeks = "1-16"
+                start = 600
+                end = 700
+            }
+            store.applyChanges(4L, listOf(modifiedOriginal, extra), emptyList())
+            assertEquals(5L, store.revision())
+            val idsAfterApply = readRowIds(store)
+            assertEquals(
+                listOf("course-0", "course-1", "course-2", "course-4", "course-extra"),
+                idsAfterApply.keys.toList()
+            )
+            assertEquals(initialRowIds["course-0"], idsAfterApply["course-0"])
+            assertEquals(listOf(1, 1, 1, 2), writeCounts)
+            assertEquals("Targeted mutations must never call Store.replace()", 0, replaceCalls.get())
+        }
+    }
+
+    @Test
+    fun mainActivityInteractiveMutationsAvoidFullSnapshotAndFullTableRewrite() {
+        val settings = Settings(context)
+        settings.put("term", "2026-08-31")
+        val initial = buildSchedule(25)
+        Store(context).use { it.replace(0L, initial) }
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            fun drainStorage() {
+                val latch = CountDownLatch(1)
+                scenario.onActivity { a -> a.storageExecutor.execute { latch.countDown() } }
+                assertTrue("storageExecutor timed out", latch.await(5, TimeUnit.SECONDS))
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+            }
+
+            fun drainWorker() {
+                val latch = CountDownLatch(1)
+                scenario.onActivity { a -> a.worker.execute { latch.countDown() } }
+                assertTrue("worker timed out", latch.await(5, TimeUnit.SECONDS))
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+            }
+
+            fun confirmReview() {
+                drainStorage()
+                drainWorker()
+                scenario.onActivity { a ->
+                    val prompt = a.reviewPromptState
+                    assertNotNull("Expected review prompt", prompt)
+                    a.reviewPromptState = null
+                    prompt!!.onConfirm()
+                }
+                drainStorage()
+            }
+
+            // Warm initial cache
+            drainStorage()
+
+            val snapshotCalls = AtomicInteger(0)
+            val replaceCalls = AtomicInteger(0)
+            val writeCounts = mutableListOf<Int>()
+            StoreTestHooks.setOnSnapshot { snapshotCalls.incrementAndGet() }
+            StoreTestHooks.setOnReplace { replaceCalls.incrementAndGet() }
+            StoreTestHooks.setOnRowWrites { writeCounts.add(it) }
+
+            // 1. Task toggle (AgendaScreen / CourseDetail onToggleDone)
+            scenario.onActivity { a -> a.toggleItemDone("course-0") }
+            drainStorage()
+            scenario.onActivity { a ->
+                assertEquals(true, a.itemsState.first { it.id == "course-0" }.done)
+                assertEquals(2L, a.snapshot.revision())
+            }
+            assertEquals("Warm toggle must run 0 Store.snapshot()", 0, snapshotCalls.get())
+            assertEquals("Warm toggle must run 0 Store.replace()", 0, replaceCalls.get())
+            assertEquals(listOf(1), writeCounts)
+
+            // 2. Edit series (Editor onSave without occurrence) + caller isolation
+            val editedDraft = initial[1].copy().apply { title = "★ 线性代数(改)" }
+            scenario.onActivity { a -> a.saveEditorDraft("course-1", null, editedDraft) }
+            editedDraft.title = "外部突变"
+            confirmReview()
+            scenario.onActivity { a ->
+                assertEquals("线性代数(改)", a.itemsState[1].title)
+                assertEquals(3L, a.snapshot.revision())
+            }
+            assertEquals("Warm series edit must run 0 Store.snapshot()", 0, snapshotCalls.get())
+            assertEquals("Warm series edit must run 0 Store.replace()", 0, replaceCalls.get())
+            assertEquals(listOf(1, 1), writeCounts)
+
+            // 3. Edit single occurrence (Editor onSave with occurrence -> 2 rows written)
+            val occDraft = initial[2].copy().apply {
+                title = "高等数学调课"
+                date = "2026-09-09"
+            }
+            scenario.onActivity { a -> a.saveEditorDraft("course-2", LocalDate.of(2026, 9, 9), occDraft) }
+            confirmReview()
+            scenario.onActivity { a ->
+                assertTrue(a.itemsState.first { it.id == "course-2" }.excludedDates.contains("2026-09-09"))
+                assertEquals(26, a.itemsState.size)
+                assertEquals(4L, a.snapshot.revision())
+            }
+            assertEquals("Warm occurrence edit must run 0 Store.snapshot()", 0, snapshotCalls.get())
+            assertEquals("Warm occurrence edit must run 0 Store.replace()", 0, replaceCalls.get())
+            assertEquals(listOf(1, 1, 2), writeCounts)
+
+            // 4. Delete single occurrence (CourseDetail onDeleteOccurrence -> 1 row written)
+            scenario.onActivity { a -> a.deleteOccurrence("course-3", LocalDate.of(2026, 9, 10)) }
+            confirmReview()
+            scenario.onActivity { a ->
+                assertTrue(a.itemsState.first { it.id == "course-3" }.excludedDates.contains("2026-09-10"))
+                assertEquals(5L, a.snapshot.revision())
+            }
+            assertEquals("Warm delete occurrence must run 0 Store.snapshot()", 0, snapshotCalls.get())
+            assertEquals("Warm delete occurrence must run 0 Store.replace()", 0, replaceCalls.get())
+            assertEquals(listOf(1, 1, 2, 1), writeCounts)
+
+            // 5. Delete series (CourseDetail onDeleteSeries -> 1 row deleted)
+            scenario.onActivity { a -> a.deleteSeries("course-4") }
+            confirmReview()
+            scenario.onActivity { a ->
+                assertTrue(a.itemsState.none { it.id == "course-4" })
+                assertEquals(25, a.itemsState.size)
+                assertEquals(6L, a.snapshot.revision())
+            }
+            assertEquals("Warm delete series must run 0 Store.snapshot()", 0, snapshotCalls.get())
+            assertEquals("Warm delete series must run 0 Store.replace()", 0, replaceCalls.get())
+            assertEquals(listOf(1, 1, 2, 1, 1), writeCounts)
+
+            // 6. PDF append import (onConfirmImport -> only chosen rows written)
+            val imported = (0 until 3).map { idx ->
+                Item().apply {
+                    id = "pdf-import-$idx"
+                    title = "导入课程 $idx"
+                    day = idx + 1
+                    weeks = "1-16"
+                    start = 1080
+                    end = 1170
+                }
+            }
+            scenario.onActivity { a -> a.confirmPdfImport(LocalDate.of(2026, 9, 7), imported) }
+            confirmReview()
+            scenario.onActivity { a ->
+                assertEquals(28, a.itemsState.size)
+                assertEquals(7L, a.snapshot.revision())
+            }
+            assertEquals("Warm PDF import must run 0 Store.snapshot()", 0, snapshotCalls.get())
+            assertEquals("Warm PDF import must run 0 Store.replace()", 0, replaceCalls.get())
+            assertEquals(listOf(1, 1, 2, 1, 1, 3), writeCounts)
+        }
+    }
+
+    private fun legacyReplaceBaseline(store: Store, expected: Long, items: List<Item>) {
+        val sanitized = ArrayList<Item>(items.size)
+        val ids = HashSet<String>()
+        for (raw in items) {
+            val i = Store.JSON.fromJson(Store.JSON.toJson(raw), Item::class.java)
+            if (i.title != null) i.title = com.ddyec.yiclass.core.PdfTableParser.cleanSymbols(i.title).trim()
+            if (i.location != null) i.location = com.ddyec.yiclass.core.PdfTableParser.cleanSymbols(i.location).trim()
+            if (i.teacher != null) i.teacher = com.ddyec.yiclass.core.PdfTableParser.cleanSymbols(i.teacher).trim()
+            if (i.notes != null) i.notes = com.ddyec.yiclass.core.PdfTableParser.cleanSymbols(i.notes)
+            i.validate()
+            if (!ids.add(i.id)) throw IllegalArgumentException("重复课程ID")
+            sanitized.add(i)
+        }
+        val db = store.writableDatabase
+        db.beginTransaction()
+        try {
+            val revision = android.database.DatabaseUtils.longForQuery(db, "SELECT revision FROM meta", null)
+            if (revision != expected) throw IllegalStateException("课表已改变，请重新预览后保存")
+            db.delete("items", null, null)
+            for (i in sanitized) {
+                val v = ContentValues()
+                v.put("id", i.id)
+                v.put("payload", Store.JSON.toJson(i))
+                db.insertOrThrow("items", null, v)
+            }
+            db.execSQL("UPDATE meta SET revision=revision+1")
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    private fun medianMs(samplesNanos: LongArray): Double {
+        val sorted = samplesNanos.sortedArray()
+        return sorted[sorted.size / 2] / 1_000_000.0
+    }
+
+    @Test
+    fun benchmarkTargetedRowMutationsAndOptimizedBulkReplaceOn40And200Items() {
+        for (size in listOf(40, 200)) {
+            context.deleteDatabase("yiclass.db")
+            val schedule = buildSchedule(size)
+            val iterations = 15
+            Store(context).use { store ->
+                var rev = 0L
+                store.replace(rev++, schedule)
+
+                // Warm up
+                repeat(3) {
+                    legacyReplaceBaseline(store, rev++, schedule)
+                    store.replace(rev++, schedule)
+                    store.toggleDone(rev++, "course-0")
+                    store.upsert(rev++, schedule[0])
+                }
+
+                val legacyTimes = LongArray(iterations)
+                val bulkTimes = LongArray(iterations)
+                val toggleTimes = LongArray(iterations)
+                val editTimes = LongArray(iterations)
+
+                val edited = schedule[size / 2].copy().apply { title = "高等数学(已编辑)" }
+
+                for (i in 0 until iterations) {
+                    val t0 = System.nanoTime()
+                    legacyReplaceBaseline(store, rev++, schedule)
+                    legacyTimes[i] = System.nanoTime() - t0
+
+                    val t1 = System.nanoTime()
+                    store.replace(rev++, schedule)
+                    bulkTimes[i] = System.nanoTime() - t1
+
+                    val t2 = System.nanoTime()
+                    store.toggleDone(rev++, "course-${size / 2}")
+                    toggleTimes[i] = System.nanoTime() - t2
+
+                    val t3 = System.nanoTime()
+                    store.upsert(rev++, edited)
+                    editTimes[i] = System.nanoTime() - t3
+                }
+
+                val legacyMed = medianMs(legacyTimes)
+                val bulkMed = medianMs(bulkTimes)
+                val toggleMed = medianMs(toggleTimes)
+                val editMed = medianMs(editTimes)
+
+                println(
+                    String.format(
+                        "BENCHMARK Write(%d items, %d iters): legacyReplace median=%.3f ms, optimizedReplace median=%.3f ms, toggleDone median=%.3f ms, singleUpsert median=%.3f ms",
+                        size,
+                        iterations,
+                        legacyMed,
+                        bulkMed,
+                        toggleMed,
+                        editMed
+                    )
+                )
+
+                assertTrue(
+                    "Expected toggleDone ($toggleMed ms) to be faster than legacyReplace ($legacyMed ms) for $size items",
+                    toggleMed < legacyMed
+                )
+                assertTrue(
+                    "Expected singleUpsert ($editMed ms) to be faster than legacyReplace ($legacyMed ms) for $size items",
+                    editMed < legacyMed
+                )
+                assertTrue(
+                    "Expected optimizedReplace ($bulkMed ms) to be faster than legacyReplace ($legacyMed ms) for $size items",
+                    bulkMed < legacyMed
+                )
+            }
+        }
+    }
 }
