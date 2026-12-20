@@ -879,6 +879,14 @@ fun ExpressiveEmptyState(
     }
 }
 
+internal object ScheduleCardRecompositionProbe {
+    @Volatile
+    var onAccessibleScheduleCardComposed: ((String) -> Unit)? = null
+}
+
+private val DefaultScheduleCardShape = RoundedCornerShape(16.dp)
+private val DefaultScheduleCardPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+
 /**
  * Shared accessible schedule card used by both weekly grid cards and daily timeline rows.
  * Merges day, period, time range, title, location, teacher, and explicit live/conflict/done
@@ -895,38 +903,57 @@ fun AccessibleScheduleCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     pressedScale: Float = 0.97f,
-    cardShape: Shape = RoundedCornerShape(16.dp),
+    cardShape: Shape = DefaultScheduleCardShape,
     borderWidth: Dp = if (live) 1.5.dp else 0.85.dp,
     liveElevation: Dp = 0.dp,
-    cardContentPadding: PaddingValues = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+    cardContentPadding: PaddingValues = DefaultScheduleCardPadding,
     cardModifier: Modifier = Modifier,
     leadingContent: (@Composable RowScope.() -> Unit)? = null,
     content: @Composable ColumnScope.(CourseTone, List<String>) -> Unit
 ) {
+    ScheduleCardRecompositionProbe.onAccessibleScheduleCardComposed?.invoke(item.id)
     val ext = LocalYIColors.current
     val tone = ext.course(item.color)
-    val loc = YIFormat.cleanLocation(item.location)
-    val hasLoc = loc.isNotEmpty() && loc != "未排地点"
-    val statusLabels = buildList {
-        if (live) add(if (item.type == "EVENT") "进行中" else "正在上课")
-        if (conflict) add("时间冲突")
-        if (item.done) add("已完成")
+    val loc = remember(item.location) { YIFormat.cleanLocation(item.location) }
+    val statusLabels = remember(live, conflict, item.done, item.type) {
+        buildList {
+            if (live) add(if (item.type == "EVENT") "进行中" else "正在上课")
+            if (conflict) add("时间冲突")
+            if (item.done) add("已完成")
+        }
     }
-    val mergedDescription = buildList {
-        if (dayLabel.isNotBlank()) add(dayLabel)
-        if (periodLabel.isNotBlank()) add(periodLabel)
-        if (timeRangeLabel.isNotBlank()) add(timeRangeLabel)
-        add(item.title)
-        if (hasLoc) add("地点：$loc")
-        if (item.teacher.isNotBlank()) add("教师：${item.teacher}")
-        if (statusLabels.isNotEmpty()) add("状态：${statusLabels.joinToString("、")}")
-    }.joinToString("，")
+    val stateDesc = remember(statusLabels) {
+        if (statusLabels.isNotEmpty()) statusLabels.joinToString("，") else null
+    }
+    val mergedDescription = remember(
+        dayLabel,
+        periodLabel,
+        timeRangeLabel,
+        item.title,
+        loc,
+        item.teacher,
+        statusLabels
+    ) {
+        val hasLoc = loc.isNotEmpty() && loc != "未排地点"
+        buildList {
+            if (dayLabel.isNotBlank()) add(dayLabel)
+            if (periodLabel.isNotBlank()) add(periodLabel)
+            if (timeRangeLabel.isNotBlank()) add(timeRangeLabel)
+            add(item.title)
+            if (hasLoc) add("地点：$loc")
+            if (item.teacher.isNotBlank()) add("教师：${item.teacher}")
+            if (statusLabels.isNotEmpty()) add("状态：${statusLabels.joinToString("、")}")
+        }.joinToString("，")
+    }
+    val backgroundBrush = remember(tone.fillTop, tone.fillBottom) {
+        Brush.verticalGradient(listOf(tone.fillTop, tone.fillBottom))
+    }
 
     val semanticModifier = Modifier
         .semantics(mergeDescendants = true) {
             contentDescription = mergedDescription
-            if (statusLabels.isNotEmpty()) {
-                stateDescription = statusLabels.joinToString("，")
+            if (stateDesc != null) {
+                stateDescription = stateDesc
             }
         }
         .springClickable(
@@ -946,7 +973,7 @@ fun AccessibleScheduleCard(
                     }
                 }
                 .clip(cardShape)
-                .background(Brush.verticalGradient(listOf(tone.fillTop, tone.fillBottom)))
+                .background(backgroundBrush)
                 .border(
                     width = borderWidth,
                     color = if (live) tone.accent else tone.stroke,
