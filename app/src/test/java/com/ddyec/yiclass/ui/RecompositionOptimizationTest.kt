@@ -12,6 +12,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -229,7 +230,7 @@ class RecompositionOptimizationTest {
                 val beforeBackdrop = backdropCompositions.get()
 
                 // Pull down on the grabber pill below dismiss threshold across multiple frames and release to spring back
-                composeRule.onRoot().performTouchInput {
+                composeRule.onNode(isDialog()).performTouchInput {
                     val startX = centerX
                     val startY = top + 28f
                     down(Offset(startX, startY))
@@ -248,7 +249,7 @@ class RecompositionOptimizationTest {
                 assertEquals("Dragging assistant sheet must not recompose ambient backdrop", 0, dragBackdropDelta)
 
                 // Pull down past dismiss threshold still closes the assistant
-                composeRule.onRoot().performTouchInput {
+                composeRule.onNode(isDialog()).performTouchInput {
                     val startX = centerX
                     val startY = top + 28f
                     down(Offset(startX, startY))

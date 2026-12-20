@@ -37,8 +37,10 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -99,6 +101,10 @@ fun AmbientCanvas(
         content()
     }
 }
+
+/** Marks dynamic status UI as an accessibility live region so screen readers announce updates without moving focus. */
+fun Modifier.liveStatus(mode: LiveRegionMode = LiveRegionMode.Polite): Modifier =
+    this.semantics { liveRegion = mode }
 
 /** Tactile spring press scale modifier with subtle haptic feedback. */
 @Composable

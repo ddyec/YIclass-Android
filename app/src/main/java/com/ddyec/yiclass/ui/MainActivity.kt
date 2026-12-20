@@ -15,19 +15,15 @@ import android.os.Looper
 import android.provider.OpenableColumns
 import android.provider.Settings as AndroidSettings
 import android.util.Base64
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -40,7 +36,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.app.NotificationManagerCompat
 import com.ddyec.yiclass.ai.AssistantClient
 import com.ddyec.yiclass.core.Item
@@ -57,6 +56,7 @@ import com.ddyec.yiclass.ui.agenda.AgendaScreen
 import com.ddyec.yiclass.ui.assistant.AssistantOverlay
 import com.ddyec.yiclass.ui.components.AmbientCanvas
 import com.ddyec.yiclass.ui.components.FloatingGlassDock
+import com.ddyec.yiclass.ui.components.liveStatus
 import com.ddyec.yiclass.ui.schedule.ScheduleScreen
 import com.ddyec.yiclass.ui.settings.SettingsScreen
 import com.ddyec.yiclass.ui.sheets.*
@@ -172,7 +172,7 @@ class MainActivity : AppCompatActivity() {
     internal var onActiveScreenComposed: (() -> Unit)? = null
 
     // Dialog / Snackbar state
-    private var loadingMessageState by mutableStateOf<String?>(null)
+    internal var loadingMessageState by mutableStateOf<String?>(null)
     internal var errorMessageState by mutableStateOf<String?>(null)
     internal var reviewPromptState by mutableStateOf<ReviewPrompt?>(null)
     private var snackbarMessageState by mutableStateOf<String?>(null)
@@ -452,7 +452,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun showToast(msg: String) {
+    internal fun showToast(msg: String) {
         snackbarMessageState = msg
     }
 
@@ -746,10 +746,6 @@ class MainActivity : AppCompatActivity() {
             snackbarMessageState = null
         }
 
-        BackHandler(enabled = showAssistantState) {
-            closeAssistant()
-        }
-
         AmbientCanvas {
             Box(
                 modifier = Modifier
@@ -904,13 +900,16 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
 
-                SnackbarHost(
-                    hostState = snackbarHostState,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .navigationBarsPadding()
-                        .padding(start = 16.dp, end = 16.dp, bottom = 72.dp)
-                )
+                if (!showAssistantState) {
+                    SnackbarHost(
+                        hostState = snackbarHostState,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .navigationBarsPadding()
+                            .padding(start = 16.dp, end = 16.dp, bottom = 72.dp)
+                            .liveStatus()
+                    )
+                }
 
                 FloatingGlassDock(
                     selectedPage = pageState,
@@ -922,47 +921,52 @@ class MainActivity : AppCompatActivity() {
                 )
             }
 
-            // Full-screen animated AI Assistant overlay
-            AnimatedVisibility(
-                visible = showAssistantState,
-                enter = slideInVertically(initialOffsetY = { it / 2 }) + fadeIn(tween(240)),
-                exit = slideOutVertically(targetOffsetY = { it / 2 }) + fadeOut(tween(200))
-            ) {
+            // Full-screen modal AI Assistant Dialog
+            if (showAssistantState) {
                 val tier = modelTierLabel(modelState)
                 val badge = if (thinkingState) "$tier · 思考" else tier
                 // Force recomposition when messages list mutates
                 val currentMessages = remember(conversationState, messagesVersion) {
                     conversationState.messages.toList()
                 }
-                AssistantOverlay(
-                    modelBadge = badge,
-                    messages = currentMessages,
-                    busy = assistantBusyState,
-                    pendingAttachment = pendingAttachmentState,
-                    pendingThumbnail = pendingThumbState,
-                    lastUndoMessageIndex = lastUndoMsgIdxState,
-                    canUndo = lastUndoSnapshot != null,
-                    archive = archiveState,
-                    zone = zoneState,
-                    onClose = { closeAssistant() },
-                    onOpenModelConfig = { activeSheetState = ActiveSheet.AiConfig },
-                    onNewChat = { resetAssistantConversation() },
-                    onOpenConversation = { conv -> openAssistantConversation(conv) },
-                    onDeleteConversation = { id -> deleteAssistantConversation(id) },
-                    onRestoreRevision = { rev -> restoreAssistantRevision(rev) },
-                    onPickImage = { assistantImagePicker.launch(arrayOf("image/*")) },
-                    onPickFile = {
-                        assistantFilePicker.launch(
-                            arrayOf("application/pdf", "text/plain", "text/csv", "application/json", "image/*")
-                        )
-                    },
-                    onClearAttachment = { clearPendingAttachment() },
-                    onSend = { text -> sendAssistantPrompt(text) },
-                    onCancelBusy = { cancelAssistantRequest() },
-                    onUndoLastChange = { undoLastAssistantChange() },
-                    restoredDraft = restoredDraftState,
-                    onDraftRestored = { restoredDraftState = null }
-                )
+                Dialog(
+                    onDismissRequest = { closeAssistant() },
+                    properties = DialogProperties(
+                        usePlatformDefaultWidth = false,
+                        decorFitsSystemWindows = false
+                    )
+                ) {
+                    AssistantOverlay(
+                        modelBadge = badge,
+                        messages = currentMessages,
+                        busy = assistantBusyState,
+                        pendingAttachment = pendingAttachmentState,
+                        pendingThumbnail = pendingThumbState,
+                        lastUndoMessageIndex = lastUndoMsgIdxState,
+                        canUndo = lastUndoSnapshot != null,
+                        archive = archiveState,
+                        zone = zoneState,
+                        onClose = { closeAssistant() },
+                        onOpenModelConfig = { activeSheetState = ActiveSheet.AiConfig },
+                        onNewChat = { resetAssistantConversation() },
+                        onOpenConversation = { conv -> openAssistantConversation(conv) },
+                        onDeleteConversation = { id -> deleteAssistantConversation(id) },
+                        onRestoreRevision = { rev -> restoreAssistantRevision(rev) },
+                        onPickImage = { assistantImagePicker.launch(arrayOf("image/*")) },
+                        onPickFile = {
+                            assistantFilePicker.launch(
+                                arrayOf("application/pdf", "text/plain", "text/csv", "application/json", "image/*")
+                            )
+                        },
+                        onClearAttachment = { clearPendingAttachment() },
+                        onSend = { text -> sendAssistantPrompt(text) },
+                        onCancelBusy = { cancelAssistantRequest() },
+                        onUndoLastChange = { undoLastAssistantChange() },
+                        restoredDraft = restoredDraftState,
+                        onDraftRestored = { restoredDraftState = null },
+                        snackbarHostState = snackbarHostState
+                    )
+                }
             }
         }
 
@@ -1248,7 +1252,12 @@ class MainActivity : AppCompatActivity() {
                 onDismissRequest = {},
                 title = { Text("正在处理") },
                 text = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .semantics(mergeDescendants = true) {}
+                            .liveStatus()
+                    ) {
                         CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.5.dp)
                         Spacer(Modifier.width(14.dp))
                         Text(msg)
