@@ -42,6 +42,7 @@ import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.semantics.traversalIndex
 import androidx.compose.ui.text.TextStyle
@@ -251,12 +252,13 @@ private fun ScheduleTopBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 20.dp, end = 16.dp, top = 20.dp, bottom = 6.dp),
+            .padding(start = 20.dp, end = 9.dp, top = 16.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         // Airy borderless editorial table selector
         Row(
             modifier = Modifier
+                .defaultMinSize(minHeight = MinTouchTargetSize)
                 .clip(RoundedCornerShape(12.dp))
                 .springClickable(
                     pressedScale = 0.96f,
@@ -292,31 +294,31 @@ private fun ScheduleTopBar(
             text = if (mode == 1) "本日" else "本周",
             primary = false,
             onClick = onJumpToday,
-            modifier = Modifier.height(34.dp)
+            visualHeight = 34.dp
         )
 
-        Spacer(Modifier.width(8.dp))
+        Spacer(Modifier.width(2.dp))
 
-        val addShape = CircleShape
-        Box(
-            modifier = Modifier
-                .size(34.dp)
-                .clip(addShape)
-                .background(cs.primary)
-                .springClickable(
-                    pressedScale = 0.90f,
-                    role = Role.Button,
-                    description = "添加课程",
-                    onClick = onAddCourse
-                ),
-            contentAlignment = Alignment.Center
+        TouchTargetBox(
+            onClick = onAddCourse,
+            pressedScale = 0.90f,
+            role = Role.Button,
+            description = "添加课程"
         ) {
-            Icon(
-                painter = painterResource(R.drawable.ic_add),
-                contentDescription = null,
-                tint = cs.onPrimary,
-                modifier = Modifier.size(19.dp)
-            )
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(cs.primary),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_add),
+                    contentDescription = null,
+                    tint = cs.onPrimary,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
         }
     }
 }
@@ -341,19 +343,14 @@ private fun ScheduleNavigatorRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 12.dp, end = 16.dp, top = 2.dp, bottom = 10.dp),
+            .padding(start = 2.dp, end = 12.dp, top = 0.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(
-            modifier = Modifier
-                .size(30.dp)
-                .clip(CircleShape)
-                .springClickable(
-                    pressedScale = 0.88f,
-                    description = if (mode == 1) "前一天" else "上一周",
-                    onClick = { onStep(-1) }
-                ),
-            contentAlignment = Alignment.Center
+        TouchTargetBox(
+            onClick = { onStep(-1) },
+            pressedScale = 0.88f,
+            role = Role.Button,
+            description = if (mode == 1) "前一天" else "上一周"
         ) {
             Icon(
                 painter = painterResource(R.drawable.ic_chevron_left),
@@ -365,13 +362,16 @@ private fun ScheduleNavigatorRow(
 
         Row(
             modifier = Modifier
+                .weight(1f)
+                .defaultMinSize(minHeight = MinTouchTargetSize)
                 .clip(RoundedCornerShape(10.dp))
                 .springClickable(
                     pressedScale = 0.97f,
+                    role = Role.Button,
                     description = "跳转周次",
                     onClick = onOpenWeekPicker
                 )
-                .padding(horizontal = 4.dp, vertical = 4.dp),
+                .padding(horizontal = 2.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (mode == 1) {
@@ -392,13 +392,13 @@ private fun ScheduleNavigatorRow(
                 }
                 Text(
                     text = wkLabel,
-                    fontSize = 16.sp,
+                    fontSize = 15.5.sp,
                     fontWeight = FontWeight.Bold,
                     color = cs.onSurface,
                     style = TextStyle(fontFeatureSettings = "tnum"),
                     maxLines = 1
                 )
-                Spacer(Modifier.width(5.dp))
+                Spacer(Modifier.width(4.dp))
                 val dateCaption = if (isThisWeek) {
                     "${today.monthValue}月${today.dayOfMonth}日"
                 } else {
@@ -406,7 +406,7 @@ private fun ScheduleNavigatorRow(
                 }
                 Text(
                     text = dateCaption,
-                    fontSize = 12.sp,
+                    fontSize = 11.5.sp,
                     fontWeight = FontWeight.Medium,
                     color = cs.onSurfaceVariant,
                     style = TextStyle(fontFeatureSettings = "tnum"),
@@ -416,16 +416,11 @@ private fun ScheduleNavigatorRow(
             }
         }
 
-        Box(
-            modifier = Modifier
-                .size(30.dp)
-                .clip(CircleShape)
-                .springClickable(
-                    pressedScale = 0.88f,
-                    description = if (mode == 1) "后一天" else "下一周",
-                    onClick = { onStep(1) }
-                ),
-            contentAlignment = Alignment.Center
+        TouchTargetBox(
+            onClick = { onStep(1) },
+            pressedScale = 0.88f,
+            role = Role.Button,
+            description = if (mode == 1) "后一天" else "下一周"
         ) {
             Icon(
                 painter = painterResource(R.drawable.ic_chevron_right),
@@ -435,15 +430,13 @@ private fun ScheduleNavigatorRow(
             )
         }
 
-        Spacer(Modifier.weight(1f))
-
         ExpressiveSegmentedControl(
             labels = listOf("周", "日", "列表"),
             selectedIndex = mode,
             onSelect = onModeChange,
             height = 33.dp,
             fontSize = 12.sp,
-            modifier = Modifier.width(122.dp)
+            modifier = Modifier.width(148.dp)
         )
     }
 }
@@ -457,6 +450,7 @@ private fun rememberWeekItems(
     Schedule.onRange(items, monday, 7, termMonday)
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun WeekGridStage(
     items: List<Item>,
@@ -501,6 +495,7 @@ internal fun WeekGridStage(
     val dockClearance = navBottomDp + 68.dp
 
     var dragAccum by remember { mutableFloatStateOf(0f) }
+    var conflictSheetGroup by remember { mutableStateOf<Pair<List<Item>, LocalDate>?>(null) }
 
     // Edge-to-edge full-height timetable sheet flowing seamlessly behind the floating dock
     Surface(
@@ -630,7 +625,7 @@ internal fun WeekGridStage(
                     .weight(1f)
             ) {
                 val breakH = 18.dp
-                val eveningStripH = 38.dp
+                val eveningStripH = 48.dp
                 val safeGridH = (maxHeight - dockClearance - eveningStripH).coerceAtLeast(360.dp)
                 val targetRowH = if (showEvening) {
                     ((safeGridH - breakH * 2) / 10f).coerceIn(44.dp, 64.dp)
@@ -852,7 +847,11 @@ internal fun WeekGridStage(
                                         } else {
                                             val gStart = group.minOf { it.start }
                                             val gEnd = group.maxOf { it.end }
-                                            val groupHeightTierState = remember(
+                                            val currentOrder = orderIdx++
+                                            val anyLive = date == today && group.any {
+                                                !it.done && it.start <= nowMin && nowMin < it.end
+                                            }
+                                            val conflictHeightTierState = remember(
                                                 gStart,
                                                 gEnd,
                                                 starts,
@@ -871,11 +870,17 @@ internal fun WeekGridStage(
                                                             count = count,
                                                             rowH = rowHState.value,
                                                             breakH = breakH
-                                                        )
+                                                        ).coerceAtLeast(MinTouchTargetSize)
                                                     )
                                                 }
                                             }
-                                            Row(
+                                            StackedConflictCourseCardSlot(
+                                                group = group,
+                                                dayLabel = dayTitle,
+                                                starts = starts,
+                                                ends = ends,
+                                                live = anyLive,
+                                                heightTierState = conflictHeightTierState,
                                                 modifier = Modifier
                                                     .scheduleCardSlotLayout(
                                                         startMin = gStart,
@@ -887,31 +892,10 @@ internal fun WeekGridStage(
                                                         rowHProvider = rowHProvider
                                                     )
                                                     .fillMaxWidth()
-                                                    .padding(horizontal = 1.dp),
-                                                horizontalArrangement = Arrangement.spacedBy(2.dp)
-                                            ) {
-                                                group.forEach { item ->
-                                                    val currentOrder = orderIdx++
-                                                    val live = date == today && !item.done && item.start <= nowMin && nowMin < item.end
-                                                    val displayModel = rememberGridCourseCardModel(item, starts, ends)
-                                                    val onCardClick = remember(onOpenDetail, item, date) {
-                                                        { onOpenDetail(item, date) }
-                                                    }
-                                                    GridCourseCardSlot(
-                                                        item = item,
-                                                        dayLabel = dayTitle,
-                                                        displayModel = displayModel,
-                                                        conflict = true,
-                                                        live = live,
-                                                        heightTierState = groupHeightTierState,
-                                                        modifier = Modifier
-                                                            .weight(1f)
-                                                            .fillMaxHeight()
-                                                            .semantics { traversalIndex = currentOrder.toFloat() },
-                                                        onClick = onCardClick
-                                                    )
-                                                }
-                                            }
+                                                    .padding(horizontal = 2.dp)
+                                                    .semantics { traversalIndex = currentOrder.toFloat() },
+                                                onClick = { conflictSheetGroup = group to date }
+                                            )
                                         }
                                     }
 
@@ -963,37 +947,383 @@ internal fun WeekGridStage(
                         contentAlignment = Alignment.Center
                     ) {
                         val capTint = if (highlightCapsule) cs.primary else cs.onSurfaceVariant.copy(alpha = 0.78f)
-                        Row(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(
-                                    if (highlightCapsule) cs.primaryContainer.copy(alpha = if (ext.isDark) 0.52f else 0.72f)
-                                    else Color.Transparent
-                                )
-                                .springClickable(pressedScale = 0.94f) { onToggleEvening(!showEvening) }
-                                .padding(horizontal = 13.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                        TouchTargetBox(
+                            onClick = { onToggleEvening(!showEvening) },
+                            pressedScale = 0.94f,
+                            role = Role.Button
                         ) {
-                            Icon(
-                                painter = painterResource(
-                                    if (showEvening) R.drawable.ic_expand_less else R.drawable.ic_bedtime
-                                ),
-                                contentDescription = null,
-                                tint = capTint,
-                                modifier = Modifier.size(13.5.dp)
-                            )
-                            Spacer(Modifier.width(5.dp))
-                            Text(
-                                text = capLabel,
-                                fontSize = 11.5.sp,
-                                fontWeight = if (highlightCapsule) FontWeight.SemiBold else FontWeight.Medium,
-                                color = capTint
-                            )
+                            Row(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (highlightCapsule) cs.primaryContainer.copy(alpha = if (ext.isDark) 0.52f else 0.72f)
+                                        else Color.Transparent
+                                    )
+                                    .padding(horizontal = 13.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    painter = painterResource(
+                                        if (showEvening) R.drawable.ic_expand_less else R.drawable.ic_bedtime
+                                    ),
+                                    contentDescription = null,
+                                    tint = capTint,
+                                    modifier = Modifier.size(13.5.dp)
+                                )
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    text = capLabel,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = if (highlightCapsule) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = capTint
+                                )
+                            }
                         }
                     }
 
                     // Smooth bottom clearance so scrolled evening content stays clear above floating dock
                     Spacer(Modifier.height(dockClearance))
+                }
+            }
+        }
+    }
+
+    conflictSheetGroup?.let { (group, sheetDate) ->
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { conflictSheetGroup = null },
+            sheetState = sheetState,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            containerColor = cs.surface
+        ) {
+            ConflictGroupSheetContent(
+                group = group,
+                date = sheetDate,
+                today = today,
+                nowMin = nowMin,
+                starts = starts,
+                ends = ends,
+                onSelectCourse = { selected ->
+                    conflictSheetGroup = null
+                    onOpenDetail(selected, sheetDate)
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun StackedConflictCourseCardSlot(
+    group: List<Item>,
+    dayLabel: String,
+    starts: IntArray,
+    ends: IntArray,
+    live: Boolean,
+    heightTierState: State<GridCardHeightTier>,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val approxHeight = when (heightTierState.value) {
+        GridCardHeightTier.COMPACT -> 48.dp
+        GridCardHeightTier.MEDIUM -> 72.dp
+        GridCardHeightTier.TALL -> 108.dp
+        GridCardHeightTier.EXPANDED -> 140.dp
+    }
+    StackedConflictCourseCard(
+        group = group,
+        dayLabel = dayLabel,
+        starts = starts,
+        ends = ends,
+        live = live,
+        cardHeight = approxHeight,
+        modifier = modifier,
+        onClick = onClick
+    )
+}
+
+@Composable
+private fun StackedConflictCourseCard(
+    group: List<Item>,
+    dayLabel: String,
+    starts: IntArray,
+    ends: IntArray,
+    live: Boolean,
+    cardHeight: Dp,
+    modifier: Modifier,
+    onClick: () -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    val ext = LocalYIColors.current
+    val primary = group.first()
+    val secondary = group.getOrNull(1)
+    val tone = ext.course(primary.color)
+    val backTone = ext.course(secondary?.color ?: primary.color)
+    val extraCount = (group.size - 1).coerceAtLeast(1)
+    val gStart = group.minOf { it.start }
+    val gEnd = group.maxOf { it.end }
+    val timeRange = "${Schedule.time(gStart)}-${Schedule.time(gEnd)}"
+    val shape = RoundedCornerShape(11.dp)
+    val compact = cardHeight < 58.dp
+    val loc = YIFormat.cleanLocation(primary.location)
+    val hasLoc = loc.isNotEmpty() && loc != "未排地点"
+
+    val stateDesc = buildList {
+        if (live) add("正在上课")
+        add("时间冲突，共 ${group.size} 门课程")
+    }.joinToString("，")
+
+    val mergedDescription = buildList {
+        if (dayLabel.isNotBlank()) add(dayLabel)
+        add(timeRange)
+        add(primary.title)
+        add("另有 $extraCount 门冲突课程")
+        add("点击查看全部 ${group.size} 门冲突课程")
+    }.joinToString("，")
+
+    Box(
+        modifier = modifier
+            .semantics(mergeDescendants = true) {
+                contentDescription = mergedDescription
+                stateDescription = stateDesc
+            }
+            .springClickable(
+                pressedScale = 0.95f,
+                role = Role.Button,
+                onClick = onClick
+            )
+    ) {
+        // Subtle stacked card layer peeking beneath to signal overlapping courses
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(top = 3.dp, start = 2.dp)
+                .clip(shape)
+                .background(backTone.fillBottom.copy(alpha = if (ext.isDark) 0.72f else 0.85f))
+                .border(0.75.dp, backTone.stroke, shape)
+        )
+
+        // Primary full-column card on top
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(bottom = 3.dp, end = 2.dp)
+                .let { m ->
+                    if (live) m.shadow(4.dp, shape, ambientColor = tone.accent.copy(alpha = 0.38f))
+                    else m
+                }
+                .clip(shape)
+                .background(Brush.verticalGradient(listOf(tone.fillTop, tone.fillBottom)))
+                .border(
+                    width = if (live) 1.4.dp else 0.9.dp,
+                    color = if (live) tone.accent else cs.error.copy(alpha = 0.65f),
+                    shape = shape
+                )
+                .padding(horizontal = 4.dp, vertical = if (compact) 2.5.dp else 4.dp)
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 1.dp)
+                        .height(2.5.dp)
+                        .clip(CircleShape)
+                        .background(tone.accent)
+                )
+                Spacer(Modifier.height(if (compact) 2.dp else 3.dp))
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    CompactGridStatusChip(
+                        label = "+$extraCount",
+                        containerColor = cs.error,
+                        contentColor = cs.onError,
+                        narrow = false
+                    )
+                    if (live) {
+                        CompactGridStatusChip(
+                            label = "上课",
+                            containerColor = tone.accent,
+                            contentColor = tone.onAccent,
+                            narrow = true
+                        )
+                    } else {
+                        CompactGridStatusChip(
+                            label = "冲突",
+                            containerColor = cs.errorContainer,
+                            contentColor = cs.onErrorContainer,
+                            narrow = true
+                        )
+                    }
+                }
+                Spacer(Modifier.height(if (compact) 1.5.dp else 2.5.dp))
+
+                Text(
+                    text = primary.title,
+                    fontSize = if (compact) 9.sp else 10.sp,
+                    lineHeight = if (compact) 10.8.sp else 12.2.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = tone.ink,
+                    maxLines = if (compact) 2 else 3,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                if (!compact && hasLoc && cardHeight >= 86.dp) {
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        text = loc,
+                        fontSize = 8.2.sp,
+                        lineHeight = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = tone.ink.copy(alpha = 0.85f),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConflictGroupSheetContent(
+    group: List<Item>,
+    date: LocalDate,
+    today: LocalDate,
+    nowMin: Int,
+    starts: IntArray,
+    ends: IntArray,
+    onSelectCourse: (Item) -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    val ext = LocalYIColors.current
+    val dayTitle = "${YIFormat.dayName(date.dayOfWeek.value)} ${date.monthValue}月${date.dayOfMonth}日"
+    val gStart = group.minOf { it.start }
+    val gEnd = group.maxOf { it.end }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 18.dp)
+            .padding(bottom = 24.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "时间冲突 · 共 ${group.size} 门课程",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = cs.onSurface
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = "$dayTitle · ${Schedule.time(gStart)}–${Schedule.time(gEnd)}",
+                    fontSize = 13.sp,
+                    color = cs.onSurfaceVariant,
+                    style = TextStyle(fontFeatureSettings = "tnum")
+                )
+            }
+            PillBadge(
+                text = "冲突 +${group.size - 1}",
+                containerColor = cs.errorContainer,
+                contentColor = cs.onErrorContainer
+            )
+        }
+
+        Spacer(Modifier.height(14.dp))
+
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            group.forEach { item ->
+                val tone = ext.course(item.color)
+                val loc = YIFormat.cleanLocation(item.location)
+                val hasLoc = loc.isNotEmpty() && loc != "未排地点"
+                val live = date == today && !item.done && item.start <= nowMin && nowMin < item.end
+                val period = if (item.type == "EVENT") "日程" else YIFormat.periodBadge(item.start, item.end, starts, ends)
+
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = ext.cardSurface,
+                    border = BorderStroke(if (live) 1.3.dp else 0.75.dp, if (live) tone.accent else ext.subtleDivider),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 56.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .springClickable(
+                            pressedScale = 0.98f,
+                            role = Role.Button,
+                            onClick = { onSelectCourse(item) }
+                        )
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(4.dp)
+                                .height(36.dp)
+                                .clip(CircleShape)
+                                .background(tone.accent)
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = item.title,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = cs.onSurface,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                if (live) {
+                                    PillBadge(
+                                        text = "上课中",
+                                        containerColor = tone.accent,
+                                        contentColor = tone.onAccent,
+                                        fontSize = 10.sp,
+                                        horizontalPadding = 7.dp,
+                                        verticalPadding = 2.dp
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(3.dp))
+                            val meta = buildList {
+                                add("${Schedule.time(item.start)}–${Schedule.time(item.end)}")
+                                if (period.isNotBlank()) add(period)
+                                if (hasLoc) add(loc)
+                                if (item.teacher.isNotBlank()) add(item.teacher)
+                            }.joinToString(" · ")
+                            Text(
+                                text = meta,
+                                fontSize = 12.5.sp,
+                                color = cs.onSurfaceVariant,
+                                style = TextStyle(fontFeatureSettings = "tnum"),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Icon(
+                            painter = painterResource(R.drawable.ic_chevron_right),
+                            contentDescription = null,
+                            tint = cs.onSurfaceVariant.copy(alpha = 0.72f),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
             }
         }
@@ -1887,7 +2217,8 @@ internal fun CatalogListStage(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                        .defaultMinSize(minHeight = MinTouchTargetSize)
+                        .padding(start = 14.dp, end = 2.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
@@ -1909,14 +2240,19 @@ internal fun CatalogListStage(
                         modifier = Modifier.weight(1f)
                     )
                     AnimatedVisibility(visible = query.isNotEmpty()) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_close),
-                            contentDescription = "清空搜索",
-                            tint = cs.onSurfaceVariant,
-                            modifier = Modifier
-                                .size(18.dp)
-                                .clickable { query = "" }
-                        )
+                        TouchTargetBox(
+                            onClick = { query = "" },
+                            pressedScale = 0.88f,
+                            role = Role.Button,
+                            description = "清空搜索"
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_close),
+                                contentDescription = null,
+                                tint = cs.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -1925,7 +2261,7 @@ internal fun CatalogListStage(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(bottom = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 val chips = listOf(
@@ -1935,19 +2271,24 @@ internal fun CatalogListStage(
                 )
                 chips.forEachIndexed { idx, label ->
                     val on = filterTab == idx
-                    Surface(
-                        shape = CircleShape,
-                        color = if (on) cs.primary else ext.cardSurface,
-                        border = if (on) null else BorderStroke(0.65.dp, ext.subtleDivider),
-                        modifier = Modifier.springClickable(pressedScale = 0.94f) { filterTab = idx }
+                    TouchTargetBox(
+                        onClick = { filterTab = idx },
+                        pressedScale = 0.94f,
+                        role = Role.Tab
                     ) {
-                        Text(
-                            text = label,
-                            fontSize = 12.sp,
-                            fontWeight = if (on) FontWeight.Bold else FontWeight.Medium,
-                            color = if (on) cs.onPrimary else cs.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                        )
+                        Surface(
+                            shape = CircleShape,
+                            color = if (on) cs.primary else ext.cardSurface,
+                            border = if (on) null else BorderStroke(0.65.dp, ext.subtleDivider)
+                        ) {
+                            Text(
+                                text = label,
+                                fontSize = 12.sp,
+                                fontWeight = if (on) FontWeight.Bold else FontWeight.Medium,
+                                color = if (on) cs.onPrimary else cs.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                        }
                     }
                 }
                 Spacer(Modifier.weight(1f))
@@ -2153,7 +2494,7 @@ private fun Modifier.scheduleCardSlotLayout(
     val rowH = rowHProvider()
     val topDp = minuteToYDp(startMin, starts, ends, count, rowH, breakH)
     val bottomDp = minuteToYDp(endMin, starts, ends, count, rowH, breakH)
-    val cardHDp = (bottomDp - topDp - 4.dp).coerceAtLeast(40.dp)
+    val cardHDp = (bottomDp - topDp - 4.dp).coerceAtLeast(MinTouchTargetSize)
     val hPx = cardHDp.roundToPx().coerceIn(constraints.minHeight, constraints.maxHeight)
     val yPx = (topDp + 2.dp).roundToPx()
     val placeable = measurable.measure(constraints.copy(minHeight = hPx, maxHeight = hPx))

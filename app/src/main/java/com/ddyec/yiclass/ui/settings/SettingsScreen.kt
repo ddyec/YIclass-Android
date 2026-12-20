@@ -18,6 +18,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -179,56 +182,67 @@ fun SettingsScreen(
                         color = ext.subtleDivider
                     )
 
-                    // Sleek single-row pigment swatch bar (zero giant neon buttons or rainbow text labels)
-                    Row(
+                    // Sleek pigment swatch bar with 48dp x 48dp non-overlapping touch targets
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 18.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 8.dp)
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             Text(
                                 text = "主题色调",
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Medium,
-                                color = cs.onSurface
+                                color = cs.onSurface,
+                                modifier = Modifier.weight(1f)
                             )
-                            Spacer(Modifier.height(2.dp))
                             Text(
                                 text = if (dynamicColor) "跟随系统壁纸" else activePreset.name,
                                 fontSize = 12.sp,
                                 color = cs.onSurfaceVariant
                             )
                         }
+                        Spacer(Modifier.height(6.dp))
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.alpha(if (dynamicColor) 0.45f else 1f)
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .alpha(if (dynamicColor) 0.45f else 1f)
                         ) {
                             YIAccentPresets.forEach { preset ->
-                                val selected = !dynamicColor && accentPreset == preset.id
+                                val isSelected = !dynamicColor && accentPreset == preset.id
                                 val swatchColor = if (ext.isDark) preset.swatchDark else preset.swatchLight
-                                Box(
-                                    modifier = Modifier
-                                        .size(28.dp)
-                                        .let { m ->
-                                            if (selected) m.border(1.75.dp, swatchColor, CircleShape) else m
-                                        }
-                                        .springClickable(
-                                            pressedScale = 0.88f,
-                                            description = preset.name
-                                        ) {
-                                            if (dynamicColor) onToggleDynamicColor(false)
-                                            onChangeAccentPreset(preset.id)
-                                        },
-                                    contentAlignment = Alignment.Center
+                                TouchTargetBox(
+                                    onClick = {
+                                        if (dynamicColor) onToggleDynamicColor(false)
+                                        onChangeAccentPreset(preset.id)
+                                    },
+                                    pressedScale = 0.88f,
+                                    role = Role.RadioButton,
+                                    description = preset.name,
+                                    modifier = Modifier.semantics {
+                                        selected = isSelected
+                                    }
                                 ) {
                                     Box(
                                         modifier = Modifier
-                                            .size(if (selected) 20.dp else 22.dp)
-                                            .clip(CircleShape)
-                                            .background(swatchColor)
-                                    )
+                                            .size(28.dp)
+                                            .let { m ->
+                                                if (isSelected) m.border(1.75.dp, swatchColor, CircleShape) else m
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(if (isSelected) 20.dp else 22.dp)
+                                                .clip(CircleShape)
+                                                .background(swatchColor)
+                                        )
+                                    }
                                 }
                             }
                         }

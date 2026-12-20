@@ -145,6 +145,44 @@ fun Modifier.springClickable(
         }
 }
 
+/** Standard Android minimum accessible touch target size (48dp x 48dp, exceeds WCAG 2.2 SC 2.5.8 24dp AA). */
+val MinTouchTargetSize = 48.dp
+
+/**
+ * Wraps a compact visual control in an accessible 48dp x 48dp minimum interactive container
+ * while preserving the compact inner visual geometry, TalkBack semantics, and spring press feedback.
+ */
+@Composable
+fun TouchTargetBox(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    minWidth: Dp = MinTouchTargetSize,
+    minHeight: Dp = MinTouchTargetSize,
+    enabled: Boolean = true,
+    pressedScale: Float = 0.90f,
+    role: Role? = Role.Button,
+    description: String? = null,
+    shape: Shape = CircleShape,
+    contentAlignment: Alignment = Alignment.Center,
+    content: @Composable BoxScope.() -> Unit
+) {
+    Box(
+        modifier = modifier
+            .defaultMinSize(minWidth = minWidth, minHeight = minHeight)
+            .minimumInteractiveComponentSize()
+            .clip(shape)
+            .springClickable(
+                enabled = enabled,
+                pressedScale = pressedScale,
+                role = role,
+                description = description,
+                onClick = onClick
+            ),
+        contentAlignment = contentAlignment,
+        content = content
+    )
+}
+
 /** Smooth spring-sliding pill segmented control (guaranteed crisp Z-order above thumb). */
 @Composable
 fun ExpressiveSegmentedControl(
@@ -159,48 +197,58 @@ fun ExpressiveSegmentedControl(
     val ext = LocalYIColors.current
     val haptic = LocalHapticFeedback.current
     val clamped = selectedIndex.coerceIn(0, (labels.size - 1).coerceAtLeast(0))
+    val outerHeight = maxOf(height, MinTouchTargetSize)
+    val minTotalWidth = MinTouchTargetSize * labels.size.coerceAtLeast(1)
 
-    BoxWithConstraints(
+    Box(
         modifier = modifier
-            .height(height)
-            .clip(CircleShape)
-            .background(if (ext.isDark) cs.surfaceContainer else cs.surfaceContainerLow)
-            .border(
-                width = 0.7.dp,
-                color = ext.subtleDivider,
-                shape = CircleShape
-            )
-            .padding(3.dp)
+            .widthIn(min = minTotalWidth)
+            .height(outerHeight),
+        contentAlignment = Alignment.Center
     ) {
-        val segWidth = maxWidth / labels.size.coerceAtLeast(1)
-        val thumbOffset by animateDpAsState(
-            targetValue = segWidth * clamped,
-            animationSpec = YIMotion.expressiveSpring(),
-            label = "segThumb"
-        )
-
-        // Sliding elevated thumb underneath
-        Box(
+        // Compact visual track + sliding elevated thumb centered inside the 48dp touch height
+        BoxWithConstraints(
             modifier = Modifier
-                .offset(x = thumbOffset)
-                .width(segWidth)
-                .fillMaxHeight()
-                .shadow(
-                    elevation = if (ext.isDark) 1.5.dp else 2.5.dp,
-                    shape = CircleShape,
-                    ambientColor = Color.Black.copy(alpha = 0.12f),
-                    spotColor = Color.Black.copy(alpha = 0.10f)
-                )
+                .fillMaxWidth()
+                .height(height)
                 .clip(CircleShape)
-                .background(if (ext.isDark) cs.surfaceContainerHighest else cs.surfaceContainerLowest)
+                .background(if (ext.isDark) cs.surfaceContainer else cs.surfaceContainerLow)
                 .border(
-                    width = 0.6.dp,
-                    color = if (ext.isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.04f),
+                    width = 0.7.dp,
+                    color = ext.subtleDivider,
                     shape = CircleShape
                 )
-        )
+                .padding(3.dp)
+        ) {
+            val segWidth = maxWidth / labels.size.coerceAtLeast(1)
+            val thumbOffset by animateDpAsState(
+                targetValue = segWidth * clamped,
+                animationSpec = YIMotion.expressiveSpring(),
+                label = "segThumb"
+            )
 
-        // Crisp interactive labels above thumb
+            Box(
+                modifier = Modifier
+                    .offset(x = thumbOffset)
+                    .width(segWidth)
+                    .fillMaxHeight()
+                    .shadow(
+                        elevation = if (ext.isDark) 1.5.dp else 2.5.dp,
+                        shape = CircleShape,
+                        ambientColor = Color.Black.copy(alpha = 0.12f),
+                        spotColor = Color.Black.copy(alpha = 0.10f)
+                    )
+                    .clip(CircleShape)
+                    .background(if (ext.isDark) cs.surfaceContainerHighest else cs.surfaceContainerLowest)
+                    .border(
+                        width = 0.6.dp,
+                        color = if (ext.isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.04f),
+                        shape = CircleShape
+                    )
+            )
+        }
+
+        // Crisp interactive labels above thumb spanning the full >=48dp touch height
         Row(modifier = Modifier.fillMaxSize()) {
             labels.forEachIndexed { idx, label ->
                 val active = idx == clamped
@@ -325,45 +373,53 @@ fun FloatingGlassDock(
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Frosted floating pill dock
-            BoxWithConstraints(
+            // Frosted floating pill dock (outer touch height >= 48dp even in compact scroll mode)
+            val dockTouchHeight = maxOf(dockHeight, MinTouchTargetSize)
+            Box(
                 modifier = Modifier
                     .widthIn(max = pillWidth)
                     .width(pillWidth)
-                    .height(dockHeight)
-                    .shadow(
-                        elevation = if (ext.isDark) 8.dp else 14.dp,
-                        shape = CircleShape,
-                        ambientColor = Color.Black.copy(alpha = if (ext.isDark) 0.35f else 0.14f),
-                        spotColor = Color.Black.copy(alpha = if (ext.isDark) 0.45f else 0.18f)
-                    )
-                    .clip(CircleShape)
-                    .background(ext.dockSurface)
-                    .border(
-                        width = 0.85.dp,
-                        brush = Brush.verticalGradient(
-                            listOf(ext.dockTopSpec, ext.dockBorder)
-                        ),
-                        shape = CircleShape
-                    )
-                    .padding(4.dp)
+                    .height(dockTouchHeight),
+                contentAlignment = Alignment.Center
             ) {
-                val tabW = maxWidth / 3f
-                val pillOffset by animateDpAsState(
-                    targetValue = tabW * selectedPage.coerceIn(0, 2),
-                    animationSpec = YIMotion.expressiveSpring(),
-                    label = "dockPill"
-                )
-
-                // Animated sliding active capsule
-                Box(
+                BoxWithConstraints(
                     modifier = Modifier
-                        .offset(x = pillOffset)
-                        .width(tabW)
-                        .fillMaxHeight()
+                        .fillMaxWidth()
+                        .height(dockHeight)
+                        .shadow(
+                            elevation = if (ext.isDark) 8.dp else 14.dp,
+                            shape = CircleShape,
+                            ambientColor = Color.Black.copy(alpha = if (ext.isDark) 0.35f else 0.14f),
+                            spotColor = Color.Black.copy(alpha = if (ext.isDark) 0.45f else 0.18f)
+                        )
                         .clip(CircleShape)
-                        .background(cs.primary.copy(alpha = if (ext.isDark) 0.22f else 0.12f))
-                )
+                        .background(ext.dockSurface)
+                        .border(
+                            width = 0.85.dp,
+                            brush = Brush.verticalGradient(
+                                listOf(ext.dockTopSpec, ext.dockBorder)
+                            ),
+                            shape = CircleShape
+                        )
+                        .padding(4.dp)
+                ) {
+                    val tabW = maxWidth / 3f
+                    val pillOffset by animateDpAsState(
+                        targetValue = tabW * selectedPage.coerceIn(0, 2),
+                        animationSpec = YIMotion.expressiveSpring(),
+                        label = "dockPill"
+                    )
+
+                    // Animated sliding active capsule
+                    Box(
+                        modifier = Modifier
+                            .offset(x = pillOffset)
+                            .width(tabW)
+                            .fillMaxHeight()
+                            .clip(CircleShape)
+                            .background(cs.primary.copy(alpha = if (ext.isDark) 0.22f else 0.12f))
+                    )
+                }
 
                 Row(modifier = Modifier.fillMaxSize()) {
                     items.forEachIndexed { idx, (label, outlineIcon, filledIcon) ->
@@ -377,9 +433,14 @@ fun FloatingGlassDock(
                                 .weight(1f)
                                 .fillMaxHeight()
                                 .clip(CircleShape)
+                                .semantics {
+                                    selected = active
+                                    role = Role.Tab
+                                }
                                 .clickable(
                                     interactionSource = remember { MutableInteractionSource() },
-                                    indication = null
+                                    indication = null,
+                                    role = Role.Tab
                                 ) {
                                     if (idx != selectedPage) {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -430,47 +491,52 @@ fun FloatingGlassDock(
 
             Spacer(Modifier.width(10.dp))
 
-            // Sibling Frosted Glass AI Orb — shares the exact glass craft of the nav pill
+            // Sibling Frosted Glass AI Orb — shares the exact glass craft of the nav pill, >=48dp touch target
             val orbBg = lerpColor(
                 ext.dockSurface,
                 cs.primary,
                 if (ext.isDark) 0.22f else 0.13f
             )
-            Box(
-                modifier = Modifier
-                    .size(orbSize)
-                    .shadow(
-                        elevation = if (ext.isDark) 8.dp else 10.dp,
-                        shape = CircleShape,
-                        ambientColor = cs.primary.copy(alpha = if (ext.isDark) 0.28f else 0.16f),
-                        spotColor = Color.Black.copy(alpha = if (ext.isDark) 0.42f else 0.10f)
-                    )
-                    .clip(CircleShape)
-                    .background(orbBg)
-                    .border(
-                        width = 0.9.dp,
-                        brush = Brush.verticalGradient(
-                            listOf(
-                                cs.primary.copy(alpha = if (ext.isDark) 0.42f else 0.30f),
-                                ext.dockBorder
-                            )
-                        ),
-                        shape = CircleShape
-                    )
-                    .springClickable(
-                        pressedScale = 0.90f,
-                        role = Role.Button,
-                        description = "打开AI课表助手",
-                        onClick = onOpenAssistant
-                    ),
-                contentAlignment = Alignment.Center
+            val orbTouchSize = maxOf(orbSize, MinTouchTargetSize)
+            TouchTargetBox(
+                onClick = onOpenAssistant,
+                minWidth = orbTouchSize,
+                minHeight = orbTouchSize,
+                pressedScale = 0.90f,
+                role = Role.Button,
+                description = "打开AI课表助手",
+                modifier = Modifier.size(orbTouchSize)
             ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_book),
-                    contentDescription = null,
-                    tint = cs.primary,
-                    modifier = Modifier.size(if (compact) 20.dp else 22.dp)
-                )
+                Box(
+                    modifier = Modifier
+                        .size(orbSize)
+                        .shadow(
+                            elevation = if (ext.isDark) 8.dp else 10.dp,
+                            shape = CircleShape,
+                            ambientColor = cs.primary.copy(alpha = if (ext.isDark) 0.28f else 0.16f),
+                            spotColor = Color.Black.copy(alpha = if (ext.isDark) 0.42f else 0.10f)
+                        )
+                        .clip(CircleShape)
+                        .background(orbBg)
+                        .border(
+                            width = 0.9.dp,
+                            brush = Brush.verticalGradient(
+                                listOf(
+                                    cs.primary.copy(alpha = if (ext.isDark) 0.42f else 0.30f),
+                                    ext.dockBorder
+                                )
+                            ),
+                            shape = CircleShape
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_book),
+                        contentDescription = null,
+                        tint = cs.primary,
+                        modifier = Modifier.size(if (compact) 20.dp else 22.dp)
+                    )
+                }
             }
         }
     }
@@ -784,32 +850,36 @@ fun CompactPillButton(
     primary: Boolean = false,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    visualHeight: Dp = 32.dp,
     contentDescription: String? = null
 ) {
     val cs = MaterialTheme.colorScheme
     val bg = if (primary) cs.primary else cs.primaryContainer
     val fg = if (primary) cs.onPrimary else cs.onPrimaryContainer
-    Box(
-        modifier = modifier
-            .defaultMinSize(minHeight = 32.dp)
-            .clip(CircleShape)
-            .background(bg)
-            .springClickable(
-                pressedScale = 0.93f,
-                role = Role.Button,
-                description = contentDescription,
-                onClick = onClick
-            )
-            .padding(horizontal = 13.dp, vertical = 6.dp),
-        contentAlignment = Alignment.Center
+    TouchTargetBox(
+        onClick = onClick,
+        modifier = modifier,
+        pressedScale = 0.93f,
+        role = Role.Button,
+        contentDescription = contentDescription,
+        shape = CircleShape
     ) {
-        Text(
-            text = text,
-            fontSize = 12.5.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = fg,
-            maxLines = 1
-        )
+        Box(
+            modifier = Modifier
+                .defaultMinSize(minHeight = visualHeight)
+                .clip(CircleShape)
+                .background(bg)
+                .padding(horizontal = 13.dp, vertical = 6.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = text,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = fg,
+                maxLines = 1
+            )
+        }
     }
 }
 
