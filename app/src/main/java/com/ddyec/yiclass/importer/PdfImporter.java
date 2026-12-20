@@ -27,6 +27,10 @@ public final class PdfImporter {
     }
   }
 
+  private static int glyphWeight(String unicode) {
+    return (unicode != null && unicode.length() > 1) ? unicode.length() : 1;
+  }
+
   public PdfTableParser.Result read(Context context, Uri uri) throws IOException {
     byte[] data;
     try (InputStream in = context.getContentResolver().openInputStream(uri)) {
@@ -46,12 +50,18 @@ public final class PdfImporter {
     try (PDDocument document = PDDocument.load(data)) {
       if (document.getNumberOfPages() > 40) throw new IOException("最多支持40页 PDF");
       new PDFTextStripper() {
+        private long weightedGlyphCount;
+
         @Override
         protected void processTextPosition(TextPosition t) {
-          if (glyphs.size() > 300000) throw new IllegalArgumentException("PDF 文字过多");
+          String unicode = t.getUnicode();
+          weightedGlyphCount += glyphWeight(unicode);
+          if (weightedGlyphCount > MAX_EXTRACT_GLYPHS) {
+            throw new IllegalArgumentException("PDF 文字过多");
+          }
           glyphs.add(
               new PdfTableParser.Glyph(
-                  getCurrentPageNo(), t.getXDirAdj(), t.getYDirAdj(), t.getUnicode()));
+                  getCurrentPageNo(), t.getXDirAdj(), t.getYDirAdj(), unicode));
         }
       }.getText(document);
     }
@@ -120,14 +130,18 @@ public final class PdfImporter {
       }
       try {
         new PDFTextStripper() {
+          private long weightedGlyphCount;
+
           @Override
           protected void processTextPosition(TextPosition t) {
-            if (glyphs.size() > MAX_EXTRACT_GLYPHS) {
+            String unicode = t.getUnicode();
+            weightedGlyphCount += glyphWeight(unicode);
+            if (weightedGlyphCount > MAX_EXTRACT_GLYPHS) {
               throw new ExtractionLimitReachedException();
             }
             glyphs.add(
                 new PdfTableParser.Glyph(
-                    getCurrentPageNo(), t.getXDirAdj(), t.getYDirAdj(), t.getUnicode()));
+                    getCurrentPageNo(), t.getXDirAdj(), t.getYDirAdj(), unicode));
           }
         }.getText(document);
       } catch (ExtractionLimitReachedException ignored) {
@@ -199,7 +213,7 @@ public final class PdfImporter {
   private static final class BoundedPdfTextStripper extends PDFTextStripper {
     private final int maxGlyphs;
     private final BoundedTrimWriter writer;
-    private int glyphCount;
+    private long glyphCount;
     private boolean glyphLimitReached;
 
     BoundedPdfTextStripper(int maxGlyphs, BoundedTrimWriter writer) throws IOException {
@@ -209,9 +223,7 @@ public final class PdfImporter {
 
     @Override
     protected void processTextPosition(TextPosition text) {
-      String unicode = text.getUnicode();
-      int weight = (unicode != null && unicode.length() > 1) ? unicode.length() : 1;
-      glyphCount += weight;
+      glyphCount += glyphWeight(text.getUnicode());
       if (glyphCount > maxGlyphs) {
         glyphLimitReached = true;
         throw new ExtractionLimitReachedException();
