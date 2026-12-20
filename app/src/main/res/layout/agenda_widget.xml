@@ -4,8 +4,8 @@
     android:layout_height="match_parent"
     android:background="@drawable/widget_bg"
     android:orientation="vertical"
-    android:paddingHorizontal="10dp"
-    android:paddingVertical="6dp">
+    android:paddingHorizontal="12dp"
+    android:paddingVertical="10dp">
 
     <LinearLayout
         android:layout_width="match_parent"
@@ -22,8 +22,8 @@
             android:ellipsize="end"
             android:includeFontPadding="false"
             android:maxLines="1"
-            android:paddingHorizontal="8dp"
-            android:paddingVertical="2dp"
+            android:paddingHorizontal="9dp"
+            android:paddingVertical="3dp"
             android:text="今日待上 · 3节"
             android:textColor="@color/widget_accent"
             android:textSize="11.5sp"
@@ -39,29 +39,29 @@
             android:gravity="end"
             android:includeFontPadding="false"
             android:maxLines="1"
-            android:text="11月9日 周一"
+            android:text="第11周 · 11月9日 周一"
             android:textColor="@color/widget_text"
-            android:textSize="11.5sp" />
+            android:textSize="11sp" />
     </LinearLayout>
 
     <LinearLayout
         android:id="@+id/widget_active_box"
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_marginTop="6dp"
+        android:layout_marginTop="8dp"
         android:layout_weight="1"
         android:background="@drawable/widget_item_bg"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingHorizontal="12dp"
-        android:paddingVertical="8dp"
+        android:paddingHorizontal="13dp"
+        android:paddingVertical="10dp"
         android:visibility="gone">
 
         <ImageView
             android:id="@+id/widget_active_bar"
             android:layout_width="4dp"
-            android:layout_height="match_parent"
-            android:layout_marginVertical="4dp"
+            android:layout_height="44dp"
+            android:layout_gravity="center_vertical"
             android:layout_marginEnd="11dp"
             android:contentDescription="@null"
             android:scaleType="fitXY"
@@ -83,33 +83,48 @@
                 android:maxLines="2"
                 android:text="普通化学II"
                 android:textColor="@color/widget_title"
-                android:textSize="17sp"
+                android:textSize="16.5sp"
                 android:textStyle="bold" />
 
             <TextView
                 android:id="@+id/widget_time"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
+                android:layout_marginTop="5dp"
+                android:ellipsize="end"
                 android:fontFeatureSettings="tnum"
                 android:includeFontPadding="false"
                 android:maxLines="1"
-                android:text="08:30–10:10"
+                android:text="08:30–10:10 · 剩余 35 分钟"
                 android:textColor="@color/widget_accent"
-                android:textSize="13.5sp"
+                android:textSize="12.5sp"
                 android:textStyle="bold" />
 
             <TextView
                 android:id="@+id/widget_location"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="3dp"
+                android:layout_marginTop="4dp"
                 android:ellipsize="end"
                 android:includeFontPadding="false"
                 android:maxLines="2"
                 android:text="致明楼 507 · 包新颜"
                 android:textColor="@color/widget_text"
-                android:textSize="12sp" />
+                android:textSize="11.5sp" />
+
+            <TextView
+                android:id="@+id/widget_active_next"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:ellipsize="end"
+                android:fontFeatureSettings="tnum"
+                android:includeFontPadding="false"
+                android:maxLines="1"
+                android:text="下一节 10:50 · 大学英语(一)"
+                android:textColor="@color/widget_text"
+                android:textSize="10.5sp"
+                android:visibility="gone" />
         </LinearLayout>
     </LinearLayout>
 
@@ -117,7 +132,7 @@
         android:id="@+id/widget_list_box"
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_marginTop="4dp"
+        android:layout_marginTop="7dp"
         android:layout_weight="1"
         android:orientation="vertical"
         android:visibility="visible">
@@ -126,21 +141,21 @@
             android:id="@+id/widget_row_0"
             android:layout_width="match_parent"
             android:layout_height="0dp"
-            android:layout_marginBottom="3dp"
+            android:layout_marginBottom="4dp"
             android:layout_weight="1"
             android:background="@drawable/widget_item_bg"
             android:gravity="center_vertical"
             android:orientation="horizontal"
-            android:paddingHorizontal="9dp"
-            android:paddingVertical="0dp"
+            android:paddingHorizontal="11dp"
+            android:paddingVertical="3dp"
             android:visibility="visible">
 
             <ImageView
                 android:id="@+id/widget_row_0_bar"
                 android:layout_width="3.5dp"
-                android:layout_height="match_parent"
-                android:layout_marginVertical="6dp"
-                android:layout_marginEnd="8dp"
+                android:layout_height="26dp"
+                android:layout_gravity="center_vertical"
+                android:layout_marginEnd="9dp"
                 android:contentDescription="@null"
                 android:scaleType="fitXY"
                 android:src="@drawable/widget_bar_0" />
@@ -168,7 +183,7 @@
                         android:maxLines="1"
                         android:text="普通化学II"
                         android:textColor="@color/widget_title"
-                        android:textSize="12sp"
+                        android:textSize="13sp"
                         android:textStyle="bold" />
 
                     <TextView
@@ -181,7 +196,7 @@
                         android:maxLines="1"
                         android:text="08:30–10:10"
                         android:textColor="@color/widget_accent"
-                        android:textSize="11sp"
+                        android:textSize="11.5sp"
                         android:textStyle="bold" />
                 </LinearLayout>
 
@@ -189,7 +204,7 @@
                     android:id="@+id/widget_row_0_loc"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="-2dp"
+                    android:layout_marginTop="2dp"
                     android:ellipsize="end"
                     android:includeFontPadding="false"
                     android:maxLines="1"
@@ -203,21 +218,21 @@
             android:id="@+id/widget_row_1"
             android:layout_width="match_parent"
             android:layout_height="0dp"
-            android:layout_marginBottom="3dp"
+            android:layout_marginBottom="4dp"
             android:layout_weight="1"
             android:background="@drawable/widget_item_bg"
             android:gravity="center_vertical"
             android:orientation="horizontal"
-            android:paddingHorizontal="9dp"
-            android:paddingVertical="0dp"
+            android:paddingHorizontal="11dp"
+            android:paddingVertical="3dp"
             android:visibility="visible">
 
             <ImageView
                 android:id="@+id/widget_row_1_bar"
                 android:layout_width="3.5dp"
-                android:layout_height="match_parent"
-                android:layout_marginVertical="6dp"
-                android:layout_marginEnd="8dp"
+                android:layout_height="26dp"
+                android:layout_gravity="center_vertical"
+                android:layout_marginEnd="9dp"
                 android:contentDescription="@null"
                 android:scaleType="fitXY"
                 android:src="@drawable/widget_bar_1" />
@@ -245,7 +260,7 @@
                         android:maxLines="1"
                         android:text="大学英语(一)"
                         android:textColor="@color/widget_title"
-                        android:textSize="12sp"
+                        android:textSize="13sp"
                         android:textStyle="bold" />
 
                     <TextView
@@ -258,7 +273,7 @@
                         android:maxLines="1"
                         android:text="10:50–12:30"
                         android:textColor="@color/widget_accent"
-                        android:textSize="11sp"
+                        android:textSize="11.5sp"
                         android:textStyle="bold" />
                 </LinearLayout>
 
@@ -266,7 +281,7 @@
                     android:id="@+id/widget_row_1_loc"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="-2dp"
+                    android:layout_marginTop="2dp"
                     android:ellipsize="end"
                     android:includeFontPadding="false"
                     android:maxLines="1"
@@ -292,9 +307,9 @@
             <ImageView
                 android:id="@+id/widget_row_2_bar"
                 android:layout_width="3.5dp"
-                android:layout_height="match_parent"
-                android:layout_marginVertical="6dp"
-                android:layout_marginEnd="8dp"
+                android:layout_height="26dp"
+                android:layout_gravity="center_vertical"
+                android:layout_marginEnd="9dp"
                 android:contentDescription="@null"
                 android:scaleType="fitXY"
                 android:src="@drawable/widget_bar_2" />
@@ -322,7 +337,7 @@
                         android:maxLines="1"
                         android:text="高等数学"
                         android:textColor="@color/widget_title"
-                        android:textSize="12sp"
+                        android:textSize="13sp"
                         android:textStyle="bold" />
 
                     <TextView
@@ -335,7 +350,7 @@
                         android:maxLines="1"
                         android:text="14:00–15:40"
                         android:textColor="@color/widget_accent"
-                        android:textSize="11sp"
+                        android:textSize="11.5sp"
                         android:textStyle="bold" />
                 </LinearLayout>
 
@@ -343,7 +358,7 @@
                     android:id="@+id/widget_row_2_loc"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="-2dp"
+                    android:layout_marginTop="2dp"
                     android:ellipsize="end"
                     android:includeFontPadding="false"
                     android:maxLines="1"
@@ -370,9 +385,9 @@
             <ImageView
                 android:id="@+id/widget_row_3_bar"
                 android:layout_width="3.5dp"
-                android:layout_height="match_parent"
-                android:layout_marginVertical="6dp"
-                android:layout_marginEnd="8dp"
+                android:layout_height="26dp"
+                android:layout_gravity="center_vertical"
+                android:layout_marginEnd="9dp"
                 android:contentDescription="@null"
                 android:scaleType="fitXY"
                 android:src="@drawable/widget_bar_3" />
@@ -399,7 +414,7 @@
                         android:includeFontPadding="false"
                         android:maxLines="1"
                         android:textColor="@color/widget_title"
-                        android:textSize="12sp"
+                        android:textSize="13sp"
                         android:textStyle="bold" />
 
                     <TextView
@@ -411,7 +426,7 @@
                         android:includeFontPadding="false"
                         android:maxLines="1"
                         android:textColor="@color/widget_accent"
-                        android:textSize="11sp"
+                        android:textSize="11.5sp"
                         android:textStyle="bold" />
                 </LinearLayout>
 
@@ -419,7 +434,7 @@
                     android:id="@+id/widget_row_3_loc"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="-2dp"
+                    android:layout_marginTop="2dp"
                     android:ellipsize="end"
                     android:includeFontPadding="false"
                     android:maxLines="1"
@@ -445,9 +460,9 @@
             <ImageView
                 android:id="@+id/widget_row_4_bar"
                 android:layout_width="3.5dp"
-                android:layout_height="match_parent"
-                android:layout_marginVertical="6dp"
-                android:layout_marginEnd="8dp"
+                android:layout_height="26dp"
+                android:layout_gravity="center_vertical"
+                android:layout_marginEnd="9dp"
                 android:contentDescription="@null"
                 android:scaleType="fitXY"
                 android:src="@drawable/widget_bar_4" />
@@ -474,7 +489,7 @@
                         android:includeFontPadding="false"
                         android:maxLines="1"
                         android:textColor="@color/widget_title"
-                        android:textSize="12sp"
+                        android:textSize="13sp"
                         android:textStyle="bold" />
 
                     <TextView
@@ -486,7 +501,7 @@
                         android:includeFontPadding="false"
                         android:maxLines="1"
                         android:textColor="@color/widget_accent"
-                        android:textSize="11sp"
+                        android:textSize="11.5sp"
                         android:textStyle="bold" />
                 </LinearLayout>
 
@@ -494,7 +509,7 @@
                     android:id="@+id/widget_row_4_loc"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="-2dp"
+                    android:layout_marginTop="2dp"
                     android:ellipsize="end"
                     android:includeFontPadding="false"
                     android:maxLines="1"
@@ -519,9 +534,9 @@
             <ImageView
                 android:id="@+id/widget_row_5_bar"
                 android:layout_width="3.5dp"
-                android:layout_height="match_parent"
-                android:layout_marginVertical="6dp"
-                android:layout_marginEnd="8dp"
+                android:layout_height="26dp"
+                android:layout_gravity="center_vertical"
+                android:layout_marginEnd="9dp"
                 android:contentDescription="@null"
                 android:scaleType="fitXY"
                 android:src="@drawable/widget_bar_5" />
@@ -548,7 +563,7 @@
                         android:includeFontPadding="false"
                         android:maxLines="1"
                         android:textColor="@color/widget_title"
-                        android:textSize="12sp"
+                        android:textSize="13sp"
                         android:textStyle="bold" />
 
                     <TextView
@@ -560,7 +575,7 @@
                         android:includeFontPadding="false"
                         android:maxLines="1"
                         android:textColor="@color/widget_accent"
-                        android:textSize="11sp"
+                        android:textSize="11.5sp"
                         android:textStyle="bold" />
                 </LinearLayout>
 
@@ -568,13 +583,26 @@
                     android:id="@+id/widget_row_5_loc"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="-2dp"
+                    android:layout_marginTop="2dp"
                     android:ellipsize="end"
                     android:includeFontPadding="false"
                     android:maxLines="1"
                     android:textColor="@color/widget_text"
-                    android:textSize="10sp" />
+                    android:textSize="10.5sp" />
             </LinearLayout>
         </LinearLayout>
+
+        <TextView
+            android:id="@+id/widget_more_hint"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:gravity="center"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:text="+ 还有 2 节课程"
+            android:textColor="@color/widget_text"
+            android:textSize="10sp"
+            android:visibility="gone" />
     </LinearLayout>
 </LinearLayout>

@@ -1025,9 +1025,9 @@ private fun StackedConflictCourseCardSlot(
 ) {
     val approxHeight = when (heightTierState.value) {
         GridCardHeightTier.COMPACT -> 48.dp
-        GridCardHeightTier.MEDIUM -> 72.dp
-        GridCardHeightTier.TALL -> 108.dp
-        GridCardHeightTier.EXPANDED -> 140.dp
+        GridCardHeightTier.STANDARD -> 72.dp
+        GridCardHeightTier.MEDIUM -> 108.dp
+        GridCardHeightTier.TALL -> 140.dp
     }
     StackedConflictCourseCard(
         group = group,

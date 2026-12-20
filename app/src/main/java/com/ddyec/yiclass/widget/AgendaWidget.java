@@ -343,12 +343,17 @@ public class AgendaWidget extends AppWidgetProvider {
       statusText =
           coursesToShow.isEmpty() ? "明日课程" : "明日课程 · " + coursesToShow.size() + "节";
     }
-    String dateText =
+    int displayWeek = Schedule.week(displayDate, settings.term());
+    String dateCore =
         displayDate.getMonthValue()
             + "月"
             + displayDate.getDayOfMonth()
             + "日 "
             + DAYS[displayDate.getDayOfWeek().getValue()];
+    String dateText =
+        (displayWeek >= 1 && displayWeek <= 30)
+            ? "第" + displayWeek + "周 · " + dateCore
+            : dateCore;
 
     for (int id : ids) {
       RemoteViews view = new RemoteViews(c.getPackageName(), R.layout.agenda_widget);
@@ -383,19 +388,38 @@ public class AgendaWidget extends AppWidgetProvider {
         view.setImageViewResource(
             R.id.widget_active_bar, BAR_DRAWABLES[Math.floorMod(activeCourse.color, 6)]);
         view.setTextViewText(R.id.widget_content, activeCourse.title);
+        int remainingMin = Math.max(1, activeCourse.end - nowMinute);
+        String remainingLabel =
+            remainingMin >= 60
+                ? (remainingMin / 60) + "小时" + (remainingMin % 60 == 0 ? "" : (remainingMin % 60) + "分")
+                : remainingMin + "分钟";
         view.setTextViewText(
             R.id.widget_time,
-            Schedule.time(activeCourse.start) + "–" + Schedule.time(activeCourse.end));
+            Schedule.time(activeCourse.start)
+                + "–"
+                + Schedule.time(activeCourse.end)
+                + " · 剩"
+                + remainingLabel);
         view.setViewVisibility(R.id.widget_time, View.VISIBLE);
         String loc = formatSub(activeCourse, "正在上课");
         view.setTextViewText(R.id.widget_location, loc);
         view.setViewVisibility(R.id.widget_location, View.VISIBLE);
+        if (!upcomingToday.isEmpty()) {
+          Item nextCourse = upcomingToday.get(0);
+          view.setTextViewText(
+              R.id.widget_active_next,
+              "下节 " + Schedule.time(nextCourse.start) + " · " + nextCourse.title);
+          view.setViewVisibility(R.id.widget_active_next, View.VISIBLE);
+        } else {
+          view.setViewVisibility(R.id.widget_active_next, View.GONE);
+        }
       } else if (!coursesToShow.isEmpty()) {
         Item first = coursesToShow.get(0);
         view.setTextViewText(R.id.widget_content, first.title);
         view.setTextViewText(
             R.id.widget_time, Schedule.time(first.start) + "–" + Schedule.time(first.end));
         view.setTextViewText(R.id.widget_location, formatSub(first, "地点待定"));
+        view.setViewVisibility(R.id.widget_active_next, View.GONE);
 
         view.setViewVisibility(R.id.widget_active_box, View.GONE);
         view.setViewVisibility(R.id.widget_list_box, View.VISIBLE);
@@ -414,9 +438,17 @@ public class AgendaWidget extends AppWidgetProvider {
             view.setViewVisibility(ROW_IDS[i], View.GONE);
           }
         }
+        int hiddenCount = coursesToShow.size() - visibleLimit;
+        if (hiddenCount > 0) {
+          view.setTextViewText(R.id.widget_more_hint, "+ 还有 " + hiddenCount + " 节课程");
+          view.setViewVisibility(R.id.widget_more_hint, View.VISIBLE);
+        } else {
+          view.setViewVisibility(R.id.widget_more_hint, View.GONE);
+        }
       } else {
         view.setViewVisibility(R.id.widget_active_box, View.VISIBLE);
         view.setViewVisibility(R.id.widget_list_box, View.GONE);
+        view.setViewVisibility(R.id.widget_active_next, View.GONE);
         view.setImageViewResource(R.id.widget_active_bar, R.drawable.widget_bar_1);
         view.setTextViewText(
             R.id.widget_content, showTomorrow ? "明日没有课程安排" : "今日没有更多课程");

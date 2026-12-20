@@ -861,7 +861,7 @@ fun CompactPillButton(
         modifier = modifier,
         pressedScale = 0.93f,
         role = Role.Button,
-        contentDescription = contentDescription,
+        description = contentDescription,
         shape = CircleShape
     ) {
         Box(
