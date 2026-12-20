@@ -51,6 +51,82 @@ public final class Schedule {
     return found;
   }
 
+  public static List<List<Item>> onRange(
+      Collection<Item> items, LocalDate startDate, int dayCount, LocalDate termStart) {
+    if (dayCount < 0) throw new IllegalArgumentException("dayCount must be >= 0");
+    if (dayCount == 0) return Collections.emptyList();
+    List<List<Item>> result = new ArrayList<>(dayCount);
+    for (int d = 0; d < dayCount; d++) {
+      result.add(new ArrayList<>());
+    }
+    if (items == null || items.isEmpty()) return result;
+
+    String[] isoDates = new String[dayCount];
+    int[] weekBits = new int[dayCount];
+    Map<String, Integer> dateIndex = dayCount > 7 ? new HashMap<>(dayCount * 2) : null;
+    int startDow = startDate.getDayOfWeek().getValue();
+    for (int d = 0; d < dayCount; d++) {
+      LocalDate date = startDate.plusDays(d);
+      String iso = date.toString();
+      isoDates[d] = iso;
+      int w = week(date, termStart);
+      weekBits[d] = (w >= 1 && w <= 30) ? (1 << w) : 0;
+      if (dateIndex != null) {
+        dateIndex.put(iso, d);
+      }
+    }
+
+    for (Item item : items) {
+      String dateStr = item.date;
+      if (dateStr != null && !dateStr.isEmpty()) {
+        int matchedDay = -1;
+        if (dateIndex != null) {
+          Integer idx = dateIndex.get(dateStr);
+          if (idx != null) matchedDay = idx;
+        } else {
+          for (int d = 0; d < dayCount; d++) {
+            if (dateStr.equals(isoDates[d])) {
+              matchedDay = d;
+              break;
+            }
+          }
+        }
+        if (matchedDay >= 0
+            && (item.excludedDates == null
+                || item.excludedDates.isEmpty()
+                || !item.excludedDates.contains(isoDates[matchedDay]))) {
+          result.get(matchedDay).add(item);
+        }
+        continue;
+      }
+      int itemDay = item.day;
+      if (itemDay < 1 || itemDay > 7) continue;
+      int offset = itemDay - startDow;
+      if (offset < 0) offset += 7;
+      for (int d = offset; d < dayCount; d += 7) {
+        int bit = weekBits[d];
+        if (bit == 0) continue;
+        if (item.excludedDates != null
+            && !item.excludedDates.isEmpty()
+            && item.excludedDates.contains(isoDates[d])) {
+          continue;
+        }
+        if ((item.weekMask() & bit) != 0) {
+          result.get(d).add(item);
+        }
+      }
+    }
+
+    Comparator<Item> byStart = Comparator.comparingInt(i -> i.start);
+    for (int d = 0; d < dayCount; d++) {
+      List<Item> dayList = result.get(d);
+      if (dayList.size() > 1) {
+        dayList.sort(byStart);
+      }
+    }
+    return result;
+  }
+
   public static boolean overlaps(Item a, Item b) {
     return a.start < b.end && b.start < a.end;
   }
@@ -116,7 +192,7 @@ public final class Schedule {
         entry = new ConflictEntry(item, currentIdx, day, exactDate, dateStr, exactWeek, 0);
       } else {
         if (item.day < 1 || item.day > 7) continue;
-        int weekMask = Weeks.parseMask(item.weeks);
+        int weekMask = item.weekMask();
         entry = new ConflictEntry(item, currentIdx, item.day, null, "", 0, weekMask);
       }
       List<ConflictEntry> bucket = byDay[entry.day];

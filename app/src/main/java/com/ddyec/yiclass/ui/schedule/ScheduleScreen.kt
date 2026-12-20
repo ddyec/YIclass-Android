@@ -407,7 +407,7 @@ private fun rememberWeekItems(
     monday: LocalDate,
     termMonday: LocalDate
 ): List<List<Item>> = remember(items, monday, termMonday) {
-    List(7) { d -> Schedule.on(items, monday.plusDays(d.toLong()), termMonday) }
+    Schedule.onRange(items, monday, 7, termMonday)
 }
 
 @Composable
