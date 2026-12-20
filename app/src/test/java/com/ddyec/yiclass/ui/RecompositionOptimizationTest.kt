@@ -10,8 +10,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -196,7 +198,7 @@ class RecompositionOptimizationTest {
                 // Verify new-chat button still clears composer draft
                 composeRule.onNodeWithContentDescription("新对话").performClick()
                 composeRule.waitForIdle()
-                composeRule.onNodeWithText("说说你的安排...").assertIsDisplayed()
+                composeRule.onNode(hasSetTextAction()).assert(hasText(""))
             }
         } finally {
             AssistantRecompositionProbe.onOverlayComposed = null
