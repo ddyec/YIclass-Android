@@ -110,25 +110,26 @@ fun AgendaScreen(
                         color = cs.onSurfaceVariant
                     )
                 }
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .background(cs.primary)
-                        .springClickable(
-                            pressedScale = 0.90f,
-                            role = Role.Button,
-                            description = "新建日程",
-                            onClick = onAddEvent
-                        ),
-                    contentAlignment = Alignment.Center
+                TouchTargetBox(
+                    onClick = onAddEvent,
+                    pressedScale = 0.90f,
+                    role = Role.Button,
+                    description = "新建日程"
                 ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_add),
-                        contentDescription = null,
-                        tint = cs.onPrimary,
-                        modifier = Modifier.size(20.dp)
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(cs.primary),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_add),
+                            contentDescription = null,
+                            tint = cs.onPrimary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
             }
         }
@@ -186,19 +187,24 @@ fun AgendaScreen(
                     )
                     labels.forEachIndexed { idx, label ->
                         val on = filter == idx
-                        Surface(
-                            shape = CircleShape,
-                            color = if (on) cs.primary else ext.cardSurface,
-                            border = if (on) null else BorderStroke(0.65.dp, ext.subtleDivider),
-                            modifier = Modifier.springClickable(pressedScale = 0.94f) { filter = idx }
+                        TouchTargetBox(
+                            onClick = { filter = idx },
+                            pressedScale = 0.94f,
+                            role = Role.Tab
                         ) {
-                            Text(
-                                text = label,
-                                fontSize = 12.sp,
-                                fontWeight = if (on) FontWeight.Bold else FontWeight.Medium,
-                                color = if (on) cs.onPrimary else cs.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 13.dp, vertical = 6.dp)
-                            )
+                            Surface(
+                                shape = CircleShape,
+                                color = if (on) cs.primary else ext.cardSurface,
+                                border = if (on) null else BorderStroke(0.65.dp, ext.subtleDivider)
+                            ) {
+                                Text(
+                                    text = label,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (on) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (on) cs.onPrimary else cs.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 6.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -449,19 +455,14 @@ private fun AgendaTaskRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable(onClick = onClick)
-                .padding(horizontal = 16.dp, vertical = 14.dp),
+                .padding(start = 4.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(
-                modifier = Modifier
-                    .size(30.dp)
-                    .springClickable(
-                        pressedScale = 0.84f,
-                        role = Role.Checkbox,
-                        description = "标记完成：${item.title}",
-                        onClick = onToggle
-                    ),
-                contentAlignment = Alignment.Center
+            TouchTargetBox(
+                onClick = onToggle,
+                pressedScale = 0.84f,
+                role = Role.Checkbox,
+                description = "标记完成：${item.title}"
             ) {
                 Box(
                     modifier = Modifier
@@ -482,7 +483,7 @@ private fun AgendaTaskRow(
                 }
             }
 
-            Spacer(Modifier.width(12.dp))
+            Spacer(Modifier.width(4.dp))
 
             Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {

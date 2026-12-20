@@ -37,6 +37,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -325,35 +326,37 @@ fun AssistantOverlay(
                         modifier = Modifier.weight(1f),
                         contentAlignment = Alignment.Center
                     ) {
-                        Surface(
-                            shape = CircleShape,
-                            color = glassBg,
-                            border = BorderStroke(0.9.dp, glassStroke),
-                            shadowElevation = 1.5.dp,
-                            modifier = Modifier.springClickable(
-                                pressedScale = 0.95f,
-                                description = "切换 AI 模型",
-                                onClick = onOpenModelConfig
-                            )
+                        TouchTargetBox(
+                            onClick = onOpenModelConfig,
+                            pressedScale = 0.95f,
+                            role = Role.Button,
+                            description = "切换 AI 模型"
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                            Surface(
+                                shape = CircleShape,
+                                color = glassBg,
+                                border = BorderStroke(0.9.dp, glassStroke),
+                                shadowElevation = 1.5.dp
                             ) {
-                                Icon(
-                                    painterResource(R.drawable.ic_auto_awesome),
-                                    contentDescription = null,
-                                    tint = cs.primary,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Spacer(Modifier.width(5.dp))
-                                Text(
-                                    text = modelBadge,
-                                    fontSize = 12.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = cs.onSurface,
-                                    maxLines = 1
-                                )
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        painterResource(R.drawable.ic_auto_awesome),
+                                        contentDescription = null,
+                                        tint = cs.primary,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(Modifier.width(5.dp))
+                                    Text(
+                                        text = modelBadge,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = cs.onSurface,
+                                        maxLines = 1
+                                    )
+                                }
                             }
                         }
                     }
@@ -363,25 +366,19 @@ fun AssistantOverlay(
                         color = glassBg,
                         border = BorderStroke(0.9.dp, glassStroke),
                         shadowElevation = 2.dp,
-                        modifier = Modifier.height(42.dp)
+                        modifier = Modifier.height(48.dp)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(CircleShape)
-                                    .springClickable(
-                                        pressedScale = 0.90f,
-                                        description = "新对话",
-                                        onClick = {
-                                            composerState.clear()
-                                            onNewChat()
-                                        }
-                                    ),
-                                contentAlignment = Alignment.Center
+                            TouchTargetBox(
+                                onClick = {
+                                    composerState.clear()
+                                    onNewChat()
+                                },
+                                pressedScale = 0.90f,
+                                role = Role.Button,
+                                description = "新对话"
                             ) {
                                 Icon(
                                     painterResource(R.drawable.ic_new_chat),
@@ -390,18 +387,13 @@ fun AssistantOverlay(
                                     modifier = Modifier.size(19.dp)
                                 )
                             }
-                            Box(
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(CircleShape)
-                                    .alpha(if (busy) 0.35f else 1f)
-                                    .springClickable(
-                                        enabled = !busy,
-                                        pressedScale = 0.90f,
-                                        description = "历史记录",
-                                        onClick = { showHistory = true }
-                                    ),
-                                contentAlignment = Alignment.Center
+                            TouchTargetBox(
+                                onClick = { showHistory = true },
+                                enabled = !busy,
+                                pressedScale = 0.90f,
+                                role = Role.Button,
+                                description = "历史记录",
+                                modifier = Modifier.alpha(if (busy) 0.35f else 1f)
                             ) {
                                 Icon(
                                     painterResource(R.drawable.ic_history),
@@ -460,7 +452,7 @@ fun AssistantOverlay(
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
                                         Row(
-                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                            modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             CircularProgressIndicator(
@@ -475,13 +467,21 @@ fun AssistantOverlay(
                                                 color = cs.onSurface,
                                                 modifier = Modifier.weight(1f)
                                             )
-                                            Text(
-                                                text = "取消",
-                                                fontSize = 13.5.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = cs.primary,
-                                                modifier = Modifier.clickable { onCancelBusy() }
-                                            )
+                                            TextButton(
+                                                onClick = onCancelBusy,
+                                                modifier = Modifier.defaultMinSize(
+                                                    minWidth = MinTouchTargetSize,
+                                                    minHeight = MinTouchTargetSize
+                                                ),
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                                            ) {
+                                                Text(
+                                                    text = "取消",
+                                                    fontSize = 13.5.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = cs.primary
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -581,7 +581,7 @@ private fun AssistantComposerBar(
                         .clip(RoundedCornerShape(12.dp))
                         .background(cs.surfaceContainerLow)
                         .border(0.75.dp, cs.outlineVariant, RoundedCornerShape(12.dp))
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                        .padding(start = 10.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     if (pendingThumbnail != null) {
@@ -613,15 +613,21 @@ private fun AssistantComposerBar(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
-                    Text(
-                        text = "移除",
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = cs.primary,
-                        modifier = Modifier
-                            .padding(start = 8.dp)
-                            .clickable { onClearAttachment() }
-                    )
+                    TextButton(
+                        onClick = onClearAttachment,
+                        modifier = Modifier.defaultMinSize(
+                            minWidth = MinTouchTargetSize,
+                            minHeight = MinTouchTargetSize
+                        ),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = "移除",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = cs.primary
+                        )
+                    }
                 }
             }
 
@@ -667,30 +673,32 @@ private fun AssistantComposerBar(
                 Spacer(Modifier.weight(1f))
 
                 val canSend = !busy && (inputText.isNotBlank() || pendingAttachment != null)
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .alpha(if (canSend) 1f else if (ext.isDark) 0.34f else 0.24f)
-                        .clip(CircleShape)
-                        .background(cs.primary)
-                        .springClickable(
-                            enabled = canSend,
-                            pressedScale = 0.88f,
-                            description = "发送",
-                            onClick = {
-                                val toSend = inputText.trim()
-                                composerState.clear()
-                                onSend(toSend)
-                            }
-                        ),
-                    contentAlignment = Alignment.Center
+                TouchTargetBox(
+                    onClick = {
+                        val toSend = inputText.trim()
+                        composerState.clear()
+                        onSend(toSend)
+                    },
+                    enabled = canSend,
+                    pressedScale = 0.88f,
+                    role = Role.Button,
+                    description = "发送",
+                    modifier = Modifier.alpha(if (canSend) 1f else if (ext.isDark) 0.34f else 0.24f)
                 ) {
-                    Icon(
-                        painterResource(R.drawable.ic_arrow_up),
-                        contentDescription = null,
-                        tint = cs.onPrimary,
-                        modifier = Modifier.size(18.dp)
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(cs.primary),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            painterResource(R.drawable.ic_arrow_up),
+                            contentDescription = null,
+                            tint = cs.onPrimary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
             }
         }
@@ -934,26 +942,30 @@ private fun ComposerChip(
     onClick: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
-    Row(
-        modifier = Modifier
-            .clip(CircleShape)
-            .springClickable(enabled = enabled, pressedScale = 0.94f, onClick = onClick)
-            .padding(horizontal = 6.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically
+    TouchTargetBox(
+        onClick = onClick,
+        enabled = enabled,
+        pressedScale = 0.94f,
+        role = Role.Button
     ) {
-        Icon(
-            painterResource(iconRes),
-            contentDescription = null,
-            tint = cs.primary,
-            modifier = Modifier.size(18.dp)
-        )
-        Spacer(Modifier.width(5.dp))
-        Text(
-            text = label,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.Medium,
-            color = cs.primary
-        )
+        Row(
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                painterResource(iconRes),
+                contentDescription = null,
+                tint = cs.primary,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(Modifier.width(5.dp))
+            Text(
+                text = label,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+                color = cs.primary
+            )
+        }
     }
 }
 
