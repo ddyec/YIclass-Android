@@ -1,6 +1,5 @@
 package com.ddyec.yiclass.core;
 
-import com.google.gson.Gson;
 import java.time.LocalDate;
 import java.util.*;
 
@@ -28,14 +27,13 @@ public final class Plan {
   }
 
   public List<Item> preview(List<Item> current, LocalDate term, boolean allowClear) {
-    Gson gson = new Gson();
     if (items != null && (operations == null || operations.isEmpty())) {
       if (items.size() > 5000) throw new IllegalArgumentException("课程数量超过上限");
-      List<Item> direct = new ArrayList<>();
-      Set<String> ids = new HashSet<>();
+      List<Item> direct = new ArrayList<>(items.size());
+      Set<String> ids = new HashSet<>(Math.max(16, items.size() * 4 / 3 + 1));
       for (Item raw : items) {
         if (raw == null) continue;
-        Item copy = gson.fromJson(gson.toJson(raw), Item.class);
+        Item copy = raw.copy();
         if (copy.id == null || copy.id.trim().isEmpty() || !ids.add(copy.id)) {
           copy.id = UUID.randomUUID().toString();
           ids.add(copy.id);
@@ -47,7 +45,6 @@ public final class Plan {
         if (copy.type == null || copy.type.isEmpty()) copy.type = "COURSE";
         if (copy.weeks == null || copy.weeks.isEmpty()) copy.weeks = "1-16";
         if (copy.date == null) copy.date = "";
-        copy.sanitize();
         copy.validate();
         direct.add(copy);
       }
@@ -59,14 +56,23 @@ public final class Plan {
 
     if (operations == null) operations = new ArrayList<>();
     if (operations.size() > 100) throw new IllegalArgumentException("一次最多修改100项");
-    List<Item> next = new ArrayList<>();
-    for (Item i : current) next.add(gson.fromJson(gson.toJson(i), Item.class));
+    LinkedHashMap<String, Item> byId =
+        new LinkedHashMap<>(Math.max(16, current.size() * 4 / 3 + 1));
+    for (Item i : current) {
+      Item copy = i.copy();
+      if (copy.id == null || copy.id.trim().isEmpty()) {
+        copy.validate();
+      }
+      if (byId.putIfAbsent(copy.id, copy) != null) {
+        throw new IllegalArgumentException("重复课程 ID");
+      }
+    }
     for (Operation op : operations) {
       if (op == null) continue;
       if (op.scopeDate == null) op.scopeDate = "";
       if ("add".equals(op.action)) {
         if (op.item == null) throw new IllegalArgumentException("缺少课程内容");
-        Item copy = gson.fromJson(gson.toJson(op.item), Item.class);
+        Item copy = op.item.copy();
         copy.id = UUID.randomUUID().toString();
         if (copy.excludedDates == null) copy.excludedDates = new HashSet<>();
         if (copy.location == null) copy.location = "";
@@ -75,17 +81,13 @@ public final class Plan {
         if (copy.type == null || copy.type.isEmpty()) copy.type = "COURSE";
         if (copy.weeks == null || copy.weeks.isEmpty()) copy.weeks = "1-16";
         if (copy.date == null) copy.date = "";
-        copy.sanitize();
         copy.validate();
-        next.add(copy);
+        if (byId.put(copy.id, copy) != null) throw new IllegalArgumentException("重复课程 ID");
         continue;
       }
-      Item existing =
-          next.stream()
-              .filter(i -> i.id.equals(op.id))
-              .findFirst()
-              .orElseThrow(() -> new IllegalArgumentException("未找到原课程，请重试"));
-      if (!Set.of("update", "delete").contains(op.action))
+      Item existing = op.id == null ? null : byId.get(op.id);
+      if (existing == null) throw new IllegalArgumentException("未找到原课程，请重试");
+      if (!"update".equals(op.action) && !"delete".equals(op.action))
         throw new IllegalArgumentException("未知操作：" + op.action);
       boolean scoped = !op.scopeDate.isEmpty();
       if (scoped) {
@@ -94,10 +96,10 @@ public final class Plan {
       }
       boolean single = scoped && existing.date.isEmpty();
       if (single) existing.excludedDates.add(op.scopeDate);
-      else next.remove(existing);
+      else byId.remove(existing.id);
       if ("update".equals(op.action)) {
         if (op.item == null) throw new IllegalArgumentException("缺少修改内容");
-        Item copy = gson.fromJson(gson.toJson(op.item), Item.class);
+        Item copy = op.item.copy();
         copy.id = single ? UUID.randomUUID().toString() : existing.id;
         if (copy.excludedDates == null) copy.excludedDates = new HashSet<>();
         if (copy.location == null) copy.location = "";
@@ -109,16 +111,14 @@ public final class Plan {
         if (single && copy.date.isEmpty()) copy.date = op.scopeDate;
         if (single) copy.excludedDates = new HashSet<>();
         if (!single) copy.excludedDates.addAll(existing.excludedDates);
-        copy.sanitize();
         copy.validate();
-        next.add(copy);
+        if (byId.put(copy.id, copy) != null) throw new IllegalArgumentException("重复课程 ID");
       }
     }
-    Set<String> ids = new HashSet<>();
-    for (Item i : next) {
-      i.sanitize();
+    List<Item> next = new ArrayList<>(byId.size());
+    for (Item i : byId.values()) {
       i.validate();
-      if (!ids.add(i.id)) throw new IllegalArgumentException("重复课程 ID");
+      next.add(i);
     }
     return next;
   }
@@ -127,10 +127,9 @@ public final class Plan {
     List<String> lines = new ArrayList<>();
     String[] days = {"", "周一", "周二", "周三", "周四", "周五", "周六", "周日"};
     if (operations != null && !operations.isEmpty()) {
+      Map<String, Item> beforeById = null;
       for (Operation op : operations) {
         if (op == null) continue;
-        Item old =
-            before.stream().filter(i -> i.id.equals(op.id)).findFirst().orElse(null);
         String scope = op.scopeDate == null || op.scopeDate.isEmpty() ? "" : "（仅 " + op.scopeDate + "）";
         if ("add".equals(op.action) && op.item != null) {
           String when =
@@ -150,6 +149,16 @@ public final class Plan {
                       ? ""
                       : " · " + op.item.location));
         } else if ("delete".equals(op.action)) {
+          if (beforeById == null) {
+            beforeById =
+                new HashMap<>(before == null ? 16 : Math.max(16, before.size() * 4 / 3 + 1));
+            if (before != null) {
+              for (Item i : before) {
+                if (i != null && i.id != null) beforeById.putIfAbsent(i.id, i);
+              }
+            }
+          }
+          Item old = op.id == null ? null : beforeById.get(op.id);
           String name = old != null ? old.title : (op.item != null ? op.item.title : op.id);
           lines.add("－ 删除：" + name + scope);
         } else if ("update".equals(op.action) && op.item != null) {

@@ -383,4 +383,206 @@ public class ScheduleTest {
     assertFalse(p.isDestructiveClear(List.of()));
     assertTrue(p.preview(List.of(), term).isEmpty());
   }
+
+  @Test
+  public void itemCopyDeepCopiesAllFieldsAndPreservesNullExcludedDates() {
+    Item original = new Item();
+    original.id = "course-1";
+    original.title = "数据结构";
+    original.location = "信息楼 305";
+    original.teacher = "王老师";
+    original.notes = "带笔记本";
+    original.type = "EVENT";
+    original.weeks = "1-16(单)";
+    original.date = "2026-09-07";
+    original.day = 3;
+    original.start = 600;
+    original.end = 690;
+    original.color = 4;
+    original.reminder = 30;
+    original.done = true;
+    original.excludedDates.add("2026-09-14");
+
+    Item copy = original.copy();
+    assertNotSame(original, copy);
+    assertEquals(original.id, copy.id);
+    assertEquals(original.title, copy.title);
+    assertEquals(original.location, copy.location);
+    assertEquals(original.teacher, copy.teacher);
+    assertEquals(original.notes, copy.notes);
+    assertEquals(original.type, copy.type);
+    assertEquals(original.weeks, copy.weeks);
+    assertEquals(original.date, copy.date);
+    assertEquals(original.day, copy.day);
+    assertEquals(original.start, copy.start);
+    assertEquals(original.end, copy.end);
+    assertEquals(original.color, copy.color);
+    assertEquals(original.reminder, copy.reminder);
+    assertEquals(original.done, copy.done);
+    assertEquals(original.excludedDates, copy.excludedDates);
+    assertNotSame(original.excludedDates, copy.excludedDates);
+
+    // Mutating copy must not affect original
+    copy.title = "已修改";
+    copy.excludedDates.add("2026-09-21");
+    assertEquals("数据结构", original.title);
+    assertEquals(Set.of("2026-09-14"), original.excludedDates);
+
+    // Preserving null excludedDates ensures Item.validate() still catches malformed current items
+    Item malformed = item("1-16", 510, 555);
+    malformed.excludedDates = null;
+    Item malformedCopy = malformed.copy();
+    assertNull(malformedCopy.excludedDates);
+    Plan noopPlan = new Plan();
+    assertThrows(IllegalArgumentException.class, () -> noopPlan.preview(List.of(malformed), term));
+  }
+
+  @Test
+  public void planPreviewPreservesOrderAcrossUpdatesDeletesAndScopedOperations() {
+    Item a = item("1-16", 510, 555);
+    a.id = "id-a";
+    a.title = "课程A";
+    a.excludedDates.add("2026-09-07");
+
+    Item b = item("1-16", 600, 645);
+    b.id = "id-b";
+    b.title = "课程B";
+
+    Item c = item("1-16", 700, 745);
+    c.id = "id-c";
+    c.title = "课程C";
+
+    Item d = item("1-16", 800, 845);
+    d.id = "id-d";
+    d.title = "课程D";
+
+    Plan plan = new Plan();
+
+    // Non-single update on id-a: removes from front, re-inserts at end, preserves excludedDates
+    Plan.Operation updateA = new Plan.Operation();
+    updateA.action = "update";
+    updateA.id = "id-a";
+    updateA.item = item("1-16", 520, 565);
+    updateA.item.title = "课程A-改";
+    plan.operations.add(updateA);
+
+    // Single-date scoped update on id-b: keeps id-b in place with excludedDate, appends override
+    Plan.Operation scopedUpdateB = new Plan.Operation();
+    scopedUpdateB.action = "update";
+    scopedUpdateB.id = "id-b";
+    scopedUpdateB.scopeDate = "2026-08-31";
+    scopedUpdateB.item = item("1-16", 610, 655);
+    scopedUpdateB.item.title = "课程B-调课";
+    plan.operations.add(scopedUpdateB);
+
+    // Single-date scoped delete on id-c: keeps id-c in place with excludedDate
+    Plan.Operation scopedDeleteC = new Plan.Operation();
+    scopedDeleteC.action = "delete";
+    scopedDeleteC.id = "id-c";
+    scopedDeleteC.scopeDate = "2026-08-31";
+    plan.operations.add(scopedDeleteC);
+
+    // Non-scoped delete on id-d: removes id-d
+    Plan.Operation deleteD = new Plan.Operation();
+    deleteD.action = "delete";
+    deleteD.id = "id-d";
+    plan.operations.add(deleteD);
+
+    // Add new item: appends at end
+    Plan.Operation addE = new Plan.Operation();
+    addE.action = "add";
+    addE.item = item("1-16", 900, 945);
+    addE.item.title = "课程E";
+    plan.operations.add(addE);
+
+    List<Item> result = plan.preview(List.of(a, b, c, d), term);
+    assertEquals(5, result.size());
+
+    // Expected order: id-b (kept in place), id-c (kept in place), id-a (moved to end), override-b, added-e
+    assertEquals("id-b", result.get(0).id);
+    assertEquals(Set.of("2026-08-31"), result.get(0).excludedDates);
+
+    assertEquals("id-c", result.get(1).id);
+    assertEquals(Set.of("2026-08-31"), result.get(1).excludedDates);
+
+    assertEquals("id-a", result.get(2).id);
+    assertEquals("课程A-改", result.get(2).title);
+    assertEquals(Set.of("2026-09-07"), result.get(2).excludedDates);
+
+    assertEquals("课程B-调课", result.get(3).title);
+    assertEquals("2026-08-31", result.get(3).date);
+    assertNotEquals("id-b", result.get(3).id);
+
+    assertEquals("课程E", result.get(4).title);
+
+    // Original snapshot items remain untouched
+    assertTrue(b.excludedDates.isEmpty());
+    assertTrue(c.excludedDates.isEmpty());
+  }
+
+  @Test
+  public void planPreviewRejectsDuplicateIdsInCurrent() {
+    Item first = item("1-16", 510, 555);
+    first.id = "dup-id";
+    Item second = item("1-16", 600, 645);
+    second.id = "dup-id";
+
+    Plan plan = new Plan();
+    IllegalArgumentException ex =
+        assertThrows(
+            IllegalArgumentException.class, () -> plan.preview(List.of(first, second), term));
+    assertEquals("重复课程 ID", ex.getMessage());
+  }
+
+  @Test
+  public void planSummarizeParityForOperationsAndDuplicateBeforeIds() {
+    Item firstDup = item("1-16", 510, 555);
+    firstDup.id = "dup-1";
+    firstDup.title = "第一门课";
+    Item secondDup = item("1-16", 600, 645);
+    secondDup.id = "dup-1";
+    secondDup.title = "第二门课";
+
+    Plan plan = new Plan();
+
+    Plan.Operation addOp = new Plan.Operation();
+    addOp.action = "add";
+    addOp.item = item("1-16", 510, 555);
+    addOp.item.title = "新增课";
+    addOp.item.location = "教学楼101";
+    plan.operations.add(addOp);
+
+    Plan.Operation updateOp = new Plan.Operation();
+    updateOp.action = "update";
+    updateOp.id = "dup-1";
+    updateOp.scopeDate = "2026-08-31";
+    updateOp.item = item("1-16", 600, 645);
+    updateOp.item.title = "修改课";
+    updateOp.item.date = "2026-09-01";
+    plan.operations.add(updateOp);
+
+    Plan.Operation deleteDupOp = new Plan.Operation();
+    deleteDupOp.action = "delete";
+    deleteDupOp.id = "dup-1";
+    deleteDupOp.scopeDate = "2026-08-31";
+    plan.operations.add(deleteDupOp);
+
+    Plan.Operation deleteMissingOp = new Plan.Operation();
+    deleteMissingOp.action = "delete";
+    deleteMissingOp.id = "missing-id";
+    plan.operations.add(deleteMissingOp);
+
+    List<String> lines = plan.summarize(List.of(firstDup, secondDup), List.of());
+    assertEquals(4, lines.size());
+    assertEquals("＋ 新增：新增课 · 周一 1-16 08:30–09:15 · 教学楼101", lines.get(0));
+    assertEquals("✎ 修改：修改课（仅 2026-08-31） → 2026-09-01 10:00–10:45", lines.get(1));
+    assertEquals("－ 删除：第一门课（仅 2026-08-31）", lines.get(2));
+    assertEquals("－ 删除：missing-id", lines.get(3));
+
+    // Plan with no delete operations still summarizes add/update cleanly
+    Plan noDeletePlan = new Plan();
+    noDeletePlan.operations.add(addOp);
+    List<String> noDeleteLines = noDeletePlan.summarize(List.of(firstDup), List.of());
+    assertEquals(List.of("＋ 新增：新增课 · 周一 1-16 08:30–09:15 · 教学楼101"), noDeleteLines);
+  }
 }
