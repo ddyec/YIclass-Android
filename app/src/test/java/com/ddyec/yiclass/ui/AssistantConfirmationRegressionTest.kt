@@ -480,4 +480,60 @@ class AssistantConfirmationRegressionTest {
             }
         }
     }
+
+    @Test
+    fun mainActivityReusesValidatedPreviewResultFromPropose() {
+        val baseItems = Store(context).use { it.snapshot().items() }
+        val target = baseItems.first { it.title == "高等数学" }
+        val scopedUpdatePlan = JsonObject().apply {
+            addProperty("message", "已将 2026-08-31 的高等数学调整到 10:00。")
+            val ops = JsonArray()
+            ops.add(JsonObject().apply {
+                addProperty("action", "update")
+                addProperty("id", target.id)
+                addProperty("scopeDate", "2026-08-31")
+                add("item", JsonObject().apply {
+                    addProperty("title", "高等数学")
+                    addProperty("type", "COURSE")
+                    addProperty("day", 1)
+                    addProperty("start", 600)
+                    addProperty("end", 690)
+                    addProperty("weeks", "1-16")
+                    addProperty("date", "2026-08-31")
+                    addProperty("location", "新教室_301")
+                    addProperty("teacher", target.teacher)
+                    addProperty("notes", "")
+                    addProperty("reminder", 15)
+                    addProperty("color", 0)
+                })
+            })
+            add("operations", ops)
+        }
+        nextPlanResponse.set(scopedUpdatePlan.toString())
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            drainAll(scenario)
+
+            scenario.onActivity { a ->
+                a.showAssistantState = true
+                a.sendAssistantPrompt("把第一周周一的高等数学改到10点")
+            }
+            drainAll(scenario)
+
+            scenario.onActivity { a ->
+                assertNotNull("Expected confirmation prompt from reused PreviewResult", a.reviewPromptState)
+                assertTrue(a.reviewPromptState!!.message.contains("2026-08-31"))
+                val confirm = a.reviewPromptState!!.onConfirm
+                a.reviewPromptState = null
+                confirm()
+            }
+            drainAll(scenario)
+
+            val itemsAfter = Store(context).use { it.snapshot().items() }
+            assertEquals(3, itemsAfter.size)
+            val originalAfter = itemsAfter.first { it.id == target.id }
+            assertTrue(originalAfter.excludedDates.contains("2026-08-31"))
+            assertTrue(itemsAfter.any { it.date == "2026-08-31" && it.start == 600 && it.location == "新教室_301" })
+        }
+    }
 }

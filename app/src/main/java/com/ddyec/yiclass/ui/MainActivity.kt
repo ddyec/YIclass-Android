@@ -374,15 +374,16 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun readStorageState(knownSnapshot: Store.Snapshot? = null): StorageState {
-        val snap = knownSnapshot ?: run {
-            val prev = cachedSnapshot
-            if (prev != null && store.revision() == prev.revision()) {
-                prev
-            } else {
-                store.snapshot()
-            }
+    private fun currentSnapshotOnStorage(): Store.Snapshot {
+        val prev = cachedSnapshot
+        if (prev != null && store.revision() == prev.revision()) {
+            return prev
         }
+        return store.snapshot().also { cachedSnapshot = it }
+    }
+
+    private fun readStorageState(knownSnapshot: Store.Snapshot? = null): StorageState {
+        val snap = knownSnapshot ?: currentSnapshotOnStorage()
         cachedSnapshot = snap
         return StorageState(
             snapshot = snap,
@@ -452,18 +453,207 @@ class MainActivity : AppCompatActivity() {
         snackbarMessageState = msg
     }
 
-    private fun saveSchedule(revision: Long, next: List<Item>, onSuccess: (() -> Unit)? = null) {
+    private fun finishTargetedWrite(
+        newRevision: Long,
+        nextItems: List<Item>,
+        toastMessage: String = "已保存",
+        onSuccess: (() -> Unit)? = null
+    ) {
+        val updated = Store.Snapshot(newRevision, ArrayList(nextItems))
+        val state = readStorageState(updated)
+        postToUi {
+            applyStorageState(state)
+            onSuccess?.invoke()
+            showToast(toastMessage)
+        }
+        refreshRemindersOnStorage(state.snapshot.items())
+    }
+
+    internal fun toggleItemDone(targetId: String) {
         runOnStorage {
             try {
-                store.replace(revision, next)
-                val updated = Store.Snapshot(revision + 1, ArrayList(next))
-                val state = readStorageState(updated)
-                postToUi {
-                    applyStorageState(state)
-                    onSuccess?.invoke()
-                    showToast("已保存")
+                val base = currentSnapshotOnStorage()
+                val updatedItem = store.toggleDone(base.revision(), targetId) ?: return@runOnStorage
+                val next = base.items().map { if (it.id == targetId) updatedItem else it }
+                finishTargetedWrite(base.revision() + 1, next)
+            } catch (e: Exception) {
+                postToUi { errorMessageState = e.message ?: "保存失败，请重试" }
+            }
+        }
+    }
+
+    internal fun deleteOccurrence(targetId: String, d: LocalDate?) {
+        runOnStorage {
+            try {
+                val base = currentSnapshotOnStorage()
+                val existing = if (d != null) base.items().firstOrNull { it.id == targetId } else null
+                val modified = existing?.copy()?.apply { excludedDates.add(d.toString()) }
+                val next = if (modified != null) {
+                    base.items().map { if (it.id == targetId) modified else it }
+                } else {
+                    ArrayList(base.items())
                 }
-                refreshRemindersOnStorage(state.snapshot.items())
+                openReview("确认删除", base, next, "仅跳过 $d 的本次课程。", settings.term()) {
+                    if (modified != null) {
+                        val persisted = store.upsert(base.revision(), modified)
+                        val persistedNext = base.items().map { if (it.id == targetId) persisted else it }
+                        finishTargetedWrite(base.revision() + 1, persistedNext)
+                    } else {
+                        store.applyChanges(base.revision(), emptyList(), emptyList())
+                        finishTargetedWrite(base.revision() + 1, base.items())
+                    }
+                }
+            } catch (e: Exception) {
+                postToUi { errorMessageState = e.message ?: "保存失败，请重试" }
+            }
+        }
+    }
+
+    internal fun deleteSeries(targetId: String) {
+        runOnStorage {
+            try {
+                val base = currentSnapshotOnStorage()
+                val next = base.items().filter { it.id != targetId }
+                openReview("确认删除", base, next, "删除后可通过已有的 JSON 备份恢复。", settings.term()) {
+                    store.delete(base.revision(), targetId)
+                    finishTargetedWrite(base.revision() + 1, next)
+                }
+            } catch (e: Exception) {
+                postToUi { errorMessageState = e.message ?: "保存失败，请重试" }
+            }
+        }
+    }
+
+    internal fun saveEditorDraft(originalId: String?, occurrence: LocalDate?, draft: Item) {
+        val draftCopy = draft.copy()
+        runOnStorage {
+            try {
+                val base = currentSnapshotOnStorage()
+                val detail = draftCopy.title + "\n" +
+                    (if (draftCopy.date.isEmpty()) "${com.ddyec.yiclass.ui.components.YIFormat.dayName(draftCopy.day)} · ${draftCopy.weeks}" else draftCopy.date) +
+                    "\n${Schedule.time(draftCopy.start)}–${Schedule.time(draftCopy.end)}"
+                if (originalId != null && occurrence != null) {
+                    val existing = base.items().firstOrNull { it.id == originalId }
+                    val modifiedOriginal = existing?.copy()?.apply { excludedDates.add(occurrence.toString()) }
+                    val newItem = draftCopy.copy().apply {
+                        id = UUID.randomUUID().toString()
+                        excludedDates = HashSet()
+                    }
+                    val upserts = if (modifiedOriginal != null) listOf(modifiedOriginal, newItem) else listOf(newItem)
+                    val next = ArrayList<Item>(base.items().size + 1)
+                    for (item in base.items()) {
+                        next.add(if (modifiedOriginal != null && item.id == originalId) modifiedOriginal else item)
+                    }
+                    next.add(newItem)
+                    openReview("保存前检查", base, next, detail, settings.term()) {
+                        val persisted = store.applyChanges(base.revision(), upserts, emptyList())
+                        val persistedById = persisted.associateBy { it.id }
+                        val persistedNext = ArrayList<Item>(base.items().size + 1)
+                        for (item in base.items()) {
+                            persistedNext.add(
+                                if (modifiedOriginal != null && item.id == originalId) {
+                                    persistedById[originalId] ?: item
+                                } else {
+                                    item
+                                }
+                            )
+                        }
+                        persistedNext.add(persistedById[newItem.id] ?: newItem)
+                        finishTargetedWrite(base.revision() + 1, persistedNext) {
+                            activeSheetState = ActiveSheet.None
+                        }
+                    }
+                } else if (originalId != null) {
+                    val sameId = draftCopy.id == originalId
+                    val next = ArrayList<Item>(base.items().size + 1)
+                    var replaced = false
+                    for (item in base.items()) {
+                        if (item.id == originalId) {
+                            if (sameId) {
+                                next.add(draftCopy)
+                                replaced = true
+                            }
+                        } else {
+                            next.add(item)
+                        }
+                    }
+                    if (!replaced) next.add(draftCopy)
+                    openReview("保存前检查", base, next, detail, settings.term()) {
+                        val persisted = if (sameId) {
+                            store.upsert(base.revision(), draftCopy)
+                        } else {
+                            store.applyChanges(base.revision(), listOf(draftCopy), listOf(originalId)).first()
+                        }
+                        val persistedNext = ArrayList<Item>(base.items().size + 1)
+                        var replacedPersisted = false
+                        for (item in base.items()) {
+                            if (item.id == originalId) {
+                                if (sameId) {
+                                    persistedNext.add(persisted)
+                                    replacedPersisted = true
+                                }
+                            } else {
+                                persistedNext.add(item)
+                            }
+                        }
+                        if (!replacedPersisted) persistedNext.add(persisted)
+                        finishTargetedWrite(base.revision() + 1, persistedNext) {
+                            activeSheetState = ActiveSheet.None
+                        }
+                    }
+                } else {
+                    val next = ArrayList<Item>(base.items().size + 1).apply {
+                        addAll(base.items())
+                        add(draftCopy)
+                    }
+                    openReview("保存前检查", base, next, detail, settings.term()) {
+                        val persisted = store.upsert(base.revision(), draftCopy)
+                        val persistedNext = ArrayList<Item>(base.items().size + 1).apply {
+                            addAll(base.items())
+                            add(persisted)
+                        }
+                        finishTargetedWrite(base.revision() + 1, persistedNext) {
+                            activeSheetState = ActiveSheet.None
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                postToUi { errorMessageState = e.message ?: "保存失败，请重试" }
+            }
+        }
+    }
+
+    internal fun confirmPdfImport(firstMonday: LocalDate, chosen: List<Item>) {
+        val chosenCopies = chosen.map { it.copy() }
+        runOnStorage {
+            try {
+                val base = currentSnapshotOnStorage()
+                val next = ArrayList(base.items()).apply { addAll(chosenCopies) }
+                val detail = "学期首周：$firstMonday\n共导入 ${chosenCopies.size} 条安排。"
+                openReview("导入 ${chosenCopies.size} 条安排？", base, next, detail, firstMonday) {
+                    val persisted = store.applyChanges(base.revision(), chosenCopies, emptyList())
+                    settings.put("term", firstMonday.toString())
+                    val persistedById = persisted.associateBy { it.id }
+                    val persistedNext = ArrayList<Item>(base.items().size + persisted.size)
+                    val seen = HashSet<String>()
+                    for (existing in base.items()) {
+                        val updated = persistedById[existing.id]
+                        if (updated != null) {
+                            persistedNext.add(updated)
+                            seen.add(existing.id)
+                        } else {
+                            persistedNext.add(existing)
+                        }
+                    }
+                    for (item in persisted) {
+                        if (seen.add(item.id)) {
+                            persistedNext.add(item)
+                        }
+                    }
+                    finishTargetedWrite(base.revision() + 1, persistedNext, "课表已导入") {
+                        activeSheetState = ActiveSheet.None
+                    }
+                }
             } catch (e: Exception) {
                 postToUi { errorMessageState = e.message ?: "保存失败，请重试" }
             }
@@ -627,13 +817,7 @@ class MainActivity : AppCompatActivity() {
                                     activeSheetState = ActiveSheet.Editor(null, LocalDate.now(zoneState), true)
                                 },
                                 onToggleDone = { item ->
-                                    val targetId = item.id
-                                    runOnStorage {
-                                        val base = store.snapshot()
-                                        val next = ArrayList(base.items())
-                                        next.firstOrNull { it.id == targetId }?.let { it.done = !it.done }
-                                        saveSchedule(base.revision(), next)
-                                    }
+                                    toggleItemDone(item.id)
                                 },
                                 onOpenDetail = { item ->
                                     activeSheetState = ActiveSheet.CourseDetail(item, null)
@@ -985,12 +1169,7 @@ class MainActivity : AppCompatActivity() {
                     onToggleDone = {
                         val targetId = sheet.item.id
                         activeSheetState = ActiveSheet.None
-                        runOnStorage {
-                            val base = store.snapshot()
-                            val next = ArrayList(base.items())
-                            next.firstOrNull { it.id == targetId }?.let { it.done = !it.done }
-                            saveSchedule(base.revision(), next)
-                        }
+                        toggleItemDone(targetId)
                     },
                     onEditOccurrence = {
                         activeSheetState = ActiveSheet.Editor(sheet.item, sheet.date, false)
@@ -1002,27 +1181,12 @@ class MainActivity : AppCompatActivity() {
                         val targetId = sheet.item.id
                         val d = sheet.date
                         activeSheetState = ActiveSheet.None
-                        runOnStorage {
-                            val base = store.snapshot()
-                            val next = ArrayList(base.items())
-                            if (d != null) {
-                                next.firstOrNull { it.id == targetId }?.excludedDates?.add(d.toString())
-                            }
-                            openReview("确认删除", base, next, "仅跳过 $d 的本次课程。", settings.term()) {
-                                saveSchedule(base.revision(), next)
-                            }
-                        }
+                        deleteOccurrence(targetId, d)
                     },
                     onDeleteSeries = {
                         val targetId = sheet.item.id
                         activeSheetState = ActiveSheet.None
-                        runOnStorage {
-                            val base = store.snapshot()
-                            val next = ArrayList(base.items()).apply { removeIf { it.id == targetId } }
-                            openReview("确认删除", base, next, "删除后可通过已有的 JSON 备份恢复。", settings.term()) {
-                                saveSchedule(base.revision(), next)
-                            }
-                        }
+                        deleteSeries(targetId)
                     }
                 )
             }
@@ -1036,29 +1200,7 @@ class MainActivity : AppCompatActivity() {
                     starts = startsState,
                     ends = endsState,
                     onSave = { draft ->
-                        val originalId = sheet.original?.id
-                        val occurrence = sheet.occurrence
-                        runOnStorage {
-                            val base = store.snapshot()
-                            val next = ArrayList(base.items())
-                            if (originalId != null && occurrence != null) {
-                                next.firstOrNull { it.id == originalId }
-                                    ?.excludedDates?.add(occurrence.toString())
-                                draft.id = UUID.randomUUID().toString()
-                                draft.excludedDates = HashSet()
-                            } else if (originalId != null) {
-                                next.removeIf { it.id == originalId }
-                            }
-                            next.add(draft)
-                            val detail = draft.title + "\n" +
-                                (if (draft.date.isEmpty()) "${com.ddyec.yiclass.ui.components.YIFormat.dayName(draft.day)} · ${draft.weeks}" else draft.date) +
-                                "\n${Schedule.time(draft.start)}–${Schedule.time(draft.end)}"
-                            openReview("保存前检查", base, next, detail, settings.term()) {
-                                saveSchedule(base.revision(), next) {
-                                    activeSheetState = ActiveSheet.None
-                                }
-                            }
-                        }
+                        saveEditorDraft(sheet.original?.id, sheet.occurrence, draft)
                     },
                     onCancel = { activeSheetState = ActiveSheet.None },
                     onError = { errorMessageState = it }
@@ -1072,22 +1214,7 @@ class MainActivity : AppCompatActivity() {
                     initialTerm = termMondayState,
                     onViewOriginal = { activeSheetState = ActiveSheet.PdfReader(sheet.uri) },
                     onConfirmImport = { firstMonday, chosen ->
-                        runOnStorage {
-                            val base = store.snapshot()
-                            val next = ArrayList(base.items()).apply { addAll(chosen) }
-                            val detail = "学期首周：$firstMonday\n共导入 ${chosen.size} 条安排。"
-                            openReview("导入 ${chosen.size} 条安排？", base, next, detail, firstMonday) {
-                                store.replace(base.revision(), next)
-                                settings.put("term", firstMonday.toString())
-                                val state = readStorageState(Store.Snapshot(base.revision() + 1, ArrayList(next)))
-                                postToUi {
-                                    applyStorageState(state)
-                                    activeSheetState = ActiveSheet.None
-                                    showToast("课表已导入")
-                                }
-                                refreshRemindersOnStorage(state.snapshot.items())
-                            }
-                        }
+                        confirmPdfImport(firstMonday, chosen)
                     },
                     onCancel = { activeSheetState = ActiveSheet.None },
                     onError = { errorMessageState = it }
@@ -1464,7 +1591,6 @@ class MainActivity : AppCompatActivity() {
                 }
                 return@runOnStorage
             }
-            val term = settings.term().toString()
 
             val question = typed.ifEmpty {
                 if (attachment?.base64Image() != null) "请识别这张截图中的课表或通知，并整理/调整我的课表。"
@@ -1493,10 +1619,11 @@ class MainActivity : AppCompatActivity() {
                 val futureRef = AtomicReference<Future<*>?>(null)
                 val future = submitAiTask {
                     try {
-                        val plan = client.propose(question, attachment, base, settings, key, historyCopy)
+                        val result = client.propose(question, attachment, base, settings, key, historyCopy)
                         if (reqId != activeRequestId || isDestroyed) return@submitAiTask
-                        val termDate = LocalDate.parse(term)
-                        val next = plan.preview(base.items(), termDate, true)
+                        val plan = result.plan()
+                        val next = result.previewItems()
+                        val termDate = result.termDate()
                         val summaryLines = plan.summarize(base.items(), next)
                         val conflicts = Schedule.conflicts(next, termDate)
                         val destructiveClear = plan.isDestructiveClear(base.items())

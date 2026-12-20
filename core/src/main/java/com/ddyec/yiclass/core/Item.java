@@ -24,23 +24,23 @@ public final class Item {
     this.excludedDates = new HashSet<>();
   }
 
-  private Item(Item src) {
-    this.id = src.id;
-    this.title = src.title;
-    this.location = src.location;
-    this.teacher = src.teacher;
-    this.notes = src.notes;
-    this.type = src.type;
-    this.weeks = src.weeks;
-    this.date = src.date;
-    this.day = src.day;
-    this.start = src.start;
-    this.end = src.end;
-    this.color = src.color;
-    this.reminder = src.reminder;
-    this.done = src.done;
+  private Item(Item source) {
+    this.id = source.id;
+    this.title = source.title;
+    this.location = source.location;
+    this.teacher = source.teacher;
+    this.notes = source.notes;
+    this.type = source.type;
+    this.weeks = source.weeks;
+    this.date = source.date;
+    this.day = source.day;
+    this.start = source.start;
+    this.end = source.end;
+    this.color = source.color;
+    this.reminder = source.reminder;
+    this.done = source.done;
     this.excludedDates =
-        src.excludedDates == null ? new HashSet<>() : new HashSet<>(src.excludedDates);
+        source.excludedDates == null ? null : new HashSet<>(source.excludedDates);
   }
 
   public Item copy() {

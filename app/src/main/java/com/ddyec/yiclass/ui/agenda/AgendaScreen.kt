@@ -44,6 +44,11 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.temporal.ChronoUnit
 
+internal object AgendaRecompositionProbe {
+    @Volatile
+    var onTaskRowComposed: ((String) -> Unit)? = null
+}
+
 @Composable
 fun AgendaScreen(
     items: List<Item>,
@@ -78,8 +83,7 @@ fun AgendaScreen(
             end = 16.dp,
             top = 32.dp,
             bottom = navBottomDp + 92.dp
-        ),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        )
     ) {
         // Generous editorial header with calm top breathing room
         item(key = "header") {
@@ -132,42 +136,48 @@ fun AgendaScreen(
         // Focus Progress Dashboard Hero Card
         if (events.isNotEmpty()) {
             item(key = "hero") {
-                FocusProgressCard(
-                    total = events.size,
-                    completed = done.size,
-                    nextEvent = open.firstOrNull(),
-                    onAddEvent = onAddEvent
-                )
+                Box(modifier = Modifier.padding(top = 12.dp)) {
+                    FocusProgressCard(
+                        total = events.size,
+                        completed = done.size,
+                        nextEvent = open.firstOrNull(),
+                        onAddEvent = onAddEvent
+                    )
+                }
             }
         }
 
         // Quiet box-free permission nudge
         if (!notificationsEnabled || !exactAlarmEnabled) {
             item(key = "perm") {
-                PermissionNudgeCard(
-                    notificationsEnabled = notificationsEnabled,
-                    onEnable = onRequestPermission
-                )
+                Box(modifier = Modifier.padding(top = 12.dp)) {
+                    PermissionNudgeCard(
+                        notificationsEnabled = notificationsEnabled,
+                        onEnable = onRequestPermission
+                    )
+                }
             }
         }
 
         if (events.isEmpty()) {
             item(key = "empty") {
-                ExpressiveEmptyState(
-                    iconRes = R.drawable.ic_edit_calendar,
-                    title = "暂无日程安排",
-                    subtitle = "添加考试、自习、会议或待办事项，与课表共用冲突检测与准点提醒。",
-                    actionLabel = "新建日程",
-                    actionIcon = R.drawable.ic_add,
-                    onAction = onAddEvent
-                )
+                Box(modifier = Modifier.padding(top = 12.dp)) {
+                    ExpressiveEmptyState(
+                        iconRes = R.drawable.ic_edit_calendar,
+                        title = "暂无日程安排",
+                        subtitle = "添加考试、自习、会议或待办事项，与课表共用冲突检测与准点提醒。",
+                        actionLabel = "新建日程",
+                        actionIcon = R.drawable.ic_add,
+                        onAction = onAddEvent
+                    )
+                }
             }
         } else {
             // Animated Filter Chips
             item(key = "filters") {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.padding(top = 2.dp)
+                    modifier = Modifier.padding(top = 14.dp)
                 ) {
                     val labels = listOf(
                         "全部 ${events.size}",
@@ -201,21 +211,21 @@ fun AgendaScreen(
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = cs.onSurfaceVariant,
-                        modifier = Modifier.padding(start = 8.dp, top = 4.dp)
+                        modifier = Modifier.padding(start = 8.dp, top = 16.dp, bottom = 12.dp)
                     )
                 }
-                item(key = "grp_open") {
-                    SettingsGroupCard {
-                        open.forEachIndexed { idx, item ->
-                            AgendaTaskRow(
-                                item = item,
-                                today = today,
-                                showDivider = idx < open.lastIndex,
-                                onToggle = { onToggleDone(item) },
-                                onClick = { onOpenDetail(item) }
-                            )
-                        }
-                    }
+                groupedCardItems(
+                    items = open,
+                    key = { _, item -> "agenda_${item.id}" },
+                    contentType = { _, _ -> "agenda_task_row" }
+                ) { _, item, position ->
+                    AgendaTaskRow(
+                        item = item,
+                        today = today,
+                        showDivider = position == GroupedCardPosition.TOP || position == GroupedCardPosition.MIDDLE,
+                        onToggle = { onToggleDone(item) },
+                        onClick = { onOpenDetail(item) }
+                    )
                 }
             }
 
@@ -226,21 +236,21 @@ fun AgendaScreen(
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = cs.onSurfaceVariant,
-                        modifier = Modifier.padding(start = 8.dp, top = 6.dp)
+                        modifier = Modifier.padding(start = 8.dp, top = 18.dp, bottom = 12.dp)
                     )
                 }
-                item(key = "grp_done") {
-                    SettingsGroupCard {
-                        done.forEachIndexed { idx, item ->
-                            AgendaTaskRow(
-                                item = item,
-                                today = today,
-                                showDivider = idx < done.lastIndex,
-                                onToggle = { onToggleDone(item) },
-                                onClick = { onOpenDetail(item) }
-                            )
-                        }
-                    }
+                groupedCardItems(
+                    items = done,
+                    key = { _, item -> "agenda_${item.id}" },
+                    contentType = { _, _ -> "agenda_task_row" }
+                ) { _, item, position ->
+                    AgendaTaskRow(
+                        item = item,
+                        today = today,
+                        showDivider = position == GroupedCardPosition.TOP || position == GroupedCardPosition.MIDDLE,
+                        onToggle = { onToggleDone(item) },
+                        onClick = { onOpenDetail(item) }
+                    )
                 }
             }
         }
@@ -427,6 +437,7 @@ private fun AgendaTaskRow(
     val cs = MaterialTheme.colorScheme
     val ext = LocalYIColors.current
     val tone = ext.course(item.color)
+    AgendaRecompositionProbe.onTaskRowComposed?.invoke(item.id)
 
     val checkBg by animateColorAsState(
         targetValue = if (item.done) tone.accent else tone.accent.copy(alpha = 0.08f),
