@@ -10,12 +10,15 @@ import com.tom_roush.pdfbox.pdmodel.PDPage;
 import com.tom_roush.pdfbox.text.*;
 import java.io.*;
 import java.util.*;
+import java.util.concurrent.CancellationException;
+import java.util.function.BooleanSupplier;
 
 public final class PdfImporter {
   private static final int MAX_EXTRACT_GLYPHS = 300_000;
   private static final int MIN_EXTRACT_GLYPHS = 16_384;
   private static final Object PDFBOX_LOCK = new Object();
   private static volatile boolean pdfBoxInitialized = false;
+  private int lastStructuredPageScanCount = 0;
 
   private static void ensurePdfBoxInitialized(Context context) {
     if (pdfBoxInitialized) return;
@@ -97,45 +100,42 @@ public final class PdfImporter {
   private static final int MAX_PAGE_TEXT_CHARS = 18_000;
 
   public PageContent extractStructuredPages(Context context, File pdfFile) throws IOException {
+    return extractStructuredPages(context, pdfFile, () -> false);
+  }
+
+  public PageContent extractStructuredPages(
+      Context context, File pdfFile, BooleanSupplier isCancelled) throws IOException {
+    BooleanSupplier cancelCheck = isCancelled != null ? isCancelled : () -> false;
+    lastStructuredPageScanCount = 0;
+    if (cancelCheck.getAsBoolean()) {
+      throw new CancellationException("PDF extraction cancelled");
+    }
     if (pdfFile == null || !pdfFile.isFile()) throw new IOException("无法打开文件");
     if (pdfFile.length() > 20L * 1024L * 1024L) throw new IOException("PDF 超过20MB，请精简后重试");
     ensurePdfBoxInitialized(context);
     List<String> pageTexts = new ArrayList<>();
-    List<PdfTableParser.Glyph> glyphs = new ArrayList<>();
+    GlyphCollector glyphCollector = new GlyphCollector(MAX_EXTRACT_GLYPHS);
+    int[] pageScans = new int[] {0};
     try (PDDocument document = PDDocument.load(pdfFile)) {
+      if (cancelCheck.getAsBoolean()) {
+        throw new CancellationException("PDF extraction cancelled");
+      }
       int pageCount = document.getNumberOfPages();
       if (pageCount > 40) throw new IOException("最多支持40页 PDF");
-      for (int page = 1; page <= pageCount; page++) {
-        BoundedTrimWriter writer = new BoundedTrimWriter(MAX_PAGE_TEXT_CHARS);
-        BoundedPdfTextStripper stripper =
-            new BoundedPdfTextStripper(MAX_EXTRACT_GLYPHS, writer);
-        stripper.setStartPage(page);
-        stripper.setEndPage(page);
-        try {
-          stripper.writeText(document, writer);
-        } catch (ExtractionLimitReachedException ignored) {
-          // Stop cleanly if a single page hits character or glyph bounds.
-        }
-        pageTexts.add(writer.getTrimmedText());
-      }
-      try {
-        new PDFTextStripper() {
-          @Override
-          protected void processTextPosition(TextPosition t) {
-            if (glyphs.size() > MAX_EXTRACT_GLYPHS) {
-              throw new ExtractionLimitReachedException();
-            }
-            glyphs.add(
-                new PdfTableParser.Glyph(
-                    getCurrentPageNo(), t.getXDirAdj(), t.getYDirAdj(), t.getUnicode()));
-          }
-        }.getText(document);
-      } catch (ExtractionLimitReachedException ignored) {
-        // Skip structured table parsing if document exceeds glyph safety bound.
-        glyphs.clear();
-      }
+      StructuredPdfTextStripper stripper =
+          new StructuredPdfTextStripper(
+              MAX_EXTRACT_GLYPHS, MAX_PAGE_TEXT_CHARS, pageTexts, glyphCollector, cancelCheck, pageScans);
+      stripper.setStartPage(1);
+      stripper.setEndPage(pageCount);
+      stripper.writeText(document, NOOP_WRITER);
+    } finally {
+      lastStructuredPageScanCount = pageScans[0];
+    }
+    if (cancelCheck.getAsBoolean()) {
+      throw new CancellationException("PDF extraction cancelled");
     }
     List<Item> parsedItems = Collections.emptyList();
+    List<PdfTableParser.Glyph> glyphs = glyphCollector.getGlyphs();
     if (!glyphs.isEmpty()) {
       try {
         parsedItems = new PdfTableParser().parse(glyphs).items();
@@ -145,6 +145,42 @@ public final class PdfImporter {
     }
     return new PageContent(
         Collections.unmodifiableList(pageTexts), Collections.unmodifiableList(parsedItems));
+  }
+
+  int getLastStructuredPageScanCount() {
+    return lastStructuredPageScanCount;
+  }
+
+  private static final class GlyphCollector {
+    private final int maxGlyphs;
+    private final List<PdfTableParser.Glyph> glyphs = new ArrayList<>();
+    private boolean limitExceeded;
+
+    GlyphCollector(int maxGlyphs) {
+      this.maxGlyphs = maxGlyphs;
+    }
+
+    void onTextPosition(int pageNo, TextPosition text) {
+      if (limitExceeded) return;
+      if (glyphs.size() >= maxGlyphs) {
+        markLimitExceeded();
+        return;
+      }
+      glyphs.add(
+          new PdfTableParser.Glyph(
+              pageNo, text.getXDirAdj(), text.getYDirAdj(), text.getUnicode()));
+    }
+
+    void markLimitExceeded() {
+      if (!limitExceeded) {
+        limitExceeded = true;
+        glyphs.clear();
+      }
+    }
+
+    List<PdfTableParser.Glyph> getGlyphs() {
+      return glyphs;
+    }
   }
 
   private static final class ExtractionLimitReachedException extends RuntimeException {
@@ -193,6 +229,90 @@ public final class PdfImporter {
 
     String getTrimmedText() {
       return buffer.toString().trim();
+    }
+  }
+
+  private static final Writer NOOP_WRITER =
+      new Writer() {
+        @Override
+        public void write(char[] cbuf, int off, int len) {}
+
+        @Override
+        public void flush() {}
+
+        @Override
+        public void close() {}
+      };
+
+  private static final class StructuredPdfTextStripper extends PDFTextStripper {
+    private final int maxPageGlyphs;
+    private final int maxPageTextChars;
+    private final List<String> pageTexts;
+    private final GlyphCollector glyphCollector;
+    private final BooleanSupplier isCancelled;
+    private final int[] pageScanCounter;
+    private int pageGlyphCount;
+    private boolean pageGlyphLimitReached;
+
+    StructuredPdfTextStripper(
+        int maxPageGlyphs,
+        int maxPageTextChars,
+        List<String> pageTexts,
+        GlyphCollector glyphCollector,
+        BooleanSupplier isCancelled,
+        int[] pageScanCounter)
+        throws IOException {
+      this.maxPageGlyphs = maxPageGlyphs;
+      this.maxPageTextChars = maxPageTextChars;
+      this.pageTexts = pageTexts;
+      this.glyphCollector = glyphCollector;
+      this.isCancelled = isCancelled;
+      this.pageScanCounter = pageScanCounter;
+    }
+
+    @Override
+    protected void processTextPosition(TextPosition text) {
+      if (isCancelled.getAsBoolean()) {
+        throw new CancellationException("PDF extraction cancelled");
+      }
+      glyphCollector.onTextPosition(getCurrentPageNo(), text);
+      String unicode = text.getUnicode();
+      int weight = (unicode != null && unicode.length() > 1) ? unicode.length() : 1;
+      pageGlyphCount += weight;
+      if (pageGlyphCount > maxPageGlyphs) {
+        pageGlyphLimitReached = true;
+        throw new ExtractionLimitReachedException();
+      }
+      super.processTextPosition(text);
+    }
+
+    @Override
+    public void processPage(PDPage page) throws IOException {
+      if (isCancelled.getAsBoolean()) {
+        throw new CancellationException("PDF extraction cancelled");
+      }
+      pageScanCounter[0]++;
+      BoundedTrimWriter pageWriter = new BoundedTrimWriter(maxPageTextChars);
+      this.output = pageWriter;
+      pageGlyphCount = 0;
+      pageGlyphLimitReached = false;
+      try {
+        super.processPage(page);
+      } catch (ExtractionLimitReachedException ignored) {
+        if (pageGlyphLimitReached && !pageWriter.isLimitReached()) {
+          try {
+            writePage();
+          } catch (ExtractionLimitReachedException ignoredFlush) {
+            // Bounded writer reached maxChars while flushing collected glyphs.
+          }
+        }
+      } finally {
+        this.output = NOOP_WRITER;
+      }
+      if (pageGlyphLimitReached) {
+        glyphCollector.markLimitExceeded();
+      }
+      pageTexts.add(pageWriter.getTrimmedText());
     }
   }
 
