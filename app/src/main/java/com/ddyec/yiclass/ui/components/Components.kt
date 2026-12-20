@@ -17,6 +17,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyItemScope
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -24,10 +27,13 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.*
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
@@ -481,6 +487,173 @@ fun SettingsGroupCard(
     ) {
         Column(modifier = Modifier.fillMaxWidth(), content = content)
     }
+}
+
+/** Position of a virtualized row within a grouped card rendered by [groupedCardItems]. */
+enum class GroupedCardPosition {
+    SINGLE,
+    TOP,
+    MIDDLE,
+    BOTTOM
+}
+
+/**
+ * Emits each item in [items] as an individual keyed [LazyColumn] item styled as a contiguous
+ * grouped card matching [SettingsGroupCard] (`22.dp` outer corners, `0.65.dp` outer perimeter
+ * border with no interior double seam, and `ext.cardSurface` background).
+ */
+fun <T> LazyListScope.groupedCardItems(
+    items: List<T>,
+    key: ((index: Int, item: T) -> Any)? = null,
+    contentType: (index: Int, item: T) -> Any? = { _, _ -> "grouped_card_row" },
+    modifier: Modifier = Modifier,
+    itemContent: @Composable LazyItemScope.(index: Int, item: T, position: GroupedCardPosition) -> Unit
+) {
+    val size = items.size
+    itemsIndexed(
+        items = items,
+        key = key,
+        contentType = contentType
+    ) { index, item ->
+        val position = when {
+            size <= 1 -> GroupedCardPosition.SINGLE
+            index == 0 -> GroupedCardPosition.TOP
+            index == size - 1 -> GroupedCardPosition.BOTTOM
+            else -> GroupedCardPosition.MIDDLE
+        }
+        GroupedCardItemSurface(
+            position = position,
+            modifier = modifier
+        ) {
+            itemContent(index, item, position)
+        }
+    }
+}
+
+private val GroupedCardCornerRadius = 22.dp
+private val GroupedCardBorderWidth = 0.65.dp
+
+@Composable
+internal fun GroupedCardItemSurface(
+    position: GroupedCardPosition,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    val ext = LocalYIColors.current
+    if (position == GroupedCardPosition.SINGLE) {
+        Surface(
+            modifier = modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(GroupedCardCornerRadius),
+            color = ext.cardSurface,
+            border = BorderStroke(GroupedCardBorderWidth, ext.subtleDivider),
+            content = content
+        )
+        return
+    }
+
+    val shape = when (position) {
+        GroupedCardPosition.TOP -> RoundedCornerShape(
+            topStart = GroupedCardCornerRadius,
+            topEnd = GroupedCardCornerRadius,
+            bottomStart = 0.dp,
+            bottomEnd = 0.dp
+        )
+        GroupedCardPosition.BOTTOM -> RoundedCornerShape(
+            topStart = 0.dp,
+            topEnd = 0.dp,
+            bottomStart = GroupedCardCornerRadius,
+            bottomEnd = GroupedCardCornerRadius
+        )
+        GroupedCardPosition.MIDDLE, GroupedCardPosition.SINGLE -> RectangleShape
+    }
+
+    val borderColor = ext.subtleDivider
+    val borderModifier = Modifier.drawWithCache {
+        val stroke = GroupedCardBorderWidth.toPx()
+        val half = stroke / 2f
+        val w = size.width
+        val h = size.height
+        val maxR = minOf(w / 2f, (h - half).coerceAtLeast(0f))
+        val r = minOf(GroupedCardCornerRadius.toPx(), maxR)
+        val innerR = (r - half).coerceAtLeast(0f)
+
+        val path = when (position) {
+            GroupedCardPosition.TOP -> Path().apply {
+                moveTo(half, h)
+                lineTo(half, half + innerR)
+                if (innerR > 0f) {
+                    arcTo(
+                        rect = Rect(half, half, half + 2f * innerR, half + 2f * innerR),
+                        startAngleDegrees = 180f,
+                        sweepAngleDegrees = 90f,
+                        forceMoveTo = false
+                    )
+                }
+                lineTo(w - half - innerR, half)
+                if (innerR > 0f) {
+                    arcTo(
+                        rect = Rect(w - half - 2f * innerR, half, w - half, half + 2f * innerR),
+                        startAngleDegrees = 270f,
+                        sweepAngleDegrees = 90f,
+                        forceMoveTo = false
+                    )
+                }
+                lineTo(w - half, h)
+            }
+            GroupedCardPosition.BOTTOM -> Path().apply {
+                moveTo(half, 0f)
+                lineTo(half, h - half - innerR)
+                if (innerR > 0f) {
+                    arcTo(
+                        rect = Rect(half, h - half - 2f * innerR, half + 2f * innerR, h - half),
+                        startAngleDegrees = 180f,
+                        sweepAngleDegrees = -90f,
+                        forceMoveTo = false
+                    )
+                }
+                lineTo(w - half - innerR, h - half)
+                if (innerR > 0f) {
+                    arcTo(
+                        rect = Rect(w - half - 2f * innerR, h - half - 2f * innerR, w - half, h - half),
+                        startAngleDegrees = 90f,
+                        sweepAngleDegrees = -90f,
+                        forceMoveTo = false
+                    )
+                }
+                lineTo(w - half, 0f)
+            }
+            GroupedCardPosition.MIDDLE, GroupedCardPosition.SINGLE -> null
+        }
+
+        onDrawWithContent {
+            drawContent()
+            if (path != null) {
+                drawPath(path = path, color = borderColor, style = Stroke(width = stroke))
+            } else if (position == GroupedCardPosition.MIDDLE) {
+                drawLine(
+                    color = borderColor,
+                    start = Offset(half, 0f),
+                    end = Offset(half, h),
+                    strokeWidth = stroke
+                )
+                drawLine(
+                    color = borderColor,
+                    start = Offset(w - half, 0f),
+                    end = Offset(w - half, h),
+                    strokeWidth = stroke
+                )
+            }
+        }
+    }
+
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .then(borderModifier),
+        shape = shape,
+        color = ext.cardSurface,
+        content = content
+    )
 }
 
 /**
