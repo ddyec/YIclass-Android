@@ -222,12 +222,13 @@ class StoreAndBackupSanitizationTest {
             }
         }
 
-        // 1. Symbol-only title is rejected with a clear validation error.
+        // 1. Symbol-only title is rejected with an inline validation error (not detached AlertDialog).
         composeRule.onNodeWithText("名称").performScrollTo().performTextReplacement("\u2605")
         composeRule.onNodeWithText("保存").performScrollTo().performClick()
         composeRule.waitForIdle()
         assertNull("Symbol-only title must not be saved", saved)
-        assertNotNull("Expected validation error for symbol-only title", lastError)
+        assertNull("Form validation should stay inline instead of calling onError", lastError)
+        composeRule.onNodeWithText("请填写课程或日程名称").assertExists()
 
         // 2. Mixed decorative symbol + normal text is normalized cleanly and saved.
         lastError = null

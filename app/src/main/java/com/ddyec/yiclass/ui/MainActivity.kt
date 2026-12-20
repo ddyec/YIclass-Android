@@ -1036,6 +1036,9 @@ class MainActivity : AppCompatActivity() {
                     title = "修改课表名称",
                     label = "课表名称",
                     initialValue = tableTitleState,
+                    validator = { v ->
+                        if (v.isEmpty()) "请输入课表名称" else null
+                    },
                     onSave = { v ->
                         if (v.isNotEmpty()) {
                             settings.put("title", v)
@@ -1082,15 +1085,21 @@ class MainActivity : AppCompatActivity() {
                     title = "课表时区",
                     label = "IANA 时区，例如 Asia/Shanghai",
                     initialValue = zoneState.id,
-                    onSave = { v ->
-                        try {
-                            val z = ZoneId.of(v)
-                            settings.put("zone", z.id)
-                            refreshAll()
-                            activeSheetState = ActiveSheet.None
-                        } catch (e: Exception) {
-                            errorMessageState = e.message ?: "无效的时区标识"
+                    validator = { v ->
+                        if (v.isEmpty()) {
+                            "请输入 IANA 时区，例如 Asia/Shanghai"
+                        } else {
+                            runCatching {
+                                ZoneId.of(v)
+                                null
+                            }.getOrElse { "无效的时区标识，例如 Asia/Shanghai" }
                         }
+                    },
+                    onSave = { v ->
+                        val z = ZoneId.of(v)
+                        settings.put("zone", z.id)
+                        refreshAll()
+                        activeSheetState = ActiveSheet.None
                     },
                     onCancel = { activeSheetState = ActiveSheet.None }
                 )

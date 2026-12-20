@@ -18,7 +18,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -1898,23 +1897,17 @@ internal fun CatalogListStage(
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(Modifier.width(10.dp))
-                    Box(modifier = Modifier.weight(1f)) {
-                        if (query.isEmpty()) {
-                            Text(
-                                text = "搜索课程、教室或教师…",
-                                fontSize = 13.5.sp,
-                                color = cs.onSurfaceVariant.copy(alpha = 0.72f)
-                            )
-                        }
-                        BasicTextField(
-                            value = query,
-                            onValueChange = { query = it },
-                            singleLine = true,
-                            textStyle = TextStyle(color = cs.onSurface, fontSize = 13.5.sp),
-                            cursorBrush = SolidColor(cs.primary),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
+                    YILabeledTextInput(
+                        value = query,
+                        onValueChange = { query = it },
+                        accessibilityLabel = "搜索课程、教室或教师",
+                        placeholder = "搜索课程、教室或教师…",
+                        singleLine = true,
+                        textStyle = TextStyle(color = cs.onSurface, fontSize = 13.5.sp),
+                        placeholderColor = cs.onSurfaceVariant.copy(alpha = 0.72f),
+                        cursorBrush = SolidColor(cs.primary),
+                        modifier = Modifier.weight(1f)
+                    )
                     AnimatedVisibility(visible = query.isNotEmpty()) {
                         Icon(
                             painter = painterResource(R.drawable.ic_close),

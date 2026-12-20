@@ -19,7 +19,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -615,27 +614,19 @@ private fun AssistantComposerBar(
                 }
             }
 
-            Box(
+            YILabeledTextInput(
+                value = inputText,
+                onValueChange = { composerState.text = it },
+                accessibilityLabel = "输入课程或日程安排",
+                placeholder = "说说你的安排...",
+                textStyle = TextStyle(color = cs.onSurface, fontSize = 15.5.sp, lineHeight = 22.sp),
+                placeholderColor = cs.onSurfaceVariant.copy(alpha = 0.62f),
+                cursorBrush = SolidColor(cs.primary),
+                maxLines = 5,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(bottom = 8.dp)
-            ) {
-                if (inputText.isEmpty()) {
-                    Text(
-                        text = "说说你的安排...",
-                        fontSize = 15.5.sp,
-                        color = cs.onSurfaceVariant.copy(alpha = 0.62f)
-                    )
-                }
-                BasicTextField(
-                    value = inputText,
-                    onValueChange = { composerState.text = it },
-                    textStyle = TextStyle(color = cs.onSurface, fontSize = 15.5.sp, lineHeight = 22.sp),
-                    cursorBrush = SolidColor(cs.primary),
-                    maxLines = 5,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
+            )
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
