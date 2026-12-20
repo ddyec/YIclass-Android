@@ -162,6 +162,49 @@ public class AgendaWidget extends AppWidgetProvider {
     }
   }
 
+  static int[] filterOwnedIds(
+      Context appContext, AppWidgetManager manager, Class<?> providerClass, int[] incomingIds) {
+    if (incomingIds == null || incomingIds.length == 0) {
+      return new int[0];
+    }
+    int[] registered = manager.getAppWidgetIds(new ComponentName(appContext, providerClass));
+    if (registered == null || registered.length == 0) {
+      return new int[0];
+    }
+    Set<Integer> remaining = new HashSet<>(registered.length);
+    for (int id : registered) {
+      remaining.add(id);
+    }
+    int[] matched = new int[remaining.size()];
+    int count = 0;
+    for (int id : incomingIds) {
+      if (remaining.remove(id)) {
+        matched[count++] = id;
+        if (remaining.isEmpty()) {
+          break;
+        }
+      }
+    }
+    if (count == 0) {
+      return new int[0];
+    }
+    return count == matched.length ? matched : Arrays.copyOf(matched, count);
+  }
+
+  static boolean isOwnedId(
+      Context appContext, AppWidgetManager manager, Class<?> providerClass, int appWidgetId) {
+    int[] registered = manager.getAppWidgetIds(new ComponentName(appContext, providerClass));
+    if (registered == null || registered.length == 0) {
+      return false;
+    }
+    for (int id : registered) {
+      if (id == appWidgetId) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   @Override
   public void onUpdate(Context c, AppWidgetManager manager, int[] ids) {
     Context appContext = c.getApplicationContext();
@@ -169,8 +212,12 @@ public class AgendaWidget extends AppWidgetProvider {
     dispatchAsync(
         pending,
         () -> {
+          int[] ownedIds = filterOwnedIds(appContext, manager, getClass(), ids);
+          if (ownedIds.length == 0) {
+            return;
+          }
           Settings settings = new Settings(appContext);
-          updateAt(appContext, manager, ids, ZonedDateTime.now(settings.zone()));
+          updateAt(appContext, manager, ownedIds, ZonedDateTime.now(settings.zone()));
         });
   }
 
@@ -182,6 +229,9 @@ public class AgendaWidget extends AppWidgetProvider {
     dispatchAsync(
         pending,
         () -> {
+          if (!isOwnedId(appContext, manager, getClass(), appWidgetId)) {
+            return;
+          }
           Settings settings = new Settings(appContext);
           updateAt(appContext, manager, new int[] {appWidgetId}, ZonedDateTime.now(settings.zone()));
         });
