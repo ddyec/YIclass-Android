@@ -1557,7 +1557,6 @@ class MainActivity : AppCompatActivity() {
                 }
                 return@runOnStorage
             }
-            val term = settings.term().toString()
 
             val question = typed.ifEmpty {
                 if (attachment?.base64Image() != null) "请识别这张截图中的课表或通知，并整理/调整我的课表。"
@@ -1586,10 +1585,11 @@ class MainActivity : AppCompatActivity() {
                 val futureRef = AtomicReference<Future<*>?>(null)
                 val future = submitAiTask {
                     try {
-                        val plan = client.propose(question, attachment, base, settings, key, historyCopy)
+                        val result = client.propose(question, attachment, base, settings, key, historyCopy)
                         if (reqId != activeRequestId || isDestroyed) return@submitAiTask
-                        val termDate = LocalDate.parse(term)
-                        val next = plan.preview(base.items(), termDate, true)
+                        val plan = result.plan()
+                        val next = result.previewItems()
+                        val termDate = result.termDate()
                         val summaryLines = plan.summarize(base.items(), next)
                         val conflicts = Schedule.conflicts(next, termDate)
                         val destructiveClear = plan.isDestructiveClear(base.items())

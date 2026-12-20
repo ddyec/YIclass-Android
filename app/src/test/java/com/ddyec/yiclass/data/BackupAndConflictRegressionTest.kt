@@ -1,10 +1,13 @@
 package com.ddyec.yiclass.data
 
+import com.ddyec.yiclass.ai.AssistantClient
 import com.ddyec.yiclass.core.Item
 import com.ddyec.yiclass.core.Plan
 import com.ddyec.yiclass.core.Schedule
 import com.google.gson.JsonObject
+import com.google.gson.JsonSyntaxException
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -115,5 +118,115 @@ class BackupAndConflictRegressionTest {
         val loaded = store.load()
         assertEquals(1, loaded.conversations.size)
         assertEquals(Schedule.MAX_CONFLICTS, loaded.conversations[0].messages[0].conflicts.size)
+    }
+
+    private fun buildRawBackupJson(emptyItemCount: Int, trailingItemJson: String?): String {
+        val sb = StringBuilder(emptyItemCount * 3 + 256)
+        sb.append("{\"format\":\"yiclass-native\",\"version\":1,\"term\":\"2026-09-07\",")
+        sb.append("\"zone\":\"Asia/Shanghai\",\"starts\":\"\",\"ends\":\"\",\"items\":[")
+        for (i in 0 until emptyItemCount) {
+            if (i > 0) sb.append(',')
+            sb.append("{}")
+        }
+        if (trailingItemJson != null) {
+            if (emptyItemCount > 0) sb.append(',')
+            sb.append(trailingItemJson)
+        }
+        sb.append("]}")
+        return sb.toString()
+    }
+
+    @Test
+    fun backupDecodeFailsFastBeforeInvalidItemPastLimit() {
+        val payload = buildRawBackupJson(5001, "{\"day\":\"not-an-int\"}")
+        val ex = assertThrows(IllegalArgumentException::class.java) {
+            Backup.decode(payload)
+        }
+        assertEquals("备份条目过多", ex.message)
+    }
+
+    @Test
+    fun backupDecodeRejects500kEmptyItemsWithoutExhaustingMemory() {
+        val payload = buildRawBackupJson(500_000, null)
+        val ex = assertThrows(IllegalArgumentException::class.java) {
+            Backup.decode(payload)
+        }
+        assertEquals("备份条目过多", ex.message)
+    }
+
+    @Test
+    fun backupDecodeHandlesKeyOrderUnknownFieldsNullNonArrayItemsAndTrailingTokens() {
+        val validItemJson =
+            "{\"id\":\"item-1\",\"title\":\"数据结构\",\"type\":\"COURSE\"," +
+                "\"day\":2,\"start\":510,\"end\":610,\"weeks\":\"1-16\",\"date\":\"\"," +
+                "\"location\":\"A101\",\"teacher\":\"王老师\",\"notes\":\"\",\"color\":0," +
+                "\"reminder\":15,\"done\":false,\"excludedDates\":[]}"
+        val reordered =
+            "{\"items\":[$validItemJson],\"unknownExtra\":{\"nested\":[1,2,3]}," +
+                "\"zone\":\"Asia/Shanghai\",\"term\":\"2026-09-07\",\"version\":1," +
+                "\"format\":\"yiclass-native\"}"
+        val decoded = Backup.decode(reordered)
+        assertEquals(1, decoded.items().size)
+        assertEquals("数据结构", decoded.items()[0].title)
+        assertEquals("2026-09-07", decoded.term())
+        assertEquals("Asia/Shanghai", decoded.zone())
+
+        val nullItems =
+            "{\"format\":\"yiclass-native\",\"version\":1,\"term\":\"2026-09-07\"," +
+                "\"zone\":\"Asia/Shanghai\",\"items\":null}"
+        assertThrows(IllegalArgumentException::class.java) {
+            Backup.decode(nullItems)
+        }
+
+        val nonArrayItems =
+            "{\"format\":\"yiclass-native\",\"version\":1,\"term\":\"2026-09-07\"," +
+                "\"zone\":\"Asia/Shanghai\",\"items\":{}}"
+        assertThrows(IllegalArgumentException::class.java) {
+            Backup.decode(nonArrayItems)
+        }
+
+        val withTrailingToken = "$reordered {}"
+        assertThrows(JsonSyntaxException::class.java) {
+            Backup.decode(withTrailingToken)
+        }
+    }
+
+    @Test
+    fun assistantPlanDecodeFailsFastOnOversizedItemsAndOperations() {
+        val oversizedItems = buildString(5005 * 3 + 64) {
+            append("{\"message\":\"bulk\",\"items\":[")
+            for (i in 0 until 5001) {
+                if (i > 0) append(',')
+                append("{}")
+            }
+            append(",{\"day\":\"not-an-int\"}]}")
+        }
+        val itemsEx = assertThrows(IllegalArgumentException::class.java) {
+            AssistantClient.decodePlan(oversizedItems)
+        }
+        assertEquals("课程数量超过上限", itemsEx.message)
+
+        val oversizedOps = buildString(105 * 3 + 64) {
+            append("{\"message\":\"ops\",\"operations\":[")
+            for (i in 0 until 101) {
+                if (i > 0) append(',')
+                append("{}")
+            }
+            append(",{\"item\":{\"day\":\"not-an-int\"}}]}")
+        }
+        val opsEx = assertThrows(IllegalArgumentException::class.java) {
+            AssistantClient.decodePlan(oversizedOps)
+        }
+        assertEquals("一次最多修改100项", opsEx.message)
+
+        val validPlanJson =
+            "{\"extra\":[1,2],\"operations\":[{\"action\":\"delete\",\"id\":\"c1\",\"scopeDate\":\"\"}]," +
+                "\"message\":\"已删除\"}"
+        val plan = AssistantClient.decodePlan(validPlanJson)
+        assertNotNull(plan)
+        assertEquals("已删除", plan!!.message)
+        assertEquals(1, plan.operations.size)
+        assertEquals("delete", plan.operations[0].action)
+        assertEquals("c1", plan.operations[0].id)
     }
 }

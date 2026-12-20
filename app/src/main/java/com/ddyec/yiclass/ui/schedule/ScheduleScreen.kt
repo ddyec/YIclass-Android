@@ -65,6 +65,14 @@ import java.time.ZonedDateTime
 import kotlin.math.abs
 import kotlin.math.floor
 
+internal object ScheduleVirtualizationProbe {
+    @Volatile
+    var onCatalogRowComposed: ((String) -> Unit)? = null
+
+    @Volatile
+    var onOverlapGroupsCalled: (() -> Unit)? = null
+}
+
 @Composable
 fun ScheduleScreen(
     tableTitle: String,
@@ -1115,7 +1123,7 @@ private fun CompactGridStatusChip(
 }
 
 @Composable
-private fun DayTimelineStage(
+internal fun DayTimelineStage(
     items: List<Item>,
     termMonday: LocalDate,
     zone: ZoneId,
@@ -1144,6 +1152,14 @@ private fun DayTimelineStage(
         }
         if (selectedIndex != null) weekItems[selectedIndex]
         else Schedule.on(items, selectedDate, termMonday)
+    }
+    val conflictIds = remember(dayItems) {
+        if (dayItems.size <= 1) emptySet()
+        else overlapGroups(dayItems)
+            .filter { it.size > 1 }
+            .flatten()
+            .map { it.id }
+            .toSet()
     }
     var dragAccum by remember { mutableFloatStateOf(0f) }
 
@@ -1321,11 +1337,6 @@ private fun DayTimelineStage(
                     )
                 }
             } else {
-                val conflictIds = overlapGroups(dayItems)
-                    .filter { it.size > 1 }
-                    .flatten()
-                    .map { it.id }
-                    .toSet()
                 val dayLabel = "${selectedDate.monthValue}月${selectedDate.dayOfMonth}日 ${YIFormat.dayName(selectedDate.dayOfWeek.value)}"
                 itemsIndexed(dayItems, key = { idx, it -> "${it.id}_$idx" }) { idx, item ->
                     Column {
@@ -1613,7 +1624,7 @@ internal fun TimelineEntryRow(
 }
 
 @Composable
-private fun CatalogListStage(
+internal fun CatalogListStage(
     items: List<Item>,
     termMonday: LocalDate,
     monday: LocalDate,
@@ -1766,90 +1777,108 @@ private fun CatalogListStage(
                     )
                 }
             }
-            item(key = "grp_$day") {
-                SettingsGroupCard {
-                    list.forEachIndexed { idx, item ->
-                        val tone = ext.course(item.color)
-                        Column {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { onOpenDetail(item) }
-                                    .padding(horizontal = 16.dp, vertical = 13.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .width(3.5.dp)
-                                        .height(36.dp)
-                                        .clip(CircleShape)
-                                        .background(tone.accent)
-                                )
-                                Spacer(Modifier.width(12.dp))
-                                Column(modifier = Modifier.width(46.dp)) {
-                                    Text(
-                                        text = Schedule.time(item.start),
-                                        fontSize = 13.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = cs.onSurface,
-                                        style = TextStyle(fontFeatureSettings = "tnum")
-                                    )
-                                    Text(
-                                        text = Schedule.time(item.end),
-                                        fontSize = 11.sp,
-                                        color = cs.onSurfaceVariant,
-                                        style = TextStyle(fontFeatureSettings = "tnum")
-                                    )
-                                }
-                                Spacer(Modifier.width(10.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = (if (item.done) "✓ " else "") + item.title,
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = cs.onSurface.copy(alpha = if (item.done) 0.6f else 1f),
-                                        textDecoration = if (item.done) TextDecoration.LineThrough else TextDecoration.None,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    val loc = YIFormat.cleanLocation(item.location).takeIf { it.isNotEmpty() && it != "未排地点" }
-                                    val meta = listOfNotNull(loc, item.teacher.takeIf { it.isNotEmpty() }).joinToString(" · ")
-                                    if (meta.isNotEmpty()) {
-                                        Spacer(Modifier.height(2.dp))
-                                        Text(
-                                            text = meta,
-                                            fontSize = 12.sp,
-                                            color = cs.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-                                Spacer(Modifier.width(8.dp))
-                                val badge = if (item.date.isEmpty()) item.weeks else item.date.takeLast(5)
-                                Text(
-                                    text = badge,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = cs.onSurfaceVariant
-                                )
-                            }
-                            if (idx < list.lastIndex) {
-                                HorizontalDivider(
-                                    modifier = Modifier.padding(start = 32.dp, end = 16.dp),
-                                    thickness = 0.6.dp,
-                                    color = ext.subtleDivider
-                                )
-                            }
-                        }
-                    }
-                }
+            groupedCardItems(
+                items = list,
+                key = { _, item -> "catalog_${day}_${item.id}" },
+                contentType = { _, _ -> "catalog_row" }
+            ) { _, item, position ->
+                CatalogListRow(
+                    item = item,
+                    showDivider = position == GroupedCardPosition.TOP || position == GroupedCardPosition.MIDDLE,
+                    onClick = { onOpenDetail(item) }
+                )
             }
         }
     }
 }
 
+@Composable
+private fun CatalogListRow(
+    item: Item,
+    showDivider: Boolean,
+    onClick: () -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    val ext = LocalYIColors.current
+    val tone = ext.course(item.color)
+    ScheduleVirtualizationProbe.onCatalogRowComposed?.invoke(item.id)
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onClick)
+                .padding(horizontal = 16.dp, vertical = 13.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(3.5.dp)
+                    .height(36.dp)
+                    .clip(CircleShape)
+                    .background(tone.accent)
+            )
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.width(46.dp)) {
+                Text(
+                    text = Schedule.time(item.start),
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = cs.onSurface,
+                    style = TextStyle(fontFeatureSettings = "tnum")
+                )
+                Text(
+                    text = Schedule.time(item.end),
+                    fontSize = 11.sp,
+                    color = cs.onSurfaceVariant,
+                    style = TextStyle(fontFeatureSettings = "tnum")
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = (if (item.done) "✓ " else "") + item.title,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = cs.onSurface.copy(alpha = if (item.done) 0.6f else 1f),
+                    textDecoration = if (item.done) TextDecoration.LineThrough else TextDecoration.None,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                val loc = YIFormat.cleanLocation(item.location).takeIf { it.isNotEmpty() && it != "未排地点" }
+                val meta = listOfNotNull(loc, item.teacher.takeIf { it.isNotEmpty() }).joinToString(" · ")
+                if (meta.isNotEmpty()) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = meta,
+                        fontSize = 12.sp,
+                        color = cs.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            Spacer(Modifier.width(8.dp))
+            val badge = if (item.date.isEmpty()) item.weeks else item.date.takeLast(5)
+            Text(
+                text = badge,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = cs.onSurfaceVariant
+            )
+        }
+        if (showDivider) {
+            HorizontalDivider(
+                modifier = Modifier.padding(start = 32.dp, end = 16.dp),
+                thickness = 0.6.dp,
+                color = ext.subtleDivider
+            )
+        }
+    }
+}
+
 private fun overlapGroups(items: List<Item>): List<List<Item>> {
+    ScheduleVirtualizationProbe.onOverlapGroupsCalled?.invoke()
     val groups = mutableListOf<MutableList<Item>>()
     for (item in items) {
         val last = groups.lastOrNull()
