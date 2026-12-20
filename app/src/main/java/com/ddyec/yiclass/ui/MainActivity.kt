@@ -15,19 +15,15 @@ import android.os.Looper
 import android.provider.OpenableColumns
 import android.provider.Settings as AndroidSettings
 import android.util.Base64
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -40,8 +36,12 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.app.NotificationManagerCompat
+import com.ddyec.yiclass.YIApplication
 import com.ddyec.yiclass.ai.AssistantClient
 import com.ddyec.yiclass.core.Item
 import com.ddyec.yiclass.core.PdfTableParser
@@ -57,6 +57,7 @@ import com.ddyec.yiclass.ui.agenda.AgendaScreen
 import com.ddyec.yiclass.ui.assistant.AssistantOverlay
 import com.ddyec.yiclass.ui.components.AmbientCanvas
 import com.ddyec.yiclass.ui.components.FloatingGlassDock
+import com.ddyec.yiclass.ui.components.liveStatus
 import com.ddyec.yiclass.ui.schedule.ScheduleScreen
 import com.ddyec.yiclass.ui.settings.SettingsScreen
 import com.ddyec.yiclass.ui.sheets.*
@@ -65,8 +66,6 @@ import com.ddyec.yiclass.widget.AgendaLargeWidget
 import com.ddyec.yiclass.widget.AgendaMediumWidget
 import com.ddyec.yiclass.widget.AgendaWidget
 import java.io.ByteArrayOutputStream
-import java.io.File
-import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.time.DayOfWeek
@@ -77,7 +76,7 @@ import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.RejectedExecutionException
-import java.util.concurrent.TimeUnit
+import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.atomic.AtomicReference
 
 sealed interface ActiveSheet {
@@ -113,10 +112,11 @@ class MainActivity : AppCompatActivity() {
     internal val storageExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "yiclass-storage").apply { isDaemon = true }
     }
-    internal val historyExecutor = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "yiclass-history").apply { isDaemon = true }
-    }
+    internal lateinit var historyExecutor: ScheduledExecutorService
     internal var assistantClientFactory: () -> AssistantClient = { AssistantClient() }
+    internal var pdfReader: (android.content.Context, Uri) -> PdfTableParser.Result = { ctx, uri ->
+        PdfImporter().read(ctx, uri)
+    }
     internal lateinit var store: Store
     internal lateinit var settings: Settings
     internal lateinit var historyStore: AssistantHistoryStore
@@ -142,7 +142,7 @@ class MainActivity : AppCompatActivity() {
     internal var snapshot: Store.Snapshot = Store.Snapshot(0, emptyList())
     private var initialSyncPending = false
     private var cachedSnapshot: Store.Snapshot? = null
-    private var cachedArchive: AssistantHistoryStore.Archive? = null
+    private var hasLoadedArchive = false
     private var cachedArchiveStamp: Long = Long.MIN_VALUE
 
     // Reactive Compose UI state (accessible to Robolectric visual QA tests)
@@ -172,13 +172,16 @@ class MainActivity : AppCompatActivity() {
     internal var onActiveScreenComposed: (() -> Unit)? = null
 
     // Dialog / Snackbar state
-    private var loadingMessageState by mutableStateOf<String?>(null)
+    internal var loadingMessageState by mutableStateOf<String?>(null)
     internal var errorMessageState by mutableStateOf<String?>(null)
     internal var reviewPromptState by mutableStateOf<ReviewPrompt?>(null)
     private var snackbarMessageState by mutableStateOf<String?>(null)
 
     // AI Assistant reactive state
     internal var conversationState by mutableStateOf(AssistantHistoryStore.Conversation())
+    private var conversationMutationVersion: Long = 0L
+    private var lastPersistedConversationRef: AssistantHistoryStore.Conversation? = null
+    private var lastPersistedConversationVersion: Long = -1L
     private var messagesVersion by mutableIntStateOf(0)
     internal var assistantBusyState by mutableStateOf(false)
     @Volatile
@@ -220,7 +223,8 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         settings = Settings(this)
         store = Store(this)
-        historyStore = AssistantHistoryStore(this)
+        historyExecutor = YIApplication.historyExecutor(this)
+        historyStore = AssistantHistoryStore(this, historyExecutor)
 
         val today = LocalDate.now(settings.zone())
         val intentDate = runCatching { intent?.getStringExtra("date") }.getOrNull()
@@ -280,6 +284,11 @@ class MainActivity : AppCompatActivity() {
         eveningState?.let { outState.putBoolean("evening", it) }
     }
 
+    override fun onStop() {
+        super.onStop()
+        flushHistoryAsync()
+    }
+
     override fun onDestroy() {
         cancelAssistantRequest()
         aiExecutor.shutdownNow()
@@ -293,12 +302,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         storageExecutor.shutdown()
-        historyExecutor.shutdown()
-        try {
-            historyExecutor.awaitTermination(3, TimeUnit.SECONDS)
-        } catch (_: InterruptedException) {
-            Thread.currentThread().interrupt()
-        }
+        flushHistoryAsync()
         super.onDestroy()
     }
 
@@ -329,37 +333,38 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun runOnHistory(task: () -> Unit) {
-        if (historyExecutor.isShutdown) return
+        if (!::historyExecutor.isInitialized || historyExecutor.isShutdown) return
         try {
             historyExecutor.execute(task)
         } catch (_: RejectedExecutionException) {
         }
     }
 
-    private fun refreshHistoryArchive() {
+    internal fun flushHistoryAsync() {
+        if (!::historyStore.isInitialized) return
+        val storeRef = historyStore
+        runOnHistory { storeRef.flush() }
+    }
+
+    internal fun refreshHistoryArchive() {
         runOnHistory {
             val stamp = historyStore.stamp()
-            val cached = cachedArchive
-            val archive = if (cached != null && stamp == cachedArchiveStamp) {
-                cached
-            } else {
-                historyStore.load().also {
-                    cachedArchive = it
-                    cachedArchiveStamp = historyStore.stamp()
-                }
+            if (hasLoadedArchive && stamp == cachedArchiveStamp) {
+                return@runOnHistory
             }
-            val uiCopy = AssistantHistoryStore.copyArchive(archive)
-            postToUi { archiveState = uiCopy }
+            val loaded = historyStore.load()
+            cachedArchiveStamp = historyStore.stamp()
+            hasLoadedArchive = true
+            postToUi { archiveState = loaded }
         }
     }
 
     private fun recordRevisionAsync(title: String, beforeItems: List<Item>) {
         runOnHistory {
             val updated = historyStore.recordRevision(title, beforeItems)
-            cachedArchive = updated
             cachedArchiveStamp = historyStore.stamp()
-            val uiCopy = AssistantHistoryStore.copyArchive(updated)
-            postToUi { archiveState = uiCopy }
+            hasLoadedArchive = true
+            postToUi { archiveState = updated }
         }
     }
 
@@ -452,7 +457,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun showToast(msg: String) {
+    internal fun showToast(msg: String) {
         snackbarMessageState = msg
     }
 
@@ -746,10 +751,6 @@ class MainActivity : AppCompatActivity() {
             snackbarMessageState = null
         }
 
-        BackHandler(enabled = showAssistantState) {
-            closeAssistant()
-        }
-
         AmbientCanvas {
             Box(
                 modifier = Modifier
@@ -904,13 +905,16 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
 
-                SnackbarHost(
-                    hostState = snackbarHostState,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .navigationBarsPadding()
-                        .padding(start = 16.dp, end = 16.dp, bottom = 72.dp)
-                )
+                if (!showAssistantState) {
+                    SnackbarHost(
+                        hostState = snackbarHostState,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .navigationBarsPadding()
+                            .padding(start = 16.dp, end = 16.dp, bottom = 72.dp)
+                            .liveStatus()
+                    )
+                }
 
                 FloatingGlassDock(
                     selectedPage = pageState,
@@ -922,47 +926,52 @@ class MainActivity : AppCompatActivity() {
                 )
             }
 
-            // Full-screen animated AI Assistant overlay
-            AnimatedVisibility(
-                visible = showAssistantState,
-                enter = slideInVertically(initialOffsetY = { it / 2 }) + fadeIn(tween(240)),
-                exit = slideOutVertically(targetOffsetY = { it / 2 }) + fadeOut(tween(200))
-            ) {
+            // Full-screen modal AI Assistant Dialog
+            if (showAssistantState) {
                 val tier = modelTierLabel(modelState)
                 val badge = if (thinkingState) "$tier · 思考" else tier
                 // Force recomposition when messages list mutates
                 val currentMessages = remember(conversationState, messagesVersion) {
                     conversationState.messages.toList()
                 }
-                AssistantOverlay(
-                    modelBadge = badge,
-                    messages = currentMessages,
-                    busy = assistantBusyState,
-                    pendingAttachment = pendingAttachmentState,
-                    pendingThumbnail = pendingThumbState,
-                    lastUndoMessageIndex = lastUndoMsgIdxState,
-                    canUndo = lastUndoSnapshot != null,
-                    archive = archiveState,
-                    zone = zoneState,
-                    onClose = { closeAssistant() },
-                    onOpenModelConfig = { activeSheetState = ActiveSheet.AiConfig },
-                    onNewChat = { resetAssistantConversation() },
-                    onOpenConversation = { conv -> openAssistantConversation(conv) },
-                    onDeleteConversation = { id -> deleteAssistantConversation(id) },
-                    onRestoreRevision = { rev -> restoreAssistantRevision(rev) },
-                    onPickImage = { assistantImagePicker.launch(arrayOf("image/*")) },
-                    onPickFile = {
-                        assistantFilePicker.launch(
-                            arrayOf("application/pdf", "text/plain", "text/csv", "application/json", "image/*")
-                        )
-                    },
-                    onClearAttachment = { clearPendingAttachment() },
-                    onSend = { text -> sendAssistantPrompt(text) },
-                    onCancelBusy = { cancelAssistantRequest() },
-                    onUndoLastChange = { undoLastAssistantChange() },
-                    restoredDraft = restoredDraftState,
-                    onDraftRestored = { restoredDraftState = null }
-                )
+                Dialog(
+                    onDismissRequest = { closeAssistant() },
+                    properties = DialogProperties(
+                        usePlatformDefaultWidth = false,
+                        decorFitsSystemWindows = false
+                    )
+                ) {
+                    AssistantOverlay(
+                        modelBadge = badge,
+                        messages = currentMessages,
+                        busy = assistantBusyState,
+                        pendingAttachment = pendingAttachmentState,
+                        pendingThumbnail = pendingThumbState,
+                        lastUndoMessageIndex = lastUndoMsgIdxState,
+                        canUndo = lastUndoSnapshot != null,
+                        archive = archiveState,
+                        zone = zoneState,
+                        onClose = { closeAssistant() },
+                        onOpenModelConfig = { activeSheetState = ActiveSheet.AiConfig },
+                        onNewChat = { resetAssistantConversation() },
+                        onOpenConversation = { conv -> openAssistantConversation(conv) },
+                        onDeleteConversation = { id -> deleteAssistantConversation(id) },
+                        onRestoreRevision = { rev -> restoreAssistantRevision(rev) },
+                        onPickImage = { assistantImagePicker.launch(arrayOf("image/*")) },
+                        onPickFile = {
+                            assistantFilePicker.launch(
+                                arrayOf("application/pdf", "text/plain", "text/csv", "application/json", "image/*")
+                            )
+                        },
+                        onClearAttachment = { clearPendingAttachment() },
+                        onSend = { text -> sendAssistantPrompt(text) },
+                        onCancelBusy = { cancelAssistantRequest() },
+                        onUndoLastChange = { undoLastAssistantChange() },
+                        restoredDraft = restoredDraftState,
+                        onDraftRestored = { restoredDraftState = null },
+                        snackbarHostState = snackbarHostState
+                    )
+                }
             }
         }
 
@@ -1027,6 +1036,9 @@ class MainActivity : AppCompatActivity() {
                     title = "修改课表名称",
                     label = "课表名称",
                     initialValue = tableTitleState,
+                    validator = { v ->
+                        if (v.isEmpty()) "请输入课表名称" else null
+                    },
                     onSave = { v ->
                         if (v.isNotEmpty()) {
                             settings.put("title", v)
@@ -1073,15 +1085,21 @@ class MainActivity : AppCompatActivity() {
                     title = "课表时区",
                     label = "IANA 时区，例如 Asia/Shanghai",
                     initialValue = zoneState.id,
-                    onSave = { v ->
-                        try {
-                            val z = ZoneId.of(v)
-                            settings.put("zone", z.id)
-                            refreshAll()
-                            activeSheetState = ActiveSheet.None
-                        } catch (e: Exception) {
-                            errorMessageState = e.message ?: "无效的时区标识"
+                    validator = { v ->
+                        if (v.isEmpty()) {
+                            "请输入 IANA 时区，例如 Asia/Shanghai"
+                        } else {
+                            runCatching {
+                                ZoneId.of(v)
+                                null
+                            }.getOrElse { "无效的时区标识，例如 Asia/Shanghai" }
                         }
+                    },
+                    onSave = { v ->
+                        val z = ZoneId.of(v)
+                        settings.put("zone", z.id)
+                        refreshAll()
+                        activeSheetState = ActiveSheet.None
                     },
                     onCancel = { activeSheetState = ActiveSheet.None }
                 )
@@ -1248,7 +1266,12 @@ class MainActivity : AppCompatActivity() {
                 onDismissRequest = {},
                 title = { Text("正在处理") },
                 text = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .semantics(mergeDescendants = true) {}
+                            .liveStatus()
+                    ) {
                         CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.5.dp)
                         Spacer(Modifier.width(14.dp))
                         Text(msg)
@@ -1329,11 +1352,11 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun importPdf(uri: Uri) {
+    internal fun importPdf(uri: Uri) {
         loadingMessageState = "识别课程、星期、节次和单双周…"
         worker.execute {
             try {
-                val result = PdfImporter().read(this, uri)
+                val result = pdfReader(this, uri)
                 val s = settings.starts()
                 val e = settings.ends()
                 for (item in result.items()) {
@@ -1353,7 +1376,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 runOnStorage {
                     try {
-                        val base = store.snapshot()
+                        val base = currentSnapshotOnStorage()
                         val existingFp = base.items().map { it.fingerprint() }.toSet()
                         val fresh = result.items().filter { it.fingerprint() !in existingFp }
                         postToUi {
@@ -1376,10 +1399,10 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun exportBackup(uri: Uri) {
+    internal fun exportBackup(uri: Uri) {
         runOnStorage {
             try {
-                val json = Backup.export(store.snapshot(), settings)
+                val json = Backup.export(currentSnapshotOnStorage(), settings)
                 runOnWorker {
                     try {
                         contentResolver.openOutputStream(uri, "wt")?.use { out ->
@@ -1449,10 +1472,9 @@ class MainActivity : AppCompatActivity() {
     internal fun deleteAssistantConversation(id: String) {
         runOnHistory {
             val updated = historyStore.deleteConversation(id)
-            cachedArchive = updated
             cachedArchiveStamp = historyStore.stamp()
-            val uiCopy = AssistantHistoryStore.copyArchive(updated)
-            postToUi { archiveState = uiCopy }
+            hasLoadedArchive = true
+            postToUi { archiveState = updated }
         }
     }
 
@@ -1460,11 +1482,12 @@ class MainActivity : AppCompatActivity() {
         val restoredItems = rev.items.map { it.copy() }
         runOnStorage {
             try {
-                val current = store.snapshot()
+                val current = currentSnapshotOnStorage()
                 val beforeItems = current.items().map { it.copy() }
-                store.replace(current.revision(), restoredItems)
-                writeLocalScheduleJson(restoredItems)
-                val state = readStorageState(Store.Snapshot(current.revision() + 1, ArrayList(restoredItems)))
+                val delta = computeItemDelta(current.items(), restoredItems)
+                val persisted = store.applyChanges(current.revision(), delta.upserts, delta.deleteIds)
+                val persistedNext = mergePersistedItems(current.items(), persisted, delta.deleteIds)
+                val state = readStorageState(Store.Snapshot(current.revision() + 1, persistedNext))
                 recordRevisionAsync("恢复前备份", beforeItems)
                 postToUi {
                     applyStorageState(state)
@@ -1477,39 +1500,59 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun closeAssistant() {
+    private fun markConversationDirty() {
+        conversationMutationVersion++
+    }
+
+    private fun markConversationClean(conv: AssistantHistoryStore.Conversation) {
+        lastPersistedConversationRef = conv
+        lastPersistedConversationVersion = conversationMutationVersion
+    }
+
+    private fun isConversationDirty(conv: AssistantHistoryStore.Conversation): Boolean {
+        if (conv.messages.isEmpty()) return false
+        return conv !== lastPersistedConversationRef ||
+            conversationMutationVersion != lastPersistedConversationVersion
+    }
+
+    internal fun closeAssistant() {
         cancelAssistantRequest()
         persistAssistantConversation()
+        flushHistoryAsync()
         showAssistantState = false
     }
 
     internal fun persistAssistantConversation() {
         val current = conversationState
-        if (current.messages.isEmpty()) return
+        if (!isConversationDirty(current)) return
+        markConversationClean(current)
         val copy = AssistantHistoryStore.copyConversation(current)
         runOnHistory {
             val updated = historyStore.saveConversation(copy)
-            cachedArchive = updated
             cachedArchiveStamp = historyStore.stamp()
-            val uiCopy = AssistantHistoryStore.copyArchive(updated)
-            postToUi { archiveState = uiCopy }
+            hasLoadedArchive = true
+            postToUi { archiveState = updated }
         }
     }
 
-    private fun resetAssistantConversation() {
+    internal fun resetAssistantConversation() {
         cancelAssistantRequest()
         persistAssistantConversation()
-        conversationState = AssistantHistoryStore.Conversation()
+        val fresh = AssistantHistoryStore.Conversation()
+        conversationState = fresh
+        markConversationClean(fresh)
         lastUndoSnapshot = null
         lastUndoMsgIdxState = -1
         clearPendingAttachment()
         messagesVersion++
     }
 
-    private fun openAssistantConversation(target: AssistantHistoryStore.Conversation) {
+    internal fun openAssistantConversation(target: AssistantHistoryStore.Conversation) {
         cancelAssistantRequest()
         persistAssistantConversation()
-        conversationState = AssistantHistoryStore.copyConversation(target)
+        val opened = AssistantHistoryStore.copyConversation(target)
+        conversationState = opened
+        markConversationClean(opened)
         lastUndoSnapshot = null
         lastUndoMsgIdxState = -1
         clearPendingAttachment()
@@ -1539,14 +1582,15 @@ class MainActivity : AppCompatActivity() {
         cancelAiHandle(client, future)
     }
 
-    private fun undoLastAssistantChange() {
-        val snap = lastUndoSnapshot ?: return
+    internal fun undoLastAssistantChange() {
+        val snap = lastUndoSnapshot?.map { it.copy() } ?: return
         runOnStorage {
             try {
-                val currentRevision = store.revision()
-                store.replace(currentRevision, snap)
-                writeLocalScheduleJson(snap)
-                val state = readStorageState(Store.Snapshot(currentRevision + 1, ArrayList(snap)))
+                val current = currentSnapshotOnStorage()
+                val delta = computeItemDelta(current.items(), snap)
+                val persisted = store.applyChanges(current.revision(), delta.upserts, delta.deleteIds)
+                val persistedNext = mergePersistedItems(current.items(), persisted, delta.deleteIds)
+                val state = readStorageState(Store.Snapshot(current.revision() + 1, persistedNext))
                 postToUi {
                     lastUndoSnapshot = null
                     lastUndoMsgIdxState = -1
@@ -1554,6 +1598,7 @@ class MainActivity : AppCompatActivity() {
                     conversationState.modelHistory.add(
                         AssistantClient.Turn("user", "[系统状态] 用户撤销了上一次课表修改，课表已恢复修改前状态。")
                     )
+                    markConversationDirty()
                     persistAssistantConversation()
                     showToast("已撤销本次修改")
                 }
@@ -1603,7 +1648,7 @@ class MainActivity : AppCompatActivity() {
             }
 
             val base = try {
-                store.snapshot()
+                currentSnapshotOnStorage()
             } catch (e: Exception) {
                 postToUi {
                     if (reqId != activeRequestId) return@postToUi
@@ -1674,6 +1719,7 @@ class MainActivity : AppCompatActivity() {
                                 )
                             )
                             lastTypedPrompt = ""
+                            markConversationDirty()
                             persistAssistantConversation()
                             messagesVersion++
                             if (changed) {
@@ -1695,25 +1741,28 @@ class MainActivity : AppCompatActivity() {
                                         conversationState.modelHistory.add(
                                             AssistantClient.Turn("user", "[系统状态] 用户取消了上述修改建议，课表保持原样。")
                                         )
+                                        markConversationDirty()
                                         persistAssistantConversation()
                                         showToast("已取消本次修改")
                                     }
                                 ) {
                                     val beforeItems = base.items().map { it.copy() }
-                                    store.replace(base.revision(), next)
-                                    writeLocalScheduleJson(next)
-                                    val updatedState = readStorageState(Store.Snapshot(base.revision() + 1, ArrayList(next)))
+                                    val delta = computeItemDelta(base.items(), next)
+                                    val persisted = store.applyChanges(base.revision(), delta.upserts, delta.deleteIds)
+                                    val persistedNext = mergePersistedItems(base.items(), persisted, delta.deleteIds)
+                                    val updatedState = readStorageState(Store.Snapshot(base.revision() + 1, persistedNext))
                                     recordRevisionAsync(display, beforeItems)
                                     postToUi {
                                         applyStorageState(updatedState)
                                         val idx = conversationState.messages.indexOf(reply)
                                         if (idx >= 0) {
-                                            lastUndoSnapshot = beforeItems
+                                            lastUndoSnapshot = beforeItems.map { it.copy() }
                                             lastUndoMsgIdxState = idx
                                         }
                                         conversationState.modelHistory.add(
                                             AssistantClient.Turn("user", "[系统状态] 用户已确认并应用了上述课表修改。")
                                         )
+                                        markConversationDirty()
                                         persistAssistantConversation()
                                         showToast("课表已更新")
                                     }
@@ -1864,18 +1913,69 @@ class MainActivity : AppCompatActivity() {
         return fallback
     }
 
-    private fun writeLocalScheduleJson(items: List<Item>) {
-        runCatching {
-            val json = Backup.export(Store.Snapshot(0, items), settings)
-            FileOutputStream(File(filesDir, "yiclass-schedule.json")).use {
-                it.write(json.toByteArray(StandardCharsets.UTF_8))
-            }
-        }
-    }
+    internal data class ItemDelta(
+        val upserts: List<Item>,
+        val deleteIds: List<String>
+    )
 
     internal companion object {
         internal const val MIN_SUPPORTED_YEAR = 1970
         internal const val MAX_SUPPORTED_YEAR = 2100
+
+        internal fun computeItemDelta(before: List<Item>, after: List<Item>): ItemDelta {
+            val beforeById = LinkedHashMap<String, Item>(before.size)
+            for (item in before) {
+                if (item.id != null) {
+                    beforeById[item.id] = item
+                }
+            }
+            val upserts = ArrayList<Item>()
+            val seenAfterIds = HashSet<String>(after.size)
+            for (item in after) {
+                val id = item.id
+                if (id == null) {
+                    upserts.add(item)
+                    continue
+                }
+                if (!seenAfterIds.add(id)) {
+                    throw IllegalArgumentException("重复课程ID")
+                }
+                val prev = beforeById[id]
+                if (prev == null || !prev.contentEquals(item)) {
+                    upserts.add(item)
+                }
+            }
+            val deleteIds = ArrayList<String>()
+            for (id in beforeById.keys) {
+                if (id !in seenAfterIds) {
+                    deleteIds.add(id)
+                }
+            }
+            return ItemDelta(upserts, deleteIds)
+        }
+
+        internal fun mergePersistedItems(
+            before: List<Item>,
+            persistedUpserts: List<Item>,
+            deleteIds: Collection<String>
+        ): ArrayList<Item> {
+            val deletedSet = if (deleteIds.isEmpty()) emptySet() else HashSet(deleteIds)
+            val persistedById = persistedUpserts.associateBy { it.id }
+            val result = ArrayList<Item>((before.size - deletedSet.size + persistedUpserts.size).coerceAtLeast(0))
+            val seen = HashSet<String>()
+            for (existing in before) {
+                if (existing.id in deletedSet) continue
+                val updated = persistedById[existing.id]
+                result.add(updated ?: existing)
+                seen.add(existing.id)
+            }
+            for (item in persistedUpserts) {
+                if (seen.add(item.id)) {
+                    result.add(item)
+                }
+            }
+            return result
+        }
 
         internal fun parseBoundedDate(raw: String?, fallback: LocalDate): LocalDate {
             if (raw.isNullOrBlank()) return fallback

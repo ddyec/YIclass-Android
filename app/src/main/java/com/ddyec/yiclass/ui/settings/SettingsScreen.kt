@@ -254,32 +254,13 @@ fun SettingsScreen(
                             thickness = 0.6.dp,
                             color = ext.subtleDivider
                         )
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onToggleDynamicColor(!dynamicColor) }
-                                .padding(horizontal = 18.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "动态配色",
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = cs.onSurface
-                                )
-                                Spacer(Modifier.height(2.dp))
-                                Text(
-                                    text = "自动适配 Material You 系统壁纸色系",
-                                    fontSize = 12.sp,
-                                    color = cs.onSurfaceVariant
-                                )
-                            }
-                            Switch(
-                                checked = dynamicColor,
-                                onCheckedChange = onToggleDynamicColor
-                            )
-                        }
+                        YIToggleRow(
+                            title = "动态配色",
+                            subtitle = "自动适配 Material You 系统壁纸色系",
+                            checked = dynamicColor,
+                            onCheckedChange = onToggleDynamicColor,
+                            showDivider = false
+                        )
                     }
                 }
             }
@@ -358,23 +339,21 @@ fun SettingsScreen(
                     ActionChevron("添加")
                 }
 
-                CleanSettingRow(
+                YIToggleRow(
                     iconRes = R.drawable.ic_auto_awesome,
                     title = "小组件调试：明日课程",
-                    showDivider = true,
-                    onClick = { onToggleDebugTomorrow(!widgetDebugTomorrow) }
-                ) {
-                    Switch(checked = widgetDebugTomorrow, onCheckedChange = onToggleDebugTomorrow)
-                }
+                    checked = widgetDebugTomorrow,
+                    onCheckedChange = onToggleDebugTomorrow,
+                    showDivider = true
+                )
 
-                CleanSettingRow(
+                YIToggleRow(
                     iconRes = R.drawable.ic_event_available,
                     title = "锁屏常驻课表卡片",
-                    showDivider = true,
-                    onClick = { onToggleLiveCard(!liveNotificationCard) }
-                ) {
-                    Switch(checked = liveNotificationCard, onCheckedChange = onToggleLiveCard)
-                }
+                    checked = liveNotificationCard,
+                    onCheckedChange = onToggleLiveCard,
+                    showDivider = true
+                )
 
                 CleanSettingRow(
                     iconRes = R.drawable.ic_privacy_tip,

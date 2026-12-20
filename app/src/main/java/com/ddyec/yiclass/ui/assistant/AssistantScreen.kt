@@ -11,6 +11,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -18,7 +19,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -36,9 +36,11 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.isTraversalGroup
+import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -103,7 +105,8 @@ fun AssistantOverlay(
     onCancelBusy: () -> Unit,
     onUndoLastChange: () -> Unit,
     restoredDraft: String? = null,
-    onDraftRestored: () -> Unit = {}
+    onDraftRestored: () -> Unit = {},
+    snackbarHostState: SnackbarHostState? = null
 ) {
     val cs = MaterialTheme.colorScheme
     val ext = LocalYIColors.current
@@ -137,65 +140,38 @@ fun AssistantOverlay(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .semantics { isTraversalGroup = true }
+            .background(Color.Black.copy(alpha = 0.24f))
+            .semantics {
+                paneTitle = "AI 课表助手"
+                isTraversalGroup = true
+            }
     ) {
-        // Layer 1: Scrim & full-screen touch/scroll shield — intercepts ALL stray pointer/drag
-        // events so touches and vertical/horizontal swipes NEVER pass through to underlying screens.
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.24f))
-                .pointerInput(onClose) {
-                    val slop = viewConfiguration.touchSlop
-                    awaitPointerEventScope {
-                        while (true) {
-                            val ev0 = awaitPointerEvent()
-                            val down = ev0.changes.firstOrNull { it.pressed } ?: continue
-                            val startPos = down.position
-                            ev0.changes.forEach { it.consume() }
-                            var moved = false
-                            while (true) {
-                                val ev = awaitPointerEvent()
-                                ev.changes.forEach { it.consume() }
-                                val active = ev.changes.firstOrNull { it.id == down.id }
-                                if (active == null || !active.pressed) {
-                                    if (!moved) onClose()
-                                    break
-                                }
-                                if ((active.position - startPos).getDistance() > slop) {
-                                    moved = true
-                                }
-                            }
-                        }
-                    }
-                }
-        )
-
         val sheetShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
-                .padding(top = 18.dp)
-                .graphicsLayer { translationY = sheetOffsetState.value.coerceAtLeast(0f) }
-                .clip(sheetShape)
-                .background(cs.surface)
-        ) {
-            // Sheet-level sibling touch/scroll absorber (sits BEHIND sheet children so interactive
-            // controls & LazyColumn work undisturbed, while any unhit area absorbs every pointer event)
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Tappable top scrim strip above the rounded sheet (status bar + 18.dp)
             Box(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .pointerInput(Unit) {
-                        awaitPointerEventScope {
-                            while (true) {
-                                awaitPointerEvent().changes.forEach { it.consume() }
-                            }
-                        }
-                    }
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .height(18.dp)
+                    .testTag("assistant_scrim")
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClickLabel = "关闭助手",
+                        onClick = onClose
+                    )
             )
 
-            // Ethereal Multi-Orb Ambient Aurora Backdrop (harmonizes with Dynamic Color)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .graphicsLayer { translationY = sheetOffsetState.value.coerceAtLeast(0f) }
+                    .clip(sheetShape)
+                    .background(cs.surface)
+            ) {
+                // Ethereal Multi-Orb Ambient Aurora Backdrop (harmonizes with Dynamic Color)
             AssistantRecompositionProbe.onBackdropComposed?.invoke()
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val w = size.width
@@ -465,7 +441,9 @@ fun AssistantOverlay(
                                                 fontSize = 13.5.sp,
                                                 fontWeight = FontWeight.Medium,
                                                 color = cs.onSurface,
-                                                modifier = Modifier.weight(1f)
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .liveStatus()
                                             )
                                             TextButton(
                                                 onClick = onCancelBusy,
@@ -488,6 +466,16 @@ fun AssistantOverlay(
                             }
                         }
                     }
+
+                    if (snackbarHostState != null) {
+                        SnackbarHost(
+                            hostState = snackbarHostState,
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(horizontal = 16.dp, vertical = 8.dp)
+                                .liveStatus()
+                        )
+                    }
                 }
 
                 // Floating Frosted Glass Composer
@@ -503,6 +491,7 @@ fun AssistantOverlay(
                     onClearAttachment = onClearAttachment,
                     onSend = onSend
                 )
+            }
             }
         }
     }
@@ -631,27 +620,19 @@ private fun AssistantComposerBar(
                 }
             }
 
-            Box(
+            YILabeledTextInput(
+                value = inputText,
+                onValueChange = { composerState.text = it },
+                accessibilityLabel = "输入课程或日程安排",
+                placeholder = "说说你的安排...",
+                textStyle = TextStyle(color = cs.onSurface, fontSize = 15.5.sp, lineHeight = 22.sp),
+                placeholderColor = cs.onSurfaceVariant.copy(alpha = 0.62f),
+                cursorBrush = SolidColor(cs.primary),
+                maxLines = 5,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(bottom = 8.dp)
-            ) {
-                if (inputText.isEmpty()) {
-                    Text(
-                        text = "说说你的安排...",
-                        fontSize = 15.5.sp,
-                        color = cs.onSurfaceVariant.copy(alpha = 0.62f)
-                    )
-                }
-                BasicTextField(
-                    value = inputText,
-                    onValueChange = { composerState.text = it },
-                    textStyle = TextStyle(color = cs.onSurface, fontSize = 15.5.sp, lineHeight = 22.sp),
-                    cursorBrush = SolidColor(cs.primary),
-                    maxLines = 5,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
+            )
 
             Row(
                 modifier = Modifier.fillMaxWidth(),

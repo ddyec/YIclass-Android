@@ -7,11 +7,16 @@ import com.google.gson.Gson;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 
 public final class AssistantHistoryStore {
   private static final Gson JSON = Store.JSON;
   private static final int MAX_CONVERSATIONS = 30;
   private static final int MAX_REVISIONS = 20;
+  public static final long DEFAULT_FLUSH_DEBOUNCE_MS = 350L;
 
   public static final class Message {
     public String role = "";
@@ -50,17 +55,33 @@ public final class AssistantHistoryStore {
 
   static volatile Runnable onLoadForTest;
   static volatile Runnable onWriteForTest;
+  static volatile Runnable onCopyArchiveForTest;
 
   private final Context appContext;
+  private final ScheduledExecutorService flushScheduler;
+  private final long flushDebounceMs;
   private File file;
   private Archive cachedArchive;
   private boolean cachedFileExists = false;
   private long cachedLastModified = Long.MIN_VALUE;
   private long cachedLength = Long.MIN_VALUE;
+  private boolean dirty = false;
+  private ScheduledFuture<?> pendingFlush;
   private long writeGeneration = 0L;
 
   public AssistantHistoryStore(Context context) {
+    this(context, null, 0L);
+  }
+
+  public AssistantHistoryStore(Context context, ScheduledExecutorService flushScheduler) {
+    this(context, flushScheduler, DEFAULT_FLUSH_DEBOUNCE_MS);
+  }
+
+  public AssistantHistoryStore(
+      Context context, ScheduledExecutorService flushScheduler, long flushDebounceMs) {
     this.appContext = context.getApplicationContext();
+    this.flushScheduler = flushScheduler;
+    this.flushDebounceMs = Math.max(0L, flushDebounceMs);
   }
 
   private File historyFile() {
@@ -72,6 +93,7 @@ public final class AssistantHistoryStore {
 
   private boolean isCacheValid(File target) {
     if (cachedArchive == null) return false;
+    if (dirty) return true;
     boolean exists = target.exists();
     if (exists != cachedFileExists) return false;
     if (!exists) return true;
@@ -95,6 +117,8 @@ public final class AssistantHistoryStore {
     this.cachedFileExists = false;
     this.cachedLastModified = Long.MIN_VALUE;
     this.cachedLength = Long.MIN_VALUE;
+    this.dirty = false;
+    this.writeGeneration++;
   }
 
   private Archive ensureLoaded() {
@@ -110,6 +134,7 @@ public final class AssistantHistoryStore {
     if (hook != null) hook.run();
     if (!target.exists()) {
       Archive empty = new Archive();
+      this.writeGeneration++;
       updateCacheMeta(target, empty);
       return empty;
     }
@@ -119,10 +144,12 @@ public final class AssistantHistoryStore {
       if (parsed == null) parsed = new Archive();
       if (parsed.conversations == null) parsed.conversations = new ArrayList<>();
       if (parsed.revisions == null) parsed.revisions = new ArrayList<>();
+      this.writeGeneration++;
       updateCacheMeta(target, parsed);
       return parsed;
     } catch (Exception ignored) {
       Archive empty = new Archive();
+      this.writeGeneration++;
       updateCacheMeta(target, empty);
       return empty;
     }
@@ -130,8 +157,51 @@ public final class AssistantHistoryStore {
 
   public synchronized long stamp() {
     File target = historyFile();
-    if (!target.exists()) return (writeGeneration << 32) ^ -1L;
-    return (writeGeneration << 32) ^ (target.lastModified() * 31L + target.length());
+    if (cachedArchive != null && isCacheValid(target)) {
+      return writeGeneration;
+    }
+    long diskHash = target.exists() ? (target.lastModified() * 31L + target.length()) : -1L;
+    return (writeGeneration << 32) ^ (diskHash & 0xFFFFFFFFL) ^ 0x9E3779B97F4A7C15L;
+  }
+
+  public synchronized void flush() {
+    flushLocked(true);
+  }
+
+  private synchronized void flushFromTimer() {
+    flushLocked(false);
+  }
+
+  private void flushLocked(boolean cancelPending) {
+    ScheduledFuture<?> scheduled = pendingFlush;
+    pendingFlush = null;
+    if (cancelPending && scheduled != null && !scheduled.isDone()) {
+      scheduled.cancel(false);
+    }
+    if (!dirty || cachedArchive == null) {
+      return;
+    }
+    write(cachedArchive);
+  }
+
+  private void markDirtyAndScheduleFlush(Archive archive) {
+    this.cachedArchive = archive;
+    this.dirty = true;
+    this.writeGeneration++;
+    if (flushScheduler == null || flushDebounceMs <= 0L) {
+      flushLocked(true);
+      return;
+    }
+    if (pendingFlush != null && !pendingFlush.isDone()) {
+      pendingFlush.cancel(false);
+    }
+    try {
+      pendingFlush =
+          flushScheduler.schedule(this::flushFromTimer, flushDebounceMs, TimeUnit.MILLISECONDS);
+    } catch (RejectedExecutionException ignored) {
+      pendingFlush = null;
+      flushLocked(false);
+    }
   }
 
   public synchronized Archive load() {
@@ -162,14 +232,14 @@ public final class AssistantHistoryStore {
       archive.conversations =
           new ArrayList<>(archive.conversations.subList(0, MAX_CONVERSATIONS));
     }
-    write(archive);
+    markDirtyAndScheduleFlush(archive);
     return copyArchive(archive);
   }
 
   public synchronized Archive deleteConversation(String id) {
     Archive archive = ensureLoaded();
     if (archive.conversations.removeIf(c -> c != null && Objects.equals(c.id, id))) {
-      write(archive);
+      markDirtyAndScheduleFlush(archive);
     }
     return copyArchive(archive);
   }
@@ -193,11 +263,13 @@ public final class AssistantHistoryStore {
     if (archive.revisions.size() > MAX_REVISIONS) {
       archive.revisions = new ArrayList<>(archive.revisions.subList(0, MAX_REVISIONS));
     }
-    write(archive);
+    markDirtyAndScheduleFlush(archive);
     return copyArchive(archive);
   }
 
   public static Archive copyArchive(Archive src) {
+    Runnable hook = onCopyArchiveForTest;
+    if (hook != null) hook.run();
     Archive out = new Archive();
     if (src == null) return out;
     if (src.conversations != null) {
@@ -286,7 +358,7 @@ public final class AssistantHistoryStore {
         }
         tmp.delete();
       }
-      writeGeneration++;
+      dirty = false;
       updateCacheMeta(target, archive);
     } catch (Exception ignored) {
       invalidateCache();

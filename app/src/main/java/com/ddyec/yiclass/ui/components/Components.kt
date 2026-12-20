@@ -20,8 +20,12 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -37,13 +41,19 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.error
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -99,6 +109,10 @@ fun AmbientCanvas(
         content()
     }
 }
+
+/** Marks dynamic status UI as an accessibility live region so screen readers announce updates without moving focus. */
+fun Modifier.liveStatus(mode: LiveRegionMode = LiveRegionMode.Polite): Modifier =
+    this.semantics { liveRegion = mode }
 
 /** Tactile spring press scale modifier with subtle haptic feedback. */
 @Composable
@@ -836,7 +850,8 @@ fun CompactPillButton(
     primary: Boolean = false,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    visualHeight: Dp = 32.dp
+    visualHeight: Dp = 32.dp,
+    contentDescription: String? = null
 ) {
     val cs = MaterialTheme.colorScheme
     val bg = if (primary) cs.primary else cs.primaryContainer
@@ -846,6 +861,7 @@ fun CompactPillButton(
         modifier = modifier,
         pressedScale = 0.93f,
         role = Role.Button,
+        contentDescription = contentDescription,
         shape = CircleShape
     ) {
         Box(
@@ -864,6 +880,260 @@ fun CompactPillButton(
                 maxLines = 1
             )
         }
+    }
+}
+
+/** Shared Material 3 colors for [YIFormTextField] including accessible error state styling. */
+@Composable
+fun yiFormTextFieldColors(): TextFieldColors {
+    val cs = MaterialTheme.colorScheme
+    val ext = LocalYIColors.current
+    return OutlinedTextFieldDefaults.colors(
+        focusedContainerColor = ext.cardSurface,
+        unfocusedContainerColor = ext.cardSurface,
+        errorContainerColor = ext.cardSurface,
+        focusedBorderColor = cs.primary,
+        unfocusedBorderColor = ext.subtleDivider,
+        errorBorderColor = cs.error,
+        focusedLabelColor = cs.primary,
+        unfocusedLabelColor = cs.onSurfaceVariant,
+        errorLabelColor = cs.error,
+        focusedLeadingIconColor = cs.primary,
+        unfocusedLeadingIconColor = cs.onSurfaceVariant,
+        errorLeadingIconColor = cs.error,
+        focusedTrailingIconColor = cs.primary,
+        unfocusedTrailingIconColor = cs.onSurfaceVariant,
+        errorTrailingIconColor = cs.error,
+        errorSupportingTextColor = cs.error,
+        errorCursorColor = cs.error
+    )
+}
+
+/**
+ * Accessible form text field wrapping Material 3 [OutlinedTextField] with inline error and helper
+ * text support and explicit Compose error semantics (WCAG 2.2 SC 3.3.1 & SC 4.1.2).
+ */
+@Composable
+fun YIFormTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    modifier: Modifier = Modifier,
+    errorMessage: String? = null,
+    helperText: String? = null,
+    helperColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    singleLine: Boolean = true,
+    minLines: Int = 1,
+    maxLines: Int = if (singleLine) 1 else Int.MAX_VALUE,
+    leadingIcon: @Composable (() -> Unit)? = null,
+    trailingIcon: @Composable (() -> Unit)? = null,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    keyboardActions: KeyboardActions = KeyboardActions.Default,
+    visualTransformation: VisualTransformation = VisualTransformation.None,
+    enabled: Boolean = true,
+    readOnly: Boolean = false,
+    shape: Shape = RoundedCornerShape(14.dp),
+    colors: TextFieldColors = yiFormTextFieldColors()
+) {
+    val cs = MaterialTheme.colorScheme
+    val isError = errorMessage != null
+    val supporting: (@Composable () -> Unit)? = when {
+        errorMessage != null -> {
+            { Text(text = errorMessage, color = cs.error) }
+        }
+        helperText != null -> {
+            { Text(text = helperText, color = helperColor) }
+        }
+        else -> null
+    }
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        label = { Text(label) },
+        isError = isError,
+        supportingText = supporting,
+        singleLine = singleLine,
+        minLines = minLines,
+        maxLines = maxLines,
+        leadingIcon = leadingIcon,
+        trailingIcon = trailingIcon,
+        keyboardOptions = keyboardOptions,
+        keyboardActions = keyboardActions,
+        visualTransformation = visualTransformation,
+        enabled = enabled,
+        readOnly = readOnly,
+        shape = shape,
+        colors = colors,
+        modifier = modifier.semantics {
+            if (errorMessage != null) {
+                error(errorMessage)
+            }
+        }
+    )
+}
+
+/**
+ * Accessible toggle row exposing a single merged [Role.Switch] semantics node containing the row
+ * title, optional subtitle, and checked state (WCAG 2.2 SC 4.1.2).
+ */
+@Composable
+fun YIToggleRow(
+    title: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    subtitle: String? = null,
+    @DrawableRes iconRes: Int? = null,
+    iconTint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    titleColor: Color = MaterialTheme.colorScheme.onSurface,
+    showDivider: Boolean = false,
+    enabled: Boolean = true
+) {
+    val cs = MaterialTheme.colorScheme
+    val ext = LocalYIColors.current
+
+    Column(modifier = modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .toggleable(
+                    value = checked,
+                    enabled = enabled,
+                    role = Role.Switch,
+                    onValueChange = onCheckedChange
+                )
+                .defaultMinSize(minHeight = if (subtitle != null) 62.dp else 54.dp)
+                .padding(horizontal = 18.dp, vertical = if (subtitle != null) 12.dp else 11.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (iconRes != null) {
+                Icon(
+                    painter = painterResource(iconRes),
+                    contentDescription = null,
+                    tint = iconTint,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(Modifier.width(15.dp))
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = titleColor,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (!subtitle.isNullOrEmpty()) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = subtitle,
+                        fontSize = 12.5.sp,
+                        color = cs.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            Spacer(Modifier.width(12.dp))
+            Switch(
+                checked = checked,
+                onCheckedChange = null,
+                enabled = enabled
+            )
+        }
+        if (showDivider) {
+            HorizontalDivider(
+                modifier = Modifier.padding(start = if (iconRes != null) 53.dp else 18.dp, end = 18.dp),
+                thickness = 0.6.dp,
+                color = ext.subtleDivider
+            )
+        }
+    }
+}
+
+/**
+ * Accessible checkbox row exposing a single merged [Role.Checkbox] semantics node containing the
+ * row content and checked state (WCAG 2.2 SC 4.1.2).
+ */
+@Composable
+fun YICheckboxRow(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .toggleable(
+                value = checked,
+                enabled = enabled,
+                role = Role.Checkbox,
+                onValueChange = onCheckedChange
+            )
+            .padding(contentPadding),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Checkbox(
+            checked = checked,
+            onCheckedChange = null,
+            enabled = enabled
+        )
+        Spacer(Modifier.width(6.dp))
+        Column(modifier = Modifier.weight(1f), content = content)
+    }
+}
+
+/**
+ * Compact [BasicTextField] wrapper that preserves a persistent programmatic accessibility label
+ * before and during text entry while hiding the transient visual placeholder from TalkBack
+ * (WCAG 2.2 SC 3.3.2 & SC 4.1.2).
+ */
+@Composable
+fun YILabeledTextInput(
+    value: String,
+    onValueChange: (String) -> Unit,
+    accessibilityLabel: String,
+    placeholder: String,
+    modifier: Modifier = Modifier,
+    textStyle: TextStyle = TextStyle.Default,
+    placeholderColor: Color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.62f),
+    placeholderFontSize: TextUnit = textStyle.fontSize,
+    cursorBrush: Brush = SolidColor(MaterialTheme.colorScheme.primary),
+    singleLine: Boolean = false,
+    maxLines: Int = if (singleLine) 1 else Int.MAX_VALUE,
+    minLines: Int = 1,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    keyboardActions: KeyboardActions = KeyboardActions.Default,
+    enabled: Boolean = true
+) {
+    Box(modifier = modifier) {
+        if (value.isEmpty()) {
+            Text(
+                text = placeholder,
+                fontSize = placeholderFontSize,
+                color = placeholderColor,
+                modifier = Modifier.clearAndSetSemantics {}
+            )
+        }
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            enabled = enabled,
+            textStyle = textStyle,
+            cursorBrush = cursorBrush,
+            singleLine = singleLine,
+            maxLines = maxLines,
+            minLines = minLines,
+            keyboardOptions = keyboardOptions,
+            keyboardActions = keyboardActions,
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics { contentDescription = accessibilityLabel }
+        )
     }
 }
 
@@ -953,6 +1223,14 @@ fun ExpressiveEmptyState(
     }
 }
 
+internal object ScheduleCardRecompositionProbe {
+    @Volatile
+    var onAccessibleScheduleCardComposed: ((String) -> Unit)? = null
+}
+
+private val DefaultScheduleCardShape = RoundedCornerShape(16.dp)
+private val DefaultScheduleCardPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+
 /**
  * Shared accessible schedule card used by both weekly grid cards and daily timeline rows.
  * Merges day, period, time range, title, location, teacher, and explicit live/conflict/done
@@ -969,38 +1247,57 @@ fun AccessibleScheduleCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     pressedScale: Float = 0.97f,
-    cardShape: Shape = RoundedCornerShape(16.dp),
+    cardShape: Shape = DefaultScheduleCardShape,
     borderWidth: Dp = if (live) 1.5.dp else 0.85.dp,
     liveElevation: Dp = 0.dp,
-    cardContentPadding: PaddingValues = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+    cardContentPadding: PaddingValues = DefaultScheduleCardPadding,
     cardModifier: Modifier = Modifier,
     leadingContent: (@Composable RowScope.() -> Unit)? = null,
     content: @Composable ColumnScope.(CourseTone, List<String>) -> Unit
 ) {
+    ScheduleCardRecompositionProbe.onAccessibleScheduleCardComposed?.invoke(item.id)
     val ext = LocalYIColors.current
     val tone = ext.course(item.color)
-    val loc = YIFormat.cleanLocation(item.location)
-    val hasLoc = loc.isNotEmpty() && loc != "未排地点"
-    val statusLabels = buildList {
-        if (live) add(if (item.type == "EVENT") "进行中" else "正在上课")
-        if (conflict) add("时间冲突")
-        if (item.done) add("已完成")
+    val loc = remember(item.location) { YIFormat.cleanLocation(item.location) }
+    val statusLabels = remember(live, conflict, item.done, item.type) {
+        buildList {
+            if (live) add(if (item.type == "EVENT") "进行中" else "正在上课")
+            if (conflict) add("时间冲突")
+            if (item.done) add("已完成")
+        }
     }
-    val mergedDescription = buildList {
-        if (dayLabel.isNotBlank()) add(dayLabel)
-        if (periodLabel.isNotBlank()) add(periodLabel)
-        if (timeRangeLabel.isNotBlank()) add(timeRangeLabel)
-        add(item.title)
-        if (hasLoc) add("地点：$loc")
-        if (item.teacher.isNotBlank()) add("教师：${item.teacher}")
-        if (statusLabels.isNotEmpty()) add("状态：${statusLabels.joinToString("、")}")
-    }.joinToString("，")
+    val stateDesc = remember(statusLabels) {
+        if (statusLabels.isNotEmpty()) statusLabels.joinToString("，") else null
+    }
+    val mergedDescription = remember(
+        dayLabel,
+        periodLabel,
+        timeRangeLabel,
+        item.title,
+        loc,
+        item.teacher,
+        statusLabels
+    ) {
+        val hasLoc = loc.isNotEmpty() && loc != "未排地点"
+        buildList {
+            if (dayLabel.isNotBlank()) add(dayLabel)
+            if (periodLabel.isNotBlank()) add(periodLabel)
+            if (timeRangeLabel.isNotBlank()) add(timeRangeLabel)
+            add(item.title)
+            if (hasLoc) add("地点：$loc")
+            if (item.teacher.isNotBlank()) add("教师：${item.teacher}")
+            if (statusLabels.isNotEmpty()) add("状态：${statusLabels.joinToString("、")}")
+        }.joinToString("，")
+    }
+    val backgroundBrush = remember(tone.fillTop, tone.fillBottom) {
+        Brush.verticalGradient(listOf(tone.fillTop, tone.fillBottom))
+    }
 
     val semanticModifier = Modifier
         .semantics(mergeDescendants = true) {
             contentDescription = mergedDescription
-            if (statusLabels.isNotEmpty()) {
-                stateDescription = statusLabels.joinToString("，")
+            if (stateDesc != null) {
+                stateDescription = stateDesc
             }
         }
         .springClickable(
@@ -1020,7 +1317,7 @@ fun AccessibleScheduleCard(
                     }
                 }
                 .clip(cardShape)
-                .background(Brush.verticalGradient(listOf(tone.fillTop, tone.fillBottom)))
+                .background(backgroundBrush)
                 .border(
                     width = borderWidth,
                     color = if (live) tone.accent else tone.stroke,

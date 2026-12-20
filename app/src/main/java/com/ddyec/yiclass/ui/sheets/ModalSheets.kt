@@ -32,10 +32,9 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -48,6 +47,7 @@ import com.ddyec.yiclass.R
 import com.ddyec.yiclass.core.Item
 import com.ddyec.yiclass.core.PdfTableParser
 import com.ddyec.yiclass.core.Schedule
+import com.ddyec.yiclass.core.Weeks
 import com.ddyec.yiclass.data.Backup
 import com.ddyec.yiclass.data.Store
 import com.ddyec.yiclass.importer.PdfImporter
@@ -74,22 +74,23 @@ import kotlinx.coroutines.withContext
 
 private val COURSE_COLOR_NAMES = listOf("玫瑰", "鸢尾", "翡翠", "琥珀", "紫藤", "霁蓝")
 
-@Composable
-private fun yiTextFieldColors(): TextFieldColors {
-    val cs = MaterialTheme.colorScheme
-    val ext = LocalYIColors.current
-    return OutlinedTextFieldDefaults.colors(
-        focusedContainerColor = ext.cardSurface,
-        unfocusedContainerColor = ext.cardSurface,
-        focusedBorderColor = cs.primary,
-        unfocusedBorderColor = ext.subtleDivider,
-        focusedLabelColor = cs.primary,
-        unfocusedLabelColor = cs.onSurfaceVariant,
-        focusedLeadingIconColor = cs.primary,
-        unfocusedLeadingIconColor = cs.onSurfaceVariant,
-        focusedTrailingIconColor = cs.primary,
-        unfocusedTrailingIconColor = cs.onSurfaceVariant
-    )
+private fun findSlotValidationError(starts: List<Int>, ends: List<Int>): Pair<Int, String>? {
+    if (starts.size != 10 || ends.size != 10) {
+        return 0 to "需要 10 节课的作息时间"
+    }
+    var previous = 0
+    for (i in 0 until 10) {
+        val start = starts[i]
+        val end = ends[i]
+        if (start < 0 || end > 1440 || end <= start) {
+            return i to "第 ${i + 1} 节结束时间必须晚于开始时间（${Schedule.time(start)}–${Schedule.time(end)}）"
+        }
+        if (i > 0 && start < previous) {
+            return i to "第 ${i + 1} 节开始时间（${Schedule.time(start)}）与第 $i 节结束时间（${Schedule.time(previous)}）重叠"
+        }
+        previous = end
+    }
+    return null
 }
 
 @Composable
@@ -409,7 +410,7 @@ fun CourseEditorSheetContent(
     ends: IntArray,
     onSave: (Item) -> Unit,
     onCancel: () -> Unit,
-    onError: (String) -> Unit
+    onError: (String) -> Unit = {}
 ) {
     val cs = MaterialTheme.colorScheme
     val ext = LocalYIColors.current
@@ -444,6 +445,16 @@ fun CourseEditorSheetContent(
     var showDatePicker by remember { mutableStateOf(false) }
     var timePickerTarget by remember { mutableStateOf<String?>(null) } // "start" or "end"
 
+    var titleError by remember { mutableStateOf<String?>(null) }
+    var locationError by remember { mutableStateOf<String?>(null) }
+    var teacherError by remember { mutableStateOf<String?>(null) }
+    var dateError by remember { mutableStateOf<String?>(null) }
+    var weeksError by remember { mutableStateOf<String?>(null) }
+    var startError by remember { mutableStateOf<String?>(null) }
+    var endError by remember { mutableStateOf<String?>(null) }
+    var reminderError by remember { mutableStateOf<String?>(null) }
+    var notesError by remember { mutableStateOf<String?>(null) }
+
     val heading = when {
         original == null && initialEvent -> "新建日程"
         original == null -> "添加课程"
@@ -461,62 +472,72 @@ fun CourseEditorSheetContent(
     ExpressiveSegmentedControl(
         labels = listOf("课程", "日程"),
         selectedIndex = typeIdx,
-        onSelect = { typeIdx = it },
+        onSelect = {
+            typeIdx = it
+            dateError = null
+            weeksError = null
+        },
         height = 40.dp,
         fontSize = 14.sp,
         modifier = Modifier.fillMaxWidth()
     )
     Spacer(Modifier.height(14.dp))
 
-    val tfColors = yiTextFieldColors()
-
-    OutlinedTextField(
+    YIFormTextField(
         value = title,
-        onValueChange = { title = it },
-        label = { Text("名称") },
+        onValueChange = {
+            title = it
+            titleError = null
+        },
+        label = "名称",
+        errorMessage = titleError,
         singleLine = true,
-        shape = RoundedCornerShape(14.dp),
-        colors = tfColors,
         modifier = Modifier.fillMaxWidth()
     )
     Spacer(Modifier.height(10.dp))
 
-    OutlinedTextField(
+    YIFormTextField(
         value = location,
-        onValueChange = { location = it },
-        label = { Text("地点") },
+        onValueChange = {
+            location = it
+            locationError = null
+        },
+        label = "地点",
+        errorMessage = locationError,
         leadingIcon = { Icon(painterResource(R.drawable.ic_location), null, Modifier.size(19.dp)) },
         singleLine = true,
-        shape = RoundedCornerShape(14.dp),
-        colors = tfColors,
         modifier = Modifier.fillMaxWidth()
     )
     Spacer(Modifier.height(10.dp))
 
-    OutlinedTextField(
+    YIFormTextField(
         value = teacher,
-        onValueChange = { teacher = it },
-        label = { Text("教师 / 联系人") },
+        onValueChange = {
+            teacher = it
+            teacherError = null
+        },
+        label = "教师 / 联系人",
+        errorMessage = teacherError,
         leadingIcon = { Icon(painterResource(R.drawable.ic_person), null, Modifier.size(19.dp)) },
         singleLine = true,
-        shape = RoundedCornerShape(14.dp),
-        colors = tfColors,
         modifier = Modifier.fillMaxWidth()
     )
     Spacer(Modifier.height(10.dp))
 
-    OutlinedTextField(
+    YIFormTextField(
         value = dateStr,
-        onValueChange = { dateStr = it },
-        label = { Text("指定日期 YYYY-MM-DD（循环课留空）") },
+        onValueChange = {
+            dateStr = it
+            dateError = null
+        },
+        label = "指定日期 YYYY-MM-DD（循环课留空）",
+        errorMessage = dateError,
         trailingIcon = {
             IconButton(onClick = { showDatePicker = true }) {
                 Icon(painterResource(R.drawable.ic_event), "选择日期", Modifier.size(20.dp))
             }
         },
         singleLine = true,
-        shape = RoundedCornerShape(14.dp),
-        colors = tfColors,
         modifier = Modifier.fillMaxWidth()
     )
 
@@ -550,13 +571,15 @@ fun CourseEditorSheetContent(
             }
         }
         Spacer(Modifier.height(10.dp))
-        OutlinedTextField(
+        YIFormTextField(
             value = weeks,
-            onValueChange = { weeks = it },
-            label = { Text("循环周次，例如 1-16 或 1-15(单)") },
+            onValueChange = {
+                weeks = it
+                weeksError = null
+            },
+            label = "循环周次，例如 1-16 或 1-15(单)",
+            errorMessage = weeksError,
             singleLine = true,
-            shape = RoundedCornerShape(14.dp),
-            colors = tfColors,
             modifier = Modifier.fillMaxWidth()
         )
         Spacer(Modifier.height(12.dp))
@@ -580,6 +603,8 @@ fun CourseEditorSheetContent(
                         modifier = Modifier.springClickable(pressedScale = 0.94f) {
                             startStr = slotStart
                             endStr = slotEnd
+                            startError = null
+                            endError = null
                         }
                     ) {
                         Text(
@@ -600,32 +625,37 @@ fun CourseEditorSheetContent(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        OutlinedTextField(
+        YIFormTextField(
             value = startStr,
-            onValueChange = { startStr = it },
-            label = { Text("开始 HH:mm") },
+            onValueChange = {
+                startStr = it
+                startError = null
+                if (endError == "结束时间必须晚于开始时间") endError = null
+            },
+            label = "开始 HH:mm",
+            errorMessage = startError,
             trailingIcon = {
                 IconButton(onClick = { timePickerTarget = "start" }) {
                     Icon(painterResource(R.drawable.ic_schedule), "选择开始时间", Modifier.size(19.dp))
                 }
             },
             singleLine = true,
-            shape = RoundedCornerShape(14.dp),
-            colors = tfColors,
             modifier = Modifier.weight(1f)
         )
-        OutlinedTextField(
+        YIFormTextField(
             value = endStr,
-            onValueChange = { endStr = it },
-            label = { Text("结束 HH:mm") },
+            onValueChange = {
+                endStr = it
+                endError = null
+            },
+            label = "结束 HH:mm",
+            errorMessage = endError,
             trailingIcon = {
                 IconButton(onClick = { timePickerTarget = "end" }) {
                     Icon(painterResource(R.drawable.ic_schedule), "选择结束时间", Modifier.size(19.dp))
                 }
             },
             singleLine = true,
-            shape = RoundedCornerShape(14.dp),
-            colors = tfColors,
             modifier = Modifier.weight(1f)
         )
     }
@@ -649,6 +679,7 @@ fun CourseEditorSheetContent(
                 border = if (on) null else BorderStroke(0.7.dp, ext.subtleDivider),
                 modifier = Modifier.springClickable(pressedScale = 0.94f) {
                     reminderStr = mins.toString()
+                    reminderError = null
                 }
             ) {
                 Text(
@@ -662,15 +693,17 @@ fun CourseEditorSheetContent(
         }
     }
     Spacer(Modifier.height(8.dp))
-    OutlinedTextField(
+    YIFormTextField(
         value = reminderStr,
-        onValueChange = { reminderStr = it },
-        label = { Text("提前提醒（分钟，-1为关闭）") },
+        onValueChange = {
+            reminderStr = it
+            reminderError = null
+        },
+        label = "提前提醒（分钟，-1为关闭）",
+        errorMessage = reminderError,
         leadingIcon = { Icon(painterResource(R.drawable.ic_notifications), null, Modifier.size(19.dp)) },
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
         singleLine = true,
-        shape = RoundedCornerShape(14.dp),
-        colors = tfColors,
         modifier = Modifier.fillMaxWidth()
     )
 
@@ -714,20 +747,126 @@ fun CourseEditorSheetContent(
     }
 
     Spacer(Modifier.height(12.dp))
-    OutlinedTextField(
+    YIFormTextField(
         value = notes,
-        onValueChange = { notes = it },
-        label = { Text("备注") },
+        onValueChange = {
+            notes = it
+            notesError = null
+        },
+        label = "备注",
+        errorMessage = notesError,
+        singleLine = false,
         minLines = 2,
         maxLines = 4,
-        shape = RoundedCornerShape(14.dp),
-        colors = tfColors,
         modifier = Modifier.fillMaxWidth()
     )
 
     Spacer(Modifier.height(18.dp))
     Button(
         onClick = {
+            val cleanTitle = PdfTableParser.cleanSymbols(title).trim()
+            val cleanLocation = PdfTableParser.cleanSymbols(location).trim()
+            val cleanTeacher = PdfTableParser.cleanSymbols(teacher).trim()
+            val cleanNotes = PdfTableParser.cleanSymbols(notes).trim()
+            val trimmedDate = dateStr.trim()
+            val trimmedWeeks = weeks.trim()
+            val trimmedStart = startStr.trim()
+            val trimmedEnd = endStr.trim()
+            val trimmedReminder = reminderStr.trim()
+
+            var nextTitleErr: String? = null
+            var nextLocationErr: String? = null
+            var nextTeacherErr: String? = null
+            var nextDateErr: String? = null
+            var nextWeeksErr: String? = null
+            var nextStartErr: String? = null
+            var nextEndErr: String? = null
+            var nextReminderErr: String? = null
+            var nextNotesErr: String? = null
+
+            if (cleanTitle.isEmpty()) {
+                nextTitleErr = "请填写课程或日程名称"
+            } else if (cleanTitle.length > Item.MAX_TITLE_LENGTH) {
+                nextTitleErr = "名称过长（最多 ${Item.MAX_TITLE_LENGTH} 字）"
+            }
+            if (cleanLocation.length > Item.MAX_LOCATION_LENGTH) {
+                nextLocationErr = "地点过长（最多 ${Item.MAX_LOCATION_LENGTH} 字）"
+            }
+            if (cleanTeacher.length > Item.MAX_TEACHER_LENGTH) {
+                nextTeacherErr = "教师名称过长（最多 ${Item.MAX_TEACHER_LENGTH} 字）"
+            }
+            if (cleanNotes.length > Item.MAX_NOTES_LENGTH) {
+                nextNotesErr = "备注过长（最多 ${Item.MAX_NOTES_LENGTH} 字）"
+            }
+
+            var parsedDate: LocalDate? = null
+            if (typeIdx == 1 && trimmedDate.isEmpty()) {
+                nextDateErr = "日程需要指定日期（YYYY-MM-DD）"
+            } else if (trimmedDate.isNotEmpty()) {
+                parsedDate = runCatching { LocalDate.parse(trimmedDate) }.getOrNull()
+                if (parsedDate == null) {
+                    nextDateErr = "日期格式无效，请输入 YYYY-MM-DD"
+                }
+            }
+
+            if (typeIdx == 0 && trimmedDate.isEmpty()) {
+                if (trimmedWeeks.length > Item.MAX_WEEKS_LENGTH) {
+                    nextWeeksErr = "周次描述过长（最多 ${Item.MAX_WEEKS_LENGTH} 字）"
+                } else {
+                    try {
+                        Weeks.parseMask(trimmedWeeks)
+                    } catch (e: Exception) {
+                        nextWeeksErr = e.message ?: "周次格式无效，例如 1-16"
+                    }
+                }
+            }
+
+            val parsedStart = runCatching { Schedule.minute(trimmedStart) }.getOrNull()
+            if (parsedStart == null) {
+                nextStartErr = "开始时间格式无效，请输入 HH:mm"
+            } else if (parsedStart < 0 || parsedStart >= 1440) {
+                nextStartErr = "开始时间需在 00:00–23:59 内"
+            }
+
+            val parsedEnd = runCatching { Schedule.minute(trimmedEnd) }.getOrNull()
+            if (parsedEnd == null) {
+                nextEndErr = "结束时间格式无效，请输入 HH:mm"
+            } else if (parsedEnd <= 0 || parsedEnd > 1440) {
+                nextEndErr = "结束时间需在 00:01–24:00 内"
+            }
+
+            if (nextStartErr == null && nextEndErr == null && parsedStart != null && parsedEnd != null && parsedStart >= parsedEnd) {
+                nextEndErr = "结束时间必须晚于开始时间"
+            }
+
+            val parsedReminder = trimmedReminder.toIntOrNull()
+            if (parsedReminder == null || parsedReminder < -1 || parsedReminder > 1440) {
+                nextReminderErr = "提醒提前量应为 0–1440 分钟，-1 为关闭"
+            }
+
+            titleError = nextTitleErr
+            locationError = nextLocationErr
+            teacherError = nextTeacherErr
+            dateError = nextDateErr
+            weeksError = nextWeeksErr
+            startError = nextStartErr
+            endError = nextEndErr
+            reminderError = nextReminderErr
+            notesError = nextNotesErr
+
+            val hasError = listOf(
+                nextTitleErr,
+                nextLocationErr,
+                nextTeacherErr,
+                nextDateErr,
+                nextWeeksErr,
+                nextStartErr,
+                nextEndErr,
+                nextReminderErr,
+                nextNotesErr
+            ).any { it != null }
+            if (hasError) return@Button
+
             try {
                 val out = Store.JSON.fromJson(Store.JSON.toJson(initDraft), Item::class.java)
                 out.title = title
@@ -735,24 +874,18 @@ fun CourseEditorSheetContent(
                 out.teacher = teacher
                 out.notes = notes
                 out.type = if (typeIdx == 0) "COURSE" else "EVENT"
-                out.date = dateStr.trim()
-                out.day = dayIdx + 1
-                out.weeks = weeks.trim()
-                out.start = Schedule.minute(startStr.trim())
-                out.end = Schedule.minute(endStr.trim())
-                out.reminder = reminderStr.trim().toInt()
+                out.date = trimmedDate
+                out.day = parsedDate?.dayOfWeek?.value ?: (dayIdx + 1)
+                out.weeks = trimmedWeeks
+                out.start = parsedStart!!
+                out.end = parsedEnd!!
+                out.reminder = parsedReminder!!
                 out.color = colorIdx
-                if (out.type == "EVENT" && out.date.isEmpty()) {
-                    throw IllegalArgumentException("日程需要指定日期")
-                }
-                if (out.date.isNotEmpty()) {
-                    out.day = LocalDate.parse(out.date).dayOfWeek.value
-                }
                 out.sanitize()
                 out.validate()
                 onSave(out)
             } catch (e: Exception) {
-                onError(e.message ?: "请检查输入格式")
+                titleError = e.message ?: "请检查输入格式"
             }
         },
         shape = CircleShape,
@@ -782,6 +915,7 @@ fun CourseEditorSheetContent(
                 TextButton(onClick = {
                     dpState.selectedDateMillis?.let { ms ->
                         dateStr = Instant.ofEpochMilli(ms).atZone(ZoneOffset.UTC).toLocalDate().toString()
+                        dateError = null
                     }
                     showDatePicker = false
                 }) { Text("确定") }
@@ -808,7 +942,13 @@ fun CourseEditorSheetContent(
             confirmButton = {
                 TextButton(onClick = {
                     val formatted = Schedule.time(tpState.hour * 60 + tpState.minute)
-                    if (target == "start") startStr = formatted else endStr = formatted
+                    if (target == "start") {
+                        startStr = formatted
+                        startError = null
+                    } else {
+                        endStr = formatted
+                        endError = null
+                    }
                     timePickerTarget = null
                 }) { Text("确定") }
             },
@@ -952,10 +1092,11 @@ fun TermPickerSheetContent(
     currentTerm: LocalDate,
     onSave: (LocalDate) -> Unit,
     onCancel: () -> Unit,
-    onError: (String) -> Unit
+    onError: (String) -> Unit = {}
 ) {
     val cs = MaterialTheme.colorScheme
     var text by remember { mutableStateOf(currentTerm.toString()) }
+    var termError by remember { mutableStateOf<String?>(null) }
     val aligned = remember(text) {
         runCatching { Schedule.parseTermMonday(text, currentTerm.year) }.getOrNull()
     }
@@ -963,34 +1104,33 @@ fun TermPickerSheetContent(
 
     Text("设置学期首周", style = MaterialTheme.typography.headlineSmall, color = cs.onSurface)
     Spacer(Modifier.height(12.dp))
-    OutlinedTextField(
+    YIFormTextField(
         value = text,
-        onValueChange = { text = it },
-        label = { Text("开学第 1 周日期（自动对齐周一）") },
+        onValueChange = {
+            text = it
+            termError = null
+        },
+        label = "开学第 1 周日期（自动对齐周一）",
+        errorMessage = termError,
+        helperText = if (aligned != null) "当周周一：$aligned" else "请输入有效日期，例如 2026-08-31",
+        helperColor = if (aligned != null) cs.primary else cs.onSurfaceVariant,
         trailingIcon = {
             IconButton(onClick = { showCalendar = true }) {
                 Icon(painterResource(R.drawable.ic_event), "打开日历", Modifier.size(20.dp))
             }
         },
         singleLine = true,
-        shape = RoundedCornerShape(14.dp),
-        colors = yiTextFieldColors(),
         modifier = Modifier.fillMaxWidth()
-    )
-    Spacer(Modifier.height(6.dp))
-    Text(
-        text = if (aligned != null) "当周周一：$aligned" else "请输入有效日期，例如 2026-08-31",
-        fontSize = 12.5.sp,
-        fontWeight = FontWeight.SemiBold,
-        color = if (aligned != null) cs.primary else cs.error
     )
     Spacer(Modifier.height(16.dp))
     Button(
         onClick = {
             try {
-                onSave(Schedule.parseTermMonday(text.trim(), currentTerm.year))
+                val parsed = Schedule.parseTermMonday(text.trim(), currentTerm.year)
+                termError = null
+                onSave(parsed)
             } catch (e: Exception) {
-                onError(e.message ?: "日期格式无效")
+                termError = e.message ?: "请输入有效日期，例如 2026-08-31"
             }
         },
         shape = CircleShape,
@@ -1010,6 +1150,7 @@ fun TermPickerSheetContent(
                     state.selectedDateMillis?.let { ms ->
                         val picked = Instant.ofEpochMilli(ms).atZone(ZoneOffset.UTC).toLocalDate()
                         text = picked.with(DayOfWeek.MONDAY).toString()
+                        termError = null
                     }
                     showCalendar = false
                 }) { Text("确定") }
@@ -1025,13 +1166,14 @@ fun SlotsEditorSheetContent(
     initialEnds: IntArray,
     onSave: (IntArray, IntArray) -> Unit,
     onCancel: () -> Unit,
-    onError: (String) -> Unit
+    onError: (String) -> Unit = {}
 ) {
     val cs = MaterialTheme.colorScheme
     val ext = LocalYIColors.current
     val starts = remember { mutableStateListOf(*initialStarts.toTypedArray()) }
     val ends = remember { mutableStateListOf(*initialEnds.toTypedArray()) }
     var editing by remember { mutableStateOf<Pair<Int, Boolean>?>(null) } // (index, isStart)
+    var slotError by remember { mutableStateOf<Pair<Int, String>?>(null) }
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -1048,6 +1190,7 @@ fun SlotsEditorSheetContent(
                 starts[i] = Schedule.STARTS[i]
                 ends[i] = Schedule.ENDS[i]
             }
+            slotError = null
         })
     }
     Spacer(Modifier.height(8.dp))
@@ -1067,22 +1210,36 @@ fun SlotsEditorSheetContent(
         )
         SettingsGroupCard {
             for (i in from until to) {
+                val isErrorRow = slotError?.first == i
+                val startText = Schedule.time(starts[i])
+                val endText = Schedule.time(ends[i])
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .let { m -> if (isErrorRow) m.background(cs.errorContainer.copy(alpha = 0.45f)) else m }
                         .padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
                         text = "第 ${i + 1} 节",
                         fontSize = 14.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = cs.onSurface,
+                        fontWeight = if (isErrorRow) FontWeight.Bold else FontWeight.Medium,
+                        color = if (isErrorRow) cs.error else cs.onSurface,
                         modifier = Modifier.weight(1f)
                     )
-                    CompactPillButton(Schedule.time(starts[i]), false, { editing = i to true })
+                    CompactPillButton(
+                        text = startText,
+                        primary = false,
+                        onClick = { editing = i to true },
+                        contentDescription = "第 ${i + 1} 节开始时间 $startText"
+                    )
                     Text(" – ", color = cs.onSurfaceVariant, modifier = Modifier.padding(horizontal = 4.dp))
-                    CompactPillButton(Schedule.time(ends[i]), false, { editing = i to false })
+                    CompactPillButton(
+                        text = endText,
+                        primary = false,
+                        onClick = { editing = i to false },
+                        contentDescription = "第 ${i + 1} 节结束时间 $endText"
+                    )
                 }
                 if (i < to - 1) {
                     HorizontalDivider(
@@ -1095,16 +1252,44 @@ fun SlotsEditorSheetContent(
         }
     }
 
+    slotError?.let { (_, msg) ->
+        Spacer(Modifier.height(12.dp))
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = cs.errorContainer,
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics(mergeDescendants = true) {
+                    liveRegion = LiveRegionMode.Polite
+                    error(msg)
+                }
+        ) {
+            Text(
+                text = msg,
+                color = cs.onErrorContainer,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+            )
+        }
+    }
+
     Spacer(Modifier.height(16.dp))
     Button(
         onClick = {
+            val inlineErr = findSlotValidationError(starts, ends)
+            if (inlineErr != null) {
+                slotError = inlineErr
+                return@Button
+            }
             try {
                 val sArr = starts.toIntArray()
                 val eArr = ends.toIntArray()
                 Backup.validateSlots(sArr.joinToString(","), eArr.joinToString(","))
+                slotError = null
                 onSave(sArr, eArr)
             } catch (e: Exception) {
-                onError(e.message ?: "作息时间顺序无效")
+                slotError = 0 to (e.message ?: "作息时间顺序无效")
             }
         },
         shape = CircleShape,
@@ -1129,6 +1314,7 @@ fun SlotsEditorSheetContent(
                     } else {
                         ends[idx] = m
                     }
+                    slotError = null
                     editing = null
                 }) { Text("确定") }
             },
@@ -1164,27 +1350,26 @@ fun AiConfigSheetContent(
     )
     Spacer(Modifier.height(14.dp))
 
-    OutlinedTextField(
+    YIFormTextField(
         value = keyText,
         onValueChange = { keyText = it },
-        label = { Text(if (hasSavedKey) "API Key（已加密保存，留空不变）" else "DeepSeek API Key") },
+        label = if (hasSavedKey) "API Key（已加密保存，留空不变）" else "DeepSeek API Key",
         leadingIcon = { Icon(painterResource(R.drawable.ic_key), null, Modifier.size(19.dp)) },
         visualTransformation = PasswordVisualTransformation(),
         singleLine = true,
-        shape = RoundedCornerShape(14.dp),
-        colors = yiTextFieldColors(),
         modifier = Modifier.fillMaxWidth()
     )
     Spacer(Modifier.height(12.dp))
 
     SettingsGroupCard {
-        CleanSettingRow(
+        YIToggleRow(
             iconRes = R.drawable.ic_auto_awesome,
             title = "深度思考",
             subtitle = "开启更深入的冲突检测与排课规划",
-            showDivider = false,
-            onClick = { thinking = !thinking }
-        ) { Switch(checked = thinking, onCheckedChange = { thinking = it }) }
+            checked = thinking,
+            onCheckedChange = { thinking = it },
+            showDivider = false
+        )
     }
 
     Spacer(Modifier.height(18.dp))
@@ -1219,23 +1404,36 @@ fun SingleTextSheetContent(
     label: String,
     initialValue: String,
     onSave: (String) -> Unit,
-    onCancel: () -> Unit
+    onCancel: () -> Unit,
+    validator: (String) -> String? = { null }
 ) {
     var value by remember { mutableStateOf(initialValue) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
     Text(title, style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onSurface)
     Spacer(Modifier.height(12.dp))
-    OutlinedTextField(
+    YIFormTextField(
         value = value,
-        onValueChange = { value = it },
-        label = { Text(label) },
+        onValueChange = {
+            value = it
+            errorMsg = null
+        },
+        label = label,
+        errorMessage = errorMsg,
         singleLine = true,
-        shape = RoundedCornerShape(14.dp),
-        colors = yiTextFieldColors(),
         modifier = Modifier.fillMaxWidth()
     )
     Spacer(Modifier.height(16.dp))
     Button(
-        onClick = { onSave(value.trim()) },
+        onClick = {
+            val trimmed = value.trim()
+            val err = validator(trimmed)
+            if (err != null) {
+                errorMsg = err
+            } else {
+                errorMsg = null
+                onSave(trimmed)
+            }
+        },
         shape = CircleShape,
         modifier = Modifier.fillMaxWidth().height(48.dp)
     ) { Text("保存", fontWeight = FontWeight.Bold) }
@@ -1317,11 +1515,13 @@ fun PdfImportReviewSheetContent(
     onViewOriginal: () -> Unit,
     onConfirmImport: (LocalDate, List<Item>) -> Unit,
     onCancel: () -> Unit,
-    onError: (String) -> Unit
+    onError: (String) -> Unit = {}
 ) {
     val cs = MaterialTheme.colorScheme
     val ext = LocalYIColors.current
     var termStr by remember { mutableStateOf(initialTerm.toString()) }
+    var termError by remember { mutableStateOf<String?>(null) }
+    var selectionError by remember { mutableStateOf<String?>(null) }
     val checked = remember(fresh) { mutableStateListOf(*Array(fresh.size) { true }) }
 
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
@@ -1339,42 +1539,40 @@ fun PdfImportReviewSheetContent(
     Text(summary, fontSize = 13.sp, color = cs.onSurfaceVariant)
     Spacer(Modifier.height(10.dp))
 
-    OutlinedTextField(
+    YIFormTextField(
         value = termStr,
-        onValueChange = { termStr = it },
-        label = { Text("学期第 1 周日期（自动对齐周一）") },
+        onValueChange = {
+            termStr = it
+            termError = null
+        },
+        label = "学期第 1 周日期（自动对齐周一）",
+        errorMessage = termError,
         singleLine = true,
-        shape = RoundedCornerShape(14.dp),
-        colors = yiTextFieldColors(),
         modifier = Modifier.fillMaxWidth()
     )
     Spacer(Modifier.height(12.dp))
 
     SettingsGroupCard {
         fresh.forEachIndexed { idx, item ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { checked[idx] = !checked[idx] }
-                    .padding(horizontal = 10.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
+            YICheckboxRow(
+                checked = checked[idx],
+                onCheckedChange = {
+                    checked[idx] = it
+                    selectionError = null
+                }
             ) {
-                Checkbox(checked = checked[idx], onCheckedChange = { checked[idx] = it })
-                Spacer(Modifier.width(6.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(item.title, fontWeight = FontWeight.SemiBold, color = cs.onSurface)
-                    Text(
-                        text = "${YIFormat.dayName(item.day)} · ${item.weeks} · ${Schedule.time(item.start)}–${Schedule.time(item.end)}",
-                        fontSize = 12.sp,
-                        color = cs.primary
-                    )
-                    val meta = listOfNotNull(
-                        YIFormat.cleanLocation(item.location).takeIf { it.isNotEmpty() },
-                        item.teacher.takeIf { it.isNotEmpty() }
-                    ).joinToString(" · ")
-                    if (meta.isNotEmpty()) {
-                        Text(meta, fontSize = 12.sp, color = cs.onSurfaceVariant)
-                    }
+                Text(item.title, fontWeight = FontWeight.SemiBold, color = cs.onSurface)
+                Text(
+                    text = "${YIFormat.dayName(item.day)} · ${item.weeks} · ${Schedule.time(item.start)}–${Schedule.time(item.end)}",
+                    fontSize = 12.sp,
+                    color = cs.primary
+                )
+                val meta = listOfNotNull(
+                    YIFormat.cleanLocation(item.location).takeIf { it.isNotEmpty() },
+                    item.teacher.takeIf { it.isNotEmpty() }
+                ).joinToString(" · ")
+                if (meta.isNotEmpty()) {
+                    Text(meta, fontSize = 12.sp, color = cs.onSurfaceVariant)
                 }
             }
             if (idx < fresh.lastIndex) {
@@ -1387,17 +1585,46 @@ fun PdfImportReviewSheetContent(
         }
     }
 
+    selectionError?.let { msg ->
+        Spacer(Modifier.height(12.dp))
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = cs.errorContainer,
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics(mergeDescendants = true) {
+                    liveRegion = LiveRegionMode.Polite
+                    error(msg)
+                }
+        ) {
+            Text(
+                text = msg,
+                color = cs.onErrorContainer,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+            )
+        }
+    }
+
     Spacer(Modifier.height(16.dp))
     Button(
         onClick = {
-            try {
-                val first = Schedule.parseTermMonday(termStr.trim(), initialTerm.year)
-                val chosen = fresh.filterIndexed { i, _ -> checked[i] }
-                if (chosen.isEmpty()) throw IllegalArgumentException("没有选择新课程")
-                onConfirmImport(first, chosen)
+            val first = try {
+                Schedule.parseTermMonday(termStr.trim(), initialTerm.year)
             } catch (e: Exception) {
-                onError(e.message ?: "无法导入")
+                termError = e.message ?: "请输入有效日期，例如 2026-08-31"
+                null
             }
+            val chosen = fresh.filterIndexed { i, _ -> checked[i] }
+            if (chosen.isEmpty()) {
+                selectionError = "请至少选择一条要导入的课程"
+            } else {
+                selectionError = null
+            }
+            if (first == null || chosen.isEmpty()) return@Button
+            termError = null
+            onConfirmImport(first, chosen)
         },
         shape = CircleShape,
         modifier = Modifier.fillMaxWidth().height(48.dp)
@@ -1684,10 +1911,11 @@ fun PdfReaderSheetContent(uri: Uri, onClose: () -> Unit, onError: (String) -> Un
                 text = "第 ${pageIdx + 1} / $pageCount 页",
                 fontSize = 13.sp,
                 color = cs.onSurfaceVariant,
-                modifier = Modifier.semantics {
-                    liveRegion = LiveRegionMode.Polite
-                    contentDescription = pageAnnouncement
-                }
+                modifier = Modifier
+                    .liveStatus()
+                    .semantics {
+                        contentDescription = pageAnnouncement
+                    }
             )
         }
     }
@@ -1763,7 +1991,12 @@ fun PdfReaderSheetContent(uri: Uri, onClose: () -> Unit, onError: (String) -> Un
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.5.dp)
                             Spacer(Modifier.height(10.dp))
-                            Text("正在提取页面文本…", fontSize = 13.sp, color = cs.onSurfaceVariant)
+                            Text(
+                                "正在提取页面文本…",
+                                fontSize = 13.sp,
+                                color = cs.onSurfaceVariant,
+                                modifier = Modifier.liveStatus()
+                            )
                         }
                     }
                 }
