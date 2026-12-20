@@ -842,4 +842,31 @@ class StoreAndRefreshEfficiencyTest {
             }
         }
     }
+
+    @Test
+    fun storeJsonSerializationExcludesTransientWeekMaskCacheFields() {
+        val term = LocalDate.of(2026, 8, 31)
+        val item = Item().apply {
+            id = "gson-cache-test"
+            title = "高等数学"
+            location = "致明楼_501"
+            teacher = "张老师"
+            notes = "带教材"
+            day = 1
+            weeks = "1-16(单)"
+            start = 510
+            end = 605
+        }
+        val jsonBefore = Store.JSON.toJson(item)
+        assertTrue(item.on(term, term))
+        val jsonAfter = Store.JSON.toJson(item)
+
+        assertEquals("Populating transient week bitmask cache must not alter Gson JSON", jsonBefore, jsonAfter)
+        assertTrue(!jsonAfter.contains("cachedWeeks"))
+        assertTrue(!jsonAfter.contains("cachedWeekMask"))
+
+        val roundTripped = Store.JSON.fromJson(jsonAfter, Item::class.java)
+        assertTrue(roundTripped.on(term, term))
+        assertEquals(jsonBefore, Store.JSON.toJson(roundTripped))
+    }
 }

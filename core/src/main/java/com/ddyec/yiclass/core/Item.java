@@ -18,6 +18,8 @@ public final class Item {
   public int day = 1, start = 510, end = 555, color = 0, reminder = 15;
   public boolean done = false;
   public Set<String> excludedDates;
+  private transient volatile String cachedWeeks;
+  private transient int cachedWeekMask;
 
   public Item() {
     this.id = UUID.randomUUID().toString();
@@ -41,6 +43,11 @@ public final class Item {
     this.done = source.done;
     this.excludedDates =
         source.excludedDates == null ? null : new HashSet<>(source.excludedDates);
+    String srcCachedWeeks = source.cachedWeeks;
+    if (srcCachedWeeks != null && srcCachedWeeks.equals(source.weeks)) {
+      this.cachedWeekMask = source.cachedWeekMask;
+      this.cachedWeeks = srcCachedWeeks;
+    }
   }
 
   public Item copy() {
@@ -79,18 +86,31 @@ public final class Item {
     if (weeks.length() > MAX_WEEKS_LENGTH)
       throw new IllegalArgumentException("周次描述过长（最多" + MAX_WEEKS_LENGTH + "字）");
     if (!date.isEmpty()) LocalDate.parse(date);
-    else Weeks.parseMask(weeks);
+    else weekMask();
     for (String d : excludedDates) {
       if (d == null) throw new IllegalArgumentException("例外日期不能为空");
       LocalDate.parse(d);
     }
   }
 
+  int weekMask() {
+    String current = this.weeks;
+    String cached = this.cachedWeeks;
+    if (cached != null && (cached == current || cached.equals(current))) {
+      return this.cachedWeekMask;
+    }
+    int mask = Weeks.parseMask(current);
+    this.cachedWeekMask = mask;
+    this.cachedWeeks = current;
+    return mask;
+  }
+
   public boolean on(LocalDate d, LocalDate termStart) {
     if (!excludedDates.isEmpty() && excludedDates.contains(d.toString())) return false;
     if (!date.isEmpty()) return date.equals(d.toString());
     if (d.getDayOfWeek().getValue() != day) return false;
-    return Weeks.contains(weeks, Schedule.week(d, termStart));
+    int week = Schedule.week(d, termStart);
+    return week >= 1 && week <= 30 && (weekMask() & (1 << week)) != 0;
   }
 
   public String fingerprint() {

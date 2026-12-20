@@ -35,8 +35,9 @@ public final class Reminders {
     nm.createNotificationChannel(
         new NotificationChannel(CHANNEL, "上课与日程提醒", NotificationManager.IMPORTANCE_HIGH));
     Settings s = new Settings(c);
-    Instant now = Instant.now();
-    LocalDate today = now.atZone(s.zone()).toLocalDate();
+    ZonedDateTime nowZdt = ZonedDateTime.now(s.zone());
+    Instant now = nowZdt.toInstant();
+    LocalDate today = nowZdt.toLocalDate();
     Instant next = today.plusDays(1).atStartOfDay(s.zone()).toInstant();
     int[] ends = s.ends();
     int dailyCutoff = ends.length > 0 ? ends[ends.length - 1] : 1240;
@@ -46,9 +47,10 @@ public final class Reminders {
             .atZone(s.zone())
             .toInstant();
     if (cutoffToday.isAfter(now) && cutoffToday.isBefore(next)) next = cutoffToday;
+    List<List<Item>> range = Schedule.onRange(items, today, 3, s.term());
     for (int d = 0; d <= 2; d++) {
       LocalDate date = today.plusDays(d);
-      for (Item i : Schedule.on(items, date, s.term())) {
+      for (Item i : range.get(d)) {
         if (i.done) continue;
         if (i.reminder >= 0) {
           Instant at = Schedule.reminder(i, date, s.zone());
@@ -74,18 +76,24 @@ public final class Reminders {
     if (exact)
       alarm.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next.toEpochMilli(), pending);
     else alarm.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next.toEpochMilli(), pending);
-    AgendaWidget.refreshAll(c, items);
-    updateLiveCardAndShortcuts(c, s, items);
+    List<Item> todayItems = range.get(0);
+    List<Item> tomorrowItems = range.get(1);
+    AgendaWidget.refreshAll(c, items, nowZdt, todayItems, tomorrowItems);
+    updateLiveCardAndShortcuts(c, s, nowZdt, todayItems, tomorrowItems);
   }
 
-  private static void updateLiveCardAndShortcuts(Context c, Settings s, List<Item> all) {
-    ZonedDateTime zdt = ZonedDateTime.now(s.zone());
+  private static void updateLiveCardAndShortcuts(
+      Context c,
+      Settings s,
+      ZonedDateTime zdt,
+      List<Item> todaySchedule,
+      List<Item> tomorrowSchedule) {
     LocalDate today = zdt.toLocalDate();
     int nowMin = zdt.getHour() * 60 + zdt.getMinute();
     int[] ends = s.ends();
     int dailyCutoff = ends.length > 0 ? ends[ends.length - 1] : 1240;
     List<Item> todayList = new ArrayList<>();
-    for (Item item : Schedule.on(all, today, s.term())) {
+    for (Item item : todaySchedule) {
       if (!item.done) todayList.add(item);
     }
     Item active = null;
@@ -104,7 +112,7 @@ public final class Reminders {
       if (!showTomorrow) {
         displayList.addAll(upcoming);
       } else {
-        for (Item item : Schedule.on(all, targetDate, s.term())) {
+        for (Item item : tomorrowSchedule) {
           if (!item.done) displayList.add(item);
         }
       }
@@ -231,9 +239,10 @@ public final class Reminders {
     var nm = c.getSystemService(NotificationManager.class);
     LocalDate day = at.atZone(s.zone()).toLocalDate();
     var prefs = c.getSharedPreferences("delivered", 0);
-    for (int d = 0; d <= 1; d++)
-      for (Item i : Schedule.on(items, day.plusDays(d), s.term())) {
-        LocalDate date = day.plusDays(d);
+    List<List<Item>> range = Schedule.onRange(items, day, 2, s.term());
+    for (int d = 0; d <= 1; d++) {
+      LocalDate date = day.plusDays(d);
+      for (Item i : range.get(d)) {
         if (i.done
             || i.reminder < 0
             || Schedule.reminder(i, date, s.zone()).toEpochMilli() != scheduledAt) continue;
@@ -258,5 +267,6 @@ public final class Reminders {
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .build());
       }
+    }
   }
 }

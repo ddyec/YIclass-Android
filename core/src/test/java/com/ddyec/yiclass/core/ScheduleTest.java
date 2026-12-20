@@ -625,4 +625,158 @@ public class ScheduleTest {
     assertEquals(620, moved.start);
     assertEquals(715, moved.end);
   }
+
+  @Test
+  public void onRangeMatchesScheduleOnElementForElementAcrossEdgeCases() {
+    // Empty schedule returns dayCount empty lists; dayCount=0 returns empty; negative throws
+    assertTrue(Schedule.onRange(List.of(), term, 0, term).isEmpty());
+    assertThrows(IllegalArgumentException.class, () -> Schedule.onRange(List.of(), term, -1, term));
+    List<List<Item>> emptyRange = Schedule.onRange(List.of(), term, 7, term);
+    assertEquals(7, emptyRange.size());
+    for (List<Item> dayList : emptyRange) {
+      assertTrue(dayList.isEmpty());
+    }
+
+    // Build a mixed schedule: recurring courses (including parity, equal starts, excluded dates),
+    // dated EVENTs (including excluded dated event), and boundary weeks 1 and 30.
+    Item monEarly = item("1-30", 480, 525);
+    monEarly.title = "周一早八";
+    monEarly.day = 1;
+
+    Item monSameStartA = item("1-15(单)", 510, 555);
+    monSameStartA.title = "单周课A";
+    monSameStartA.day = 1;
+
+    Item monSameStartB = item("1,30", 510, 560);
+    monSameStartB.title = "首末周课B";
+    monSameStartB.day = 1;
+
+    Item wedExcluded = item("1-20", 600, 645);
+    wedExcluded.title = "周三例外课";
+    wedExcluded.day = 3;
+    wedExcluded.excludedDates.add(term.plusDays(2).toString());
+
+    Item sunCourse = item("2-30(双)", 700, 745);
+    sunCourse.title = "周日双周课";
+    sunCourse.day = 7;
+
+    Item datedEvent = item("1-20", 500, 540);
+    datedEvent.type = "EVENT";
+    datedEvent.title = "单次活动";
+    datedEvent.date = term.plusDays(2).toString();
+    datedEvent.day = 5; // intentionally different weekday than date
+
+    Item excludedDatedEvent = item("1-20", 500, 540);
+    excludedDatedEvent.type = "EVENT";
+    excludedDatedEvent.title = "已取消活动";
+    excludedDatedEvent.date = term.plusDays(2).toString();
+    excludedDatedEvent.excludedDates.add(term.plusDays(2).toString());
+
+    Item doneItem = item("1-30", 540, 585);
+    doneItem.title = "已完成日程";
+    doneItem.day = 2;
+    doneItem.done = true;
+
+    List<Item> all =
+        List.of(
+            monSameStartB,
+            monEarly,
+            monSameStartA,
+            wedExcluded,
+            sunCourse,
+            datedEvent,
+            excludedDatedEvent,
+            doneItem);
+
+    // Check boundary weeks: week 0 (term.minusWeeks(1)), week 1 (term), week 30, week 31,
+    // and multi-week range (14 days) as well as mid-week start dates (dayCount 2, 3, 7).
+    LocalDate[] starts = {
+      term.minusWeeks(1), // week 0 -> week 1
+      term, // week 1
+      term.plusDays(5), // Saturday start wrapping across Sunday -> Monday
+      term.plusWeeks(29), // week 30 -> week 31
+      term.plusWeeks(30) // week 31 (out of range)
+    };
+    int[] dayCounts = {2, 3, 7, 14};
+
+    for (LocalDate startDate : starts) {
+      for (int dayCount : dayCounts) {
+        List<List<Item>> range = Schedule.onRange(all, startDate, dayCount, term);
+        assertEquals(dayCount, range.size());
+        for (int d = 0; d < dayCount; d++) {
+          List<Item> expected = Schedule.on(all, startDate.plusDays(d), term);
+          assertEquals(
+              "Mismatch for start=" + startDate + " dayCount=" + dayCount + " d=" + d,
+              expected,
+              range.get(d));
+        }
+      }
+    }
+  }
+
+  @Test
+  public void itemWeekMaskCacheInvalidatesOnMutationAndCopiesSafely() {
+    Item i = item("1-4", 510, 555);
+    i.day = 1;
+    // Populate cache on week 1 Monday
+    assertTrue(i.on(term, term));
+    assertFalse(i.on(term.plusWeeks(4), term)); // week 5
+
+    // Mutate item.weeks to a different pattern; must immediately reflect new pattern
+    i.weeks = "5-8";
+    assertFalse(i.on(term, term)); // week 1
+    assertTrue(i.on(term.plusWeeks(4), term)); // week 5
+
+    // Copy preserves valid cache and remains isolated from subsequent mutations
+    Item copy = i.copy();
+    assertTrue(copy.on(term.plusWeeks(4), term));
+    i.weeks = "1-2";
+    assertTrue(i.on(term, term));
+    assertFalse(i.on(term.plusWeeks(4), term));
+    assertFalse(copy.on(term, term));
+    assertTrue(copy.on(term.plusWeeks(4), term));
+
+    // Mutating to an invalid week string throws and does not corrupt subsequent valid mutations
+    i.weeks = "0-99";
+    assertThrows(IllegalArgumentException.class, () -> i.on(term, term));
+    i.weeks = "2-2";
+    assertFalse(i.on(term, term));
+    assertTrue(i.on(term.plusWeeks(1), term));
+
+    // Out-of-range weeks (0 and 31) still return false without throwing even on invalid weeks
+    i.weeks = "invalid";
+    assertFalse(i.on(term.minusWeeks(1), term));
+    assertFalse(i.on(term.plusWeeks(30), term));
+  }
+
+  @Test
+  public void weeksParseMaskCacheIsBoundedAndNeverCachesInvalidInputs() {
+    int expected = Weeks.parseMask("1-15(单)");
+    assertEquals(expected, Weeks.parseMask("1-15(单)"));
+
+    // Invalid inputs must continue throwing the exact exception messages on repeated calls
+    for (int attempt = 0; attempt < 3; attempt++) {
+      IllegalArgumentException empty =
+          assertThrows(IllegalArgumentException.class, () -> Weeks.parseMask(""));
+      assertEquals("周次不能为空", empty.getMessage());
+
+      IllegalArgumentException bad =
+          assertThrows(IllegalArgumentException.class, () -> Weeks.parseMask("bad-week"));
+      assertEquals("周次格式示例：1-16、1-15(单)、2,4,6", bad.getMessage());
+
+      IllegalArgumentException outOfRange =
+          assertThrows(IllegalArgumentException.class, () -> Weeks.parseMask("1-31"));
+      assertEquals("周次必须在1–30周内", outOfRange.getMessage());
+    }
+
+    // Insert more than MAX_CACHE_SIZE distinct valid week strings and verify cache stays bounded
+    for (int k = 0; k < Weeks.MAX_CACHE_SIZE + 100; k++) {
+      String expr = (1 + (k % 15)) + "-" + (16 + (k % 15)) + "," + (1 + (k % 30)) + " ".repeat(k % 5);
+      int mask = Weeks.parseMask(expr);
+      assertTrue(mask != 0);
+    }
+    assertTrue(
+        "Expected Weeks cache size <= " + Weeks.MAX_CACHE_SIZE + ", was " + Weeks.cacheSize(),
+        Weeks.cacheSize() <= Weeks.MAX_CACHE_SIZE);
+  }
 }
