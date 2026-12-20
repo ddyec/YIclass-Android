@@ -49,9 +49,14 @@ public final class AssistantHistoryStore {
   }
 
   static volatile Runnable onLoadForTest;
+  static volatile Runnable onWriteForTest;
 
   private final Context appContext;
   private File file;
+  private Archive cachedArchive;
+  private boolean cachedFileExists = false;
+  private long cachedLastModified = Long.MIN_VALUE;
+  private long cachedLength = Long.MIN_VALUE;
   private long writeGeneration = 0L;
 
   public AssistantHistoryStore(Context context) {
@@ -65,6 +70,64 @@ public final class AssistantHistoryStore {
     return file;
   }
 
+  private boolean isCacheValid(File target) {
+    if (cachedArchive == null) return false;
+    boolean exists = target.exists();
+    if (exists != cachedFileExists) return false;
+    if (!exists) return true;
+    return target.lastModified() == cachedLastModified && target.length() == cachedLength;
+  }
+
+  private void updateCacheMeta(File target, Archive archive) {
+    this.cachedArchive = archive;
+    this.cachedFileExists = target.exists();
+    if (this.cachedFileExists) {
+      this.cachedLastModified = target.lastModified();
+      this.cachedLength = target.length();
+    } else {
+      this.cachedLastModified = Long.MIN_VALUE;
+      this.cachedLength = Long.MIN_VALUE;
+    }
+  }
+
+  private void invalidateCache() {
+    this.cachedArchive = null;
+    this.cachedFileExists = false;
+    this.cachedLastModified = Long.MIN_VALUE;
+    this.cachedLength = Long.MIN_VALUE;
+  }
+
+  private Archive ensureLoaded() {
+    File target = historyFile();
+    if (isCacheValid(target)) {
+      return cachedArchive;
+    }
+    return loadFromDisk(target);
+  }
+
+  private Archive loadFromDisk(File target) {
+    Runnable hook = onLoadForTest;
+    if (hook != null) hook.run();
+    if (!target.exists()) {
+      Archive empty = new Archive();
+      updateCacheMeta(target, empty);
+      return empty;
+    }
+    try {
+      String raw = readUtf8(target);
+      Archive parsed = JSON.fromJson(raw, Archive.class);
+      if (parsed == null) parsed = new Archive();
+      if (parsed.conversations == null) parsed.conversations = new ArrayList<>();
+      if (parsed.revisions == null) parsed.revisions = new ArrayList<>();
+      updateCacheMeta(target, parsed);
+      return parsed;
+    } catch (Exception ignored) {
+      Archive empty = new Archive();
+      updateCacheMeta(target, empty);
+      return empty;
+    }
+  }
+
   public synchronized long stamp() {
     File target = historyFile();
     if (!target.exists()) return (writeGeneration << 32) ^ -1L;
@@ -72,33 +135,20 @@ public final class AssistantHistoryStore {
   }
 
   public synchronized Archive load() {
-    Runnable hook = onLoadForTest;
-    if (hook != null) hook.run();
-    File target = historyFile();
-    if (!target.exists()) return new Archive();
-    try {
-      String raw = readUtf8(target);
-      Archive parsed = JSON.fromJson(raw, Archive.class);
-      if (parsed == null) return new Archive();
-      if (parsed.conversations == null) parsed.conversations = new ArrayList<>();
-      if (parsed.revisions == null) parsed.revisions = new ArrayList<>();
-      return parsed;
-    } catch (Exception ignored) {
-      return new Archive();
-    }
+    return copyArchive(ensureLoaded());
   }
 
-  public synchronized void saveConversation(Conversation conversation) {
+  public synchronized Archive saveConversation(Conversation conversation) {
+    Archive archive = ensureLoaded();
     if (conversation == null || conversation.messages == null || conversation.messages.isEmpty()) {
-      return;
+      return copyArchive(archive);
     }
-    Archive archive = load();
-    archive.conversations.removeIf(c -> c == null || Objects.equals(c.id, conversation.id));
     conversation.updatedAt = System.currentTimeMillis();
     if (conversation.title == null || conversation.title.trim().isEmpty()) {
       conversation.title = deriveTitle(conversation.messages);
     }
-    for (Message m : conversation.messages) {
+    Conversation stored = copyConversation(conversation);
+    for (Message m : stored.messages) {
       if (m != null
           && m.conflicts != null
           && m.conflicts.size() > com.ddyec.yiclass.core.Schedule.MAX_CONFLICTS) {
@@ -106,36 +156,107 @@ public final class AssistantHistoryStore {
             new ArrayList<>(m.conflicts.subList(0, com.ddyec.yiclass.core.Schedule.MAX_CONFLICTS));
       }
     }
-    archive.conversations.add(0, conversation);
+    archive.conversations.removeIf(c -> c == null || Objects.equals(c.id, stored.id));
+    archive.conversations.add(0, stored);
     if (archive.conversations.size() > MAX_CONVERSATIONS) {
       archive.conversations =
           new ArrayList<>(archive.conversations.subList(0, MAX_CONVERSATIONS));
     }
     write(archive);
+    return copyArchive(archive);
   }
 
-  public synchronized void deleteConversation(String id) {
-    Archive archive = load();
+  public synchronized Archive deleteConversation(String id) {
+    Archive archive = ensureLoaded();
     if (archive.conversations.removeIf(c -> c != null && Objects.equals(c.id, id))) {
       write(archive);
     }
+    return copyArchive(archive);
   }
 
-  public synchronized void recordRevision(String title, List<Item> beforeItems) {
-    Archive archive = load();
+  public synchronized Archive recordRevision(String title, List<Item> beforeItems) {
+    Archive archive = ensureLoaded();
     Revision rev = new Revision();
     rev.id = UUID.randomUUID().toString();
     rev.title = title == null || title.trim().isEmpty() ? "课表修改" : title.trim();
     rev.createdAt = System.currentTimeMillis();
-    rev.items = new ArrayList<>();
-    for (Item item : beforeItems) {
-      rev.items.add(JSON.fromJson(JSON.toJson(item), Item.class));
+    int count = beforeItems == null ? 0 : beforeItems.size();
+    rev.items = new ArrayList<>(count);
+    if (beforeItems != null) {
+      for (Item item : beforeItems) {
+        if (item != null) {
+          rev.items.add(item.copy());
+        }
+      }
     }
     archive.revisions.add(0, rev);
     if (archive.revisions.size() > MAX_REVISIONS) {
       archive.revisions = new ArrayList<>(archive.revisions.subList(0, MAX_REVISIONS));
     }
     write(archive);
+    return copyArchive(archive);
+  }
+
+  public static Archive copyArchive(Archive src) {
+    Archive out = new Archive();
+    if (src == null) return out;
+    if (src.conversations != null) {
+      out.conversations = new ArrayList<>(src.conversations.size());
+      for (Conversation c : src.conversations) {
+        if (c != null) out.conversations.add(copyConversation(c));
+      }
+    }
+    if (src.revisions != null) {
+      out.revisions = new ArrayList<>(src.revisions.size());
+      for (Revision r : src.revisions) {
+        if (r != null) out.revisions.add(copyRevision(r));
+      }
+    }
+    return out;
+  }
+
+  public static Conversation copyConversation(Conversation src) {
+    Conversation out = new Conversation();
+    if (src == null) return out;
+    out.id = src.id;
+    out.title = src.title;
+    out.updatedAt = src.updatedAt;
+    out.messages = new ArrayList<>(src.messages == null ? 0 : src.messages.size());
+    if (src.messages != null) {
+      for (Message m : src.messages) {
+        if (m != null) out.messages.add(copyMessage(m));
+      }
+    }
+    out.modelHistory =
+        src.modelHistory == null ? new ArrayList<>() : new ArrayList<>(src.modelHistory);
+    return out;
+  }
+
+  public static Message copyMessage(Message src) {
+    Message out = new Message();
+    if (src == null) return out;
+    out.role = src.role;
+    out.content = src.content;
+    out.attachmentLabel = src.attachmentLabel;
+    out.summaryLines =
+        src.summaryLines == null ? new ArrayList<>() : new ArrayList<>(src.summaryLines);
+    out.conflicts = src.conflicts == null ? new ArrayList<>() : new ArrayList<>(src.conflicts);
+    return out;
+  }
+
+  public static Revision copyRevision(Revision src) {
+    Revision out = new Revision();
+    if (src == null) return out;
+    out.id = src.id;
+    out.title = src.title;
+    out.createdAt = src.createdAt;
+    out.items = new ArrayList<>(src.items == null ? 0 : src.items.size());
+    if (src.items != null) {
+      for (Item item : src.items) {
+        if (item != null) out.items.add(item.copy());
+      }
+    }
+    return out;
   }
 
   public static String deriveTitle(List<Message> messages) {
@@ -149,6 +270,8 @@ public final class AssistantHistoryStore {
   }
 
   private void write(Archive archive) {
+    Runnable hook = onWriteForTest;
+    if (hook != null) hook.run();
     try {
       File target = historyFile();
       byte[] payload = JSON.toJson(archive).getBytes(StandardCharsets.UTF_8);
@@ -164,7 +287,9 @@ public final class AssistantHistoryStore {
         tmp.delete();
       }
       writeGeneration++;
+      updateCacheMeta(target, archive);
     } catch (Exception ignored) {
+      invalidateCache();
     }
   }
 

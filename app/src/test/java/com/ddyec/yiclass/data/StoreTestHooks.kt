@@ -13,9 +13,14 @@ object StoreTestHooks {
         AssistantHistoryStore.onLoadForTest = hook
     }
 
+    fun setOnHistoryWrite(hook: Runnable?) {
+        AssistantHistoryStore.onWriteForTest = hook
+    }
+
     fun reset() {
         Store.onSnapshotForTest = null
         Store.onRevisionForTest = null
         AssistantHistoryStore.onLoadForTest = null
+        AssistantHistoryStore.onWriteForTest = null
     }
 }
