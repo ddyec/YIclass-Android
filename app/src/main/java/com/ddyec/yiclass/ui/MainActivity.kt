@@ -66,8 +66,6 @@ import com.ddyec.yiclass.widget.AgendaLargeWidget
 import com.ddyec.yiclass.widget.AgendaMediumWidget
 import com.ddyec.yiclass.widget.AgendaWidget
 import java.io.ByteArrayOutputStream
-import java.io.File
-import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.time.DayOfWeek
@@ -116,6 +114,9 @@ class MainActivity : AppCompatActivity() {
     }
     internal lateinit var historyExecutor: ScheduledExecutorService
     internal var assistantClientFactory: () -> AssistantClient = { AssistantClient() }
+    internal var pdfReader: (android.content.Context, Uri) -> PdfTableParser.Result = { ctx, uri ->
+        PdfImporter().read(ctx, uri)
+    }
     internal lateinit var store: Store
     internal lateinit var settings: Settings
     internal lateinit var historyStore: AssistantHistoryStore
@@ -1342,11 +1343,11 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun importPdf(uri: Uri) {
+    internal fun importPdf(uri: Uri) {
         loadingMessageState = "识别课程、星期、节次和单双周…"
         worker.execute {
             try {
-                val result = PdfImporter().read(this, uri)
+                val result = pdfReader(this, uri)
                 val s = settings.starts()
                 val e = settings.ends()
                 for (item in result.items()) {
@@ -1366,7 +1367,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 runOnStorage {
                     try {
-                        val base = store.snapshot()
+                        val base = currentSnapshotOnStorage()
                         val existingFp = base.items().map { it.fingerprint() }.toSet()
                         val fresh = result.items().filter { it.fingerprint() !in existingFp }
                         postToUi {
@@ -1389,10 +1390,10 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun exportBackup(uri: Uri) {
+    internal fun exportBackup(uri: Uri) {
         runOnStorage {
             try {
-                val json = Backup.export(store.snapshot(), settings)
+                val json = Backup.export(currentSnapshotOnStorage(), settings)
                 runOnWorker {
                     try {
                         contentResolver.openOutputStream(uri, "wt")?.use { out ->
@@ -1472,11 +1473,12 @@ class MainActivity : AppCompatActivity() {
         val restoredItems = rev.items.map { it.copy() }
         runOnStorage {
             try {
-                val current = store.snapshot()
+                val current = currentSnapshotOnStorage()
                 val beforeItems = current.items().map { it.copy() }
-                store.replace(current.revision(), restoredItems)
-                writeLocalScheduleJson(restoredItems)
-                val state = readStorageState(Store.Snapshot(current.revision() + 1, ArrayList(restoredItems)))
+                val delta = computeItemDelta(current.items(), restoredItems)
+                val persisted = store.applyChanges(current.revision(), delta.upserts, delta.deleteIds)
+                val persistedNext = mergePersistedItems(current.items(), persisted, delta.deleteIds)
+                val state = readStorageState(Store.Snapshot(current.revision() + 1, persistedNext))
                 recordRevisionAsync("恢复前备份", beforeItems)
                 postToUi {
                     applyStorageState(state)
@@ -1571,14 +1573,15 @@ class MainActivity : AppCompatActivity() {
         cancelAiHandle(client, future)
     }
 
-    private fun undoLastAssistantChange() {
-        val snap = lastUndoSnapshot ?: return
+    internal fun undoLastAssistantChange() {
+        val snap = lastUndoSnapshot?.map { it.copy() } ?: return
         runOnStorage {
             try {
-                val currentRevision = store.revision()
-                store.replace(currentRevision, snap)
-                writeLocalScheduleJson(snap)
-                val state = readStorageState(Store.Snapshot(currentRevision + 1, ArrayList(snap)))
+                val current = currentSnapshotOnStorage()
+                val delta = computeItemDelta(current.items(), snap)
+                val persisted = store.applyChanges(current.revision(), delta.upserts, delta.deleteIds)
+                val persistedNext = mergePersistedItems(current.items(), persisted, delta.deleteIds)
+                val state = readStorageState(Store.Snapshot(current.revision() + 1, persistedNext))
                 postToUi {
                     lastUndoSnapshot = null
                     lastUndoMsgIdxState = -1
@@ -1636,7 +1639,7 @@ class MainActivity : AppCompatActivity() {
             }
 
             val base = try {
-                store.snapshot()
+                currentSnapshotOnStorage()
             } catch (e: Exception) {
                 postToUi {
                     if (reqId != activeRequestId) return@postToUi
@@ -1735,15 +1738,16 @@ class MainActivity : AppCompatActivity() {
                                     }
                                 ) {
                                     val beforeItems = base.items().map { it.copy() }
-                                    store.replace(base.revision(), next)
-                                    writeLocalScheduleJson(next)
-                                    val updatedState = readStorageState(Store.Snapshot(base.revision() + 1, ArrayList(next)))
+                                    val delta = computeItemDelta(base.items(), next)
+                                    val persisted = store.applyChanges(base.revision(), delta.upserts, delta.deleteIds)
+                                    val persistedNext = mergePersistedItems(base.items(), persisted, delta.deleteIds)
+                                    val updatedState = readStorageState(Store.Snapshot(base.revision() + 1, persistedNext))
                                     recordRevisionAsync(display, beforeItems)
                                     postToUi {
                                         applyStorageState(updatedState)
                                         val idx = conversationState.messages.indexOf(reply)
                                         if (idx >= 0) {
-                                            lastUndoSnapshot = beforeItems
+                                            lastUndoSnapshot = beforeItems.map { it.copy() }
                                             lastUndoMsgIdxState = idx
                                         }
                                         conversationState.modelHistory.add(
@@ -1900,18 +1904,69 @@ class MainActivity : AppCompatActivity() {
         return fallback
     }
 
-    private fun writeLocalScheduleJson(items: List<Item>) {
-        runCatching {
-            val json = Backup.export(Store.Snapshot(0, items), settings)
-            FileOutputStream(File(filesDir, "yiclass-schedule.json")).use {
-                it.write(json.toByteArray(StandardCharsets.UTF_8))
-            }
-        }
-    }
+    internal data class ItemDelta(
+        val upserts: List<Item>,
+        val deleteIds: List<String>
+    )
 
     internal companion object {
         internal const val MIN_SUPPORTED_YEAR = 1970
         internal const val MAX_SUPPORTED_YEAR = 2100
+
+        internal fun computeItemDelta(before: List<Item>, after: List<Item>): ItemDelta {
+            val beforeById = LinkedHashMap<String, Item>(before.size)
+            for (item in before) {
+                if (item.id != null) {
+                    beforeById[item.id] = item
+                }
+            }
+            val upserts = ArrayList<Item>()
+            val seenAfterIds = HashSet<String>(after.size)
+            for (item in after) {
+                val id = item.id
+                if (id == null) {
+                    upserts.add(item)
+                    continue
+                }
+                if (!seenAfterIds.add(id)) {
+                    throw IllegalArgumentException("重复课程ID")
+                }
+                val prev = beforeById[id]
+                if (prev == null || !prev.contentEquals(item)) {
+                    upserts.add(item)
+                }
+            }
+            val deleteIds = ArrayList<String>()
+            for (id in beforeById.keys) {
+                if (id !in seenAfterIds) {
+                    deleteIds.add(id)
+                }
+            }
+            return ItemDelta(upserts, deleteIds)
+        }
+
+        internal fun mergePersistedItems(
+            before: List<Item>,
+            persistedUpserts: List<Item>,
+            deleteIds: Collection<String>
+        ): ArrayList<Item> {
+            val deletedSet = if (deleteIds.isEmpty()) emptySet() else HashSet(deleteIds)
+            val persistedById = persistedUpserts.associateBy { it.id }
+            val result = ArrayList<Item>((before.size - deletedSet.size + persistedUpserts.size).coerceAtLeast(0))
+            val seen = HashSet<String>()
+            for (existing in before) {
+                if (existing.id in deletedSet) continue
+                val updated = persistedById[existing.id]
+                result.add(updated ?: existing)
+                seen.add(existing.id)
+            }
+            for (item in persistedUpserts) {
+                if (seen.add(item.id)) {
+                    result.add(item)
+                }
+            }
+            return result
+        }
 
         internal fun parseBoundedDate(raw: String?, fallback: LocalDate): LocalDate {
             if (raw.isNullOrBlank()) return fallback

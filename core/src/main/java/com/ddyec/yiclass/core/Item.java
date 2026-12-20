@@ -54,6 +54,26 @@ public final class Item {
     return new Item(this);
   }
 
+  public boolean contentEquals(Item other) {
+    if (this == other) return true;
+    if (other == null) return false;
+    return day == other.day
+        && start == other.start
+        && end == other.end
+        && color == other.color
+        && reminder == other.reminder
+        && done == other.done
+        && Objects.equals(id, other.id)
+        && Objects.equals(title, other.title)
+        && Objects.equals(location, other.location)
+        && Objects.equals(teacher, other.teacher)
+        && Objects.equals(notes, other.notes)
+        && Objects.equals(type, other.type)
+        && Objects.equals(weeks, other.weeks)
+        && Objects.equals(date, other.date)
+        && Objects.equals(excludedDates, other.excludedDates);
+  }
+
   public void sanitize() {
     if (title != null) title = PdfTableParser.cleanSymbols(title).trim();
     if (location != null) location = PdfTableParser.cleanSymbols(location).trim();
