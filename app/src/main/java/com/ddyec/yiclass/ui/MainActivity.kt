@@ -1479,7 +1479,12 @@ class MainActivity : AppCompatActivity() {
                             }
                             conversationState.messages.add(reply)
                             conversationState.modelHistory.add(AssistantClient.Turn("user", question))
-                            conversationState.modelHistory.add(AssistantClient.Turn("assistant", Store.JSON.toJson(plan)))
+                            conversationState.modelHistory.add(
+                                AssistantClient.Turn(
+                                    "assistant",
+                                    AssistantClient.formatAssistantHistorySummary(plan.message, summaryLines)
+                                )
+                            )
                             persistAssistantConversation()
                             messagesVersion++
                             if (changed) {

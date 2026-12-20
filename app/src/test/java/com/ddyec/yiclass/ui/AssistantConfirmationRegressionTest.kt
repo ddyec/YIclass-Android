@@ -56,7 +56,7 @@ class AssistantConfirmationRegressionTest {
 
     companion object {
         private lateinit var keystoreFile: File
-        private lateinit var sslContext: SSLContext
+        private var sslContext: SSLContext? = null
         private val keystorePassword = "changeit".toCharArray()
 
         @JvmStatic
@@ -82,7 +82,11 @@ class AssistantConfirmationRegressionTest {
             val out = proc.inputStream.bufferedReader().readText()
             val exitCode = proc.waitFor()
             check(exitCode == 0) { "keytool failed ($exitCode): $out" }
+            sslContext = null
+        }
 
+        private fun getOrCreateSslContext(): SSLContext {
+            sslContext?.let { return it }
             val ks = KeyStore.getInstance("PKCS12")
             FileInputStream(keystoreFile).use { ks.load(it, keystorePassword) }
             val kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm())
@@ -92,14 +96,15 @@ class AssistantConfirmationRegressionTest {
                 override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) = Unit
                 override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
             })
-            sslContext = SSLContext.getInstance("TLS").apply {
+            return SSLContext.getInstance("TLS").apply {
                 init(kmf.keyManagers, trustAll, null)
-            }
+            }.also { sslContext = it }
         }
 
         @JvmStatic
         @AfterClass
         fun deleteTestCertificate() {
+            sslContext = null
             if (::keystoreFile.isInitialized) {
                 keystoreFile.delete()
             }
@@ -128,10 +133,11 @@ class AssistantConfirmationRegressionTest {
 
         previousSocketFactory = HttpsURLConnection.getDefaultSSLSocketFactory()
         previousHostnameVerifier = HttpsURLConnection.getDefaultHostnameVerifier()
-        HttpsURLConnection.setDefaultSSLSocketFactory(sslContext.socketFactory)
+        val activeSslContext = getOrCreateSslContext()
+        HttpsURLConnection.setDefaultSSLSocketFactory(activeSslContext.socketFactory)
         HttpsURLConnection.setDefaultHostnameVerifier { _, _ -> true }
 
-        serverSocket = sslContext.serverSocketFactory
+        serverSocket = activeSslContext.serverSocketFactory
             .createServerSocket(0, 16, InetAddress.getByName("127.0.0.1")) as SSLServerSocket
         serverExecutor.execute {
             while (!serverSocket.isClosed) {
@@ -477,6 +483,63 @@ class AssistantConfirmationRegressionTest {
             scenario.onActivity { a ->
                 assertNull("Question-only reply must not show confirmation dialog", a.reviewPromptState)
                 assertTrue(a.conversationState.messages.any { it.role == "assistant" && it.content == "您周一上午 08:30 有高等数学。" })
+            }
+        }
+    }
+
+    @Test
+    fun mainActivityRecordsCompactAssistantSummaryInModelHistoryFor20OperationPlan() {
+        val ops = JsonArray()
+        for (i in 1..20) {
+            ops.add(JsonObject().apply {
+                addProperty("action", "add")
+                addProperty("id", "")
+                addProperty("scopeDate", "")
+                add("item", JsonObject().apply {
+                    addProperty("title", "新课程$i")
+                    addProperty("type", "COURSE")
+                    addProperty("day", ((i - 1) % 5) + 1)
+                    addProperty("start", 510 + ((i - 1) % 4) * 120)
+                    addProperty("end", 610 + ((i - 1) % 4) * 120)
+                    addProperty("weeks", "1-16")
+                    addProperty("date", "")
+                    addProperty("location", "博远楼_${100 + i}")
+                    addProperty("teacher", "教师$i")
+                    addProperty("notes", "")
+                    addProperty("reminder", 15)
+                    addProperty("color", 0)
+                })
+            })
+        }
+        val largePlan = JsonObject().apply {
+            addProperty("message", "已为您规划新增 20 门课程。")
+            add("operations", ops)
+        }
+        val rawPlanJson = largePlan.toString()
+        val parsedPlanBytes = Store.JSON.toJson(
+            Store.JSON.fromJson(rawPlanJson, com.ddyec.yiclass.core.Plan::class.java)
+        ).toByteArray(StandardCharsets.UTF_8).size
+        nextPlanResponse.set(rawPlanJson)
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            drainAll(scenario)
+
+            scenario.onActivity { a ->
+                a.showAssistantState = true
+                a.sendAssistantPrompt("帮我批量添加 20 门新课")
+            }
+            drainAll(scenario)
+
+            scenario.onActivity { a ->
+                val assistantTurn = a.conversationState.modelHistory.lastOrNull { it.role() == "assistant" }
+                assertNotNull("Expected assistant turn in modelHistory", assistantTurn)
+                val stored = assistantTurn!!.content()
+                val storedBytes = stored.toByteArray(StandardCharsets.UTF_8).size
+                assertTrue("Expected raw plan JSON > 5,000 bytes, got $parsedPlanBytes", parsedPlanBytes > 5_000)
+                assertTrue("Expected compact modelHistory turn < 1,000 bytes, got $storedBytes", storedBytes < 1_000)
+                assertFalse("modelHistory must not store raw Plan JSON", stored.trimStart().startsWith("{"))
+                assertTrue("Compact summary must keep plan message", stored.contains("已为您规划新增 20 门课程"))
+                assertTrue("Compact summary must mention total operations", stored.contains("共 20 项"))
             }
         }
     }
