@@ -3,17 +3,24 @@ package com.ddyec.yiclass.ui
 import android.content.Context
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -23,14 +30,20 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeUp
+import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ActivityScenario
 import com.ddyec.yiclass.core.Item
+import com.ddyec.yiclass.core.Schedule
 import com.ddyec.yiclass.data.AssistantHistoryStore
 import com.ddyec.yiclass.data.Settings
 import com.ddyec.yiclass.data.Store
 import com.ddyec.yiclass.ui.assistant.AssistantRecompositionProbe
 import com.ddyec.yiclass.ui.components.DockRecompositionProbe
+import com.ddyec.yiclass.ui.components.ScheduleCardRecompositionProbe
 import com.ddyec.yiclass.ui.components.YIFormat
+import com.ddyec.yiclass.ui.schedule.GridCardHeightTier
+import com.ddyec.yiclass.ui.schedule.WeekGridRecompositionProbe
+import com.ddyec.yiclass.ui.schedule.WeekGridStage
 import com.ddyec.yiclass.ui.theme.LocalYIColors
 import com.ddyec.yiclass.ui.theme.YIClassTheme
 import com.ddyec.yiclass.ui.theme.YIExtendedColors
@@ -47,6 +60,9 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import java.time.LocalDate
+import java.time.ZoneId
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(RobolectricTestRunner::class)
@@ -231,7 +247,7 @@ class RecompositionOptimizationTest {
                 val beforeBackdrop = backdropCompositions.get()
 
                 // Pull down on the grabber pill below dismiss threshold across multiple frames and release to spring back
-                composeRule.onRoot().performTouchInput {
+                composeRule.onNode(isDialog()).performTouchInput {
                     val startX = centerX
                     val startY = top + 28f
                     down(Offset(startX, startY))
@@ -250,7 +266,7 @@ class RecompositionOptimizationTest {
                 assertEquals("Dragging assistant sheet must not recompose ambient backdrop", 0, dragBackdropDelta)
 
                 // Pull down past dismiss threshold still closes the assistant
-                composeRule.onRoot().performTouchInput {
+                composeRule.onNode(isDialog()).performTouchInput {
                     val startX = centerX
                     val startY = top + 28f
                     down(Offset(startX, startY))
@@ -335,5 +351,292 @@ class RecompositionOptimizationTest {
 
         val afterRegex = regexField.get(YIFormat) as Regex
         assertSame("YIFormat.cleanLocation must reuse a single precompiled Regex instance", initialRegex, afterRegex)
+    }
+
+    @Test
+    fun gridCardHeightTierMatchesDiscreteThresholds() {
+        assertEquals(GridCardHeightTier.COMPACT, GridCardHeightTier.fromHeight(40.dp))
+        assertEquals(GridCardHeightTier.COMPACT, GridCardHeightTier.fromHeight(57.9.dp))
+        assertEquals(GridCardHeightTier.STANDARD, GridCardHeightTier.fromHeight(58.dp))
+        assertEquals(GridCardHeightTier.STANDARD, GridCardHeightTier.fromHeight(91.9.dp))
+        assertEquals(GridCardHeightTier.MEDIUM, GridCardHeightTier.fromHeight(92.dp))
+        assertEquals(GridCardHeightTier.MEDIUM, GridCardHeightTier.fromHeight(127.9.dp))
+        assertEquals(GridCardHeightTier.TALL, GridCardHeightTier.fromHeight(128.dp))
+
+        assertTrue(GridCardHeightTier.COMPACT.isCompact)
+        assertFalse(GridCardHeightTier.COMPACT.isMedium)
+        assertFalse(GridCardHeightTier.COMPACT.isTall)
+
+        assertFalse(GridCardHeightTier.STANDARD.isCompact)
+        assertFalse(GridCardHeightTier.STANDARD.isMedium)
+        assertFalse(GridCardHeightTier.STANDARD.isTall)
+
+        assertFalse(GridCardHeightTier.MEDIUM.isCompact)
+        assertTrue(GridCardHeightTier.MEDIUM.isMedium)
+        assertFalse(GridCardHeightTier.MEDIUM.isTall)
+
+        assertFalse(GridCardHeightTier.TALL.isCompact)
+        assertTrue(GridCardHeightTier.TALL.isMedium)
+        assertTrue(GridCardHeightTier.TALL.isTall)
+    }
+
+    @Test
+    fun togglingEveningClassesInWeekGridSkipsPerFrameGridAndCardRecompositions() {
+        val termMonday = LocalDate.of(2026, 8, 31)
+        val monday = LocalDate.of(2026, 11, 9)
+        val starts = Schedule.STARTS
+        val ends = Schedule.ENDS
+
+        // Build 28 realistic weekly items across Mon..Sun:
+        // - 2-period courses, 1-period courses, an overlapping pair on Monday periods 1-2,
+        //   and evening courses in periods 9-10.
+        val items = mutableListOf<Item>()
+        var idCounter = 1
+        fun addCourse(
+            day: Int,
+            startPeriod: Int,
+            endPeriod: Int,
+            title: String,
+            location: String = "致明楼_${100 + idCounter}"
+        ): Item {
+            val item = Item().apply {
+                id = "c-${idCounter++}"
+                type = "COURSE"
+                this.title = title
+                this.day = day
+                weeks = "1-18"
+                start = starts[startPeriod]
+                end = ends[endPeriod]
+                this.location = location
+                teacher = "教师$day"
+                color = (idCounter - 1) % 6
+            }
+            items.add(item)
+            return item
+        }
+
+        // Overlapping conflict pair on Monday periods 0..1
+        val overlapA = addCourse(day = 1, startPeriod = 0, endPeriod = 1, title = "重叠课程甲")
+        val overlapB = addCourse(day = 1, startPeriod = 0, endPeriod = 1, title = "重叠课程乙")
+        // Single 2-period course on Tuesday periods 0..1
+        val singleCourse = addCourse(day = 2, startPeriod = 0, endPeriod = 1, title = "高等数学")
+        // Fill remaining days to reach 33 visible items (29 daytime + 4 evening)
+        for (d in 1..7) {
+            if (d != 1 && d != 2) {
+                addCourse(day = d, startPeriod = 0, endPeriod = 1, title = "早课D$d")
+            }
+            addCourse(day = d, startPeriod = 2, endPeriod = 3, title = "上午课D$d")
+            addCourse(day = d, startPeriod = 4, endPeriod = 5, title = "下午课D$d")
+            addCourse(day = d, startPeriod = 6, endPeriod = 6, title = "单节选修D$d")
+            if (d <= 4) {
+                addCourse(day = d, startPeriod = 8, endPeriod = 9, title = "晚间研讨D$d")
+            }
+        }
+        assertEquals(33, items.size)
+
+        val gridContentCompositions = AtomicInteger(0)
+        val breakBandCompositions = AtomicInteger(0)
+        val cardCompositions = ConcurrentHashMap<String, AtomicInteger>()
+        val accessibleCardCompositions = ConcurrentHashMap<String, AtomicInteger>()
+        var eveningOverride by mutableStateOf<Boolean?>(false)
+        var clickedItemId: String? = null
+        var clickedDate: LocalDate? = null
+
+        try {
+            WeekGridRecompositionProbe.onGridContentComposed = { gridContentCompositions.incrementAndGet() }
+            WeekGridRecompositionProbe.onBreakBandComposed = { breakBandCompositions.incrementAndGet() }
+            WeekGridRecompositionProbe.onGridCourseCardComposed = { id ->
+                cardCompositions.computeIfAbsent(id) { AtomicInteger(0) }.incrementAndGet()
+            }
+            ScheduleCardRecompositionProbe.onAccessibleScheduleCardComposed = { id ->
+                accessibleCardCompositions.computeIfAbsent(id) { AtomicInteger(0) }.incrementAndGet()
+            }
+
+            ActivityScenario.launch(ComponentActivity::class.java).use { scenario ->
+                scenario.onActivity { activity ->
+                    activity.setContent {
+                        YIClassTheme(themeMode = 1, dynamicColor = false, accentPresetId = 0) {
+                            Box(modifier = Modifier.fillMaxSize()) {
+                                WeekGridStage(
+                                    items = items,
+                                    termMonday = termMonday,
+                                    zone = ZoneId.of("Asia/Shanghai"),
+                                    starts = starts,
+                                    ends = ends,
+                                    monday = monday,
+                                    selectedDate = monday,
+                                    eveningOverride = eveningOverride,
+                                    onSelectDate = {},
+                                    onShiftWeek = {},
+                                    onToggleEvening = { eveningOverride = it },
+                                    onOpenDetail = { item, date ->
+                                        clickedItemId = item.id
+                                        clickedDate = date
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+                composeRule.waitForIdle()
+
+                // Verify initial collapsed (8-period) layout geometry
+                val singleBefore = composeRule.onNode(hasContentDescription(singleCourse.title, substring = true))
+                    .fetchSemanticsNode().boundsInRoot
+                val overlapABefore = composeRule.onNode(hasContentDescription(overlapA.title, substring = true))
+                    .fetchSemanticsNode().boundsInRoot
+                val overlapBBefore = composeRule.onNode(hasContentDescription(overlapB.title, substring = true))
+                    .fetchSemanticsNode().boundsInRoot
+                assertTrue("Overlapping cards must sit side by side", overlapABefore.right <= overlapBBefore.left + 1f)
+                assertEquals("Overlapping cards must share top coordinate", overlapABefore.top, overlapBBefore.top, 1f)
+                assertEquals("Overlapping cards must share height", overlapABefore.height, overlapBBefore.height, 1f)
+                assertEquals("Single and overlapping 2-period cards share top", singleBefore.top, overlapABefore.top, 1f)
+
+                // Step frame-by-frame through the full spring animation when expanding evening classes
+                composeRule.mainClock.autoAdvance = false
+                try {
+                    val gridBeforeToggle = gridContentCompositions.get()
+                    val breakBeforeToggle = breakBandCompositions.get()
+
+                    // Trigger toggle (frame 0) and flush snapshot so toggle composition runs before animation frames
+                    composeRule.runOnIdle {
+                        eveningOverride = true
+                        Snapshot.sendApplyNotifications()
+                    }
+                    composeRule.mainClock.advanceTimeByFrame()
+                    if (gridContentCompositions.get() == gridBeforeToggle) {
+                        composeRule.mainClock.advanceTimeBy(16L)
+                    }
+                    composeRule.waitForIdle()
+
+                    val gridAfterToggleFrame = gridContentCompositions.get()
+                    val breakAfterToggleFrame = breakBandCompositions.get()
+                    val cardsSnapshotAfterToggle = cardCompositions.mapValues { it.value.get() }
+                    val accessibleSnapshotAfterToggle = accessibleCardCompositions.mapValues { it.value.get() }
+
+                    // Drive 45 spring animation frames (~720ms > 550ms settle time)
+                    repeat(45) {
+                        composeRule.mainClock.advanceTimeBy(16L)
+                    }
+                    composeRule.waitForIdle()
+
+                    val gridAnimDelta = gridContentCompositions.get() - gridAfterToggleFrame
+                    val breakAnimDelta = breakBandCompositions.get() - breakAfterToggleFrame
+                    val maxCardAnimDelta = cardCompositions.entries.maxOfOrNull { (id, count) ->
+                        count.get() - (cardsSnapshotAfterToggle[id] ?: 0)
+                    } ?: 0
+                    val totalCardAnimDelta = cardCompositions.entries.sumOf { (id, count) ->
+                        count.get() - (cardsSnapshotAfterToggle[id] ?: 0)
+                    }
+                    val maxAccessibleAnimDelta = accessibleCardCompositions.entries.maxOfOrNull { (id, count) ->
+                        count.get() - (accessibleSnapshotAfterToggle[id] ?: 0)
+                    } ?: 0
+
+                    println(
+                        "AFTER_METRICS_WEEK_GRID_EXPAND: toggle_grid=${gridAfterToggleFrame - gridBeforeToggle} " +
+                            "anim_grid_delta=$gridAnimDelta anim_break_delta=$breakAnimDelta " +
+                            "max_card_anim_delta=$maxCardAnimDelta total_card_anim_delta=$totalCardAnimDelta " +
+                            "max_accessible_anim_delta=$maxAccessibleAnimDelta"
+                    )
+
+                    assertEquals(
+                        "WeekGridStage grid content must perform 0 recompositions on intermediate rowH animation frames",
+                        0,
+                        gridAnimDelta
+                    )
+                    assertEquals(
+                        "BreakBand must perform 0 recompositions on intermediate rowH animation frames",
+                        0,
+                        breakAnimDelta
+                    )
+                    assertTrue(
+                        "Each GridCourseCard must recompose at most once during rowH animation (threshold crossing only), got $maxCardAnimDelta",
+                        maxCardAnimDelta <= 1
+                    )
+                    assertTrue(
+                        "Each AccessibleScheduleCard must recompose at most once during rowH animation, got $maxAccessibleAnimDelta",
+                        maxAccessibleAnimDelta <= 1
+                    )
+                    assertEquals(
+                        "WeekGridStage grid content should recompose only once for the toggle itself",
+                        1,
+                        gridAfterToggleFrame - gridBeforeToggle
+                    )
+                    assertTrue(
+                        "BreakBand should only compose newly added evening band on toggle",
+                        breakAfterToggleFrame - breakBeforeToggle <= 2
+                    )
+
+                    // Verify expanded (10-period) layout geometry shrunk smoothly and evening items appeared
+                    val singleAfterExpand = composeRule.onNode(hasContentDescription(singleCourse.title, substring = true))
+                        .fetchSemanticsNode().boundsInRoot
+                    val overlapAAfterExpand = composeRule.onNode(hasContentDescription(overlapA.title, substring = true))
+                        .fetchSemanticsNode().boundsInRoot
+                    val overlapBAfterExpand = composeRule.onNode(hasContentDescription(overlapB.title, substring = true))
+                        .fetchSemanticsNode().boundsInRoot
+
+                    assertTrue(
+                        "Expanding to 10 periods must shrink 2-period card height (${singleBefore.height} -> ${singleAfterExpand.height})",
+                        singleAfterExpand.height < singleBefore.height - 5f
+                    )
+                    assertTrue("Overlapping cards still sit side by side after expand", overlapAAfterExpand.right <= overlapBAfterExpand.left + 1f)
+                    assertEquals("Overlapping cards share top after expand", overlapAAfterExpand.top, overlapBAfterExpand.top, 1f)
+                    assertEquals("Overlapping cards share height after expand", overlapAAfterExpand.height, overlapBAfterExpand.height, 1f)
+                    composeRule.onNode(hasContentDescription("晚间研讨D1", substring = true)).assertExists()
+
+                    // Collapse evening classes back to 8 periods and verify animation recompositions + exact return coordinates
+                    val gridBeforeCollapse = gridContentCompositions.get()
+                    composeRule.runOnIdle {
+                        eveningOverride = false
+                        Snapshot.sendApplyNotifications()
+                    }
+                    composeRule.mainClock.advanceTimeByFrame()
+                    if (gridContentCompositions.get() == gridBeforeCollapse) {
+                        composeRule.mainClock.advanceTimeBy(16L)
+                    }
+                    composeRule.waitForIdle()
+
+                    val gridAfterCollapseFrame = gridContentCompositions.get()
+                    val breakAfterCollapseFrame = breakBandCompositions.get()
+                    val cardsSnapshotAfterCollapse = cardCompositions.mapValues { it.value.get() }
+
+                    repeat(45) {
+                        composeRule.mainClock.advanceTimeBy(16L)
+                    }
+                    composeRule.waitForIdle()
+
+                    val collapseGridAnimDelta = gridContentCompositions.get() - gridAfterCollapseFrame
+                    val collapseBreakAnimDelta = breakBandCompositions.get() - breakAfterCollapseFrame
+                    val collapseMaxCardAnimDelta = cardCompositions.entries.maxOfOrNull { (id, count) ->
+                        count.get() - (cardsSnapshotAfterCollapse[id] ?: 0)
+                    } ?: 0
+
+                    assertEquals("Collapse intermediate frames must trigger 0 grid recompositions", 0, collapseGridAnimDelta)
+                    assertEquals("Collapse intermediate frames must trigger 0 BreakBand recompositions", 0, collapseBreakAnimDelta)
+                    assertTrue(
+                        "Collapse intermediate frames must trigger <= 1 recomposition per card, got $collapseMaxCardAnimDelta",
+                        collapseMaxCardAnimDelta <= 1
+                    )
+
+                    val singleAfterCollapse = composeRule.onNode(hasContentDescription(singleCourse.title, substring = true))
+                        .fetchSemanticsNode().boundsInRoot
+                    assertEquals("Card top coordinate must return to original after collapse", singleBefore.top, singleAfterCollapse.top, 1.5f)
+                    assertEquals("Card height must return to original after collapse", singleBefore.height, singleAfterCollapse.height, 1.5f)
+                } finally {
+                    composeRule.mainClock.autoAdvance = true
+                }
+
+                // Verify stable click callback still delivers exact item & date
+                composeRule.onNode(hasContentDescription(singleCourse.title, substring = true)).performClick()
+                composeRule.waitForIdle()
+                assertEquals(singleCourse.id, clickedItemId)
+                assertEquals(monday.plusDays(1), clickedDate)
+            }
+        } finally {
+            WeekGridRecompositionProbe.onGridContentComposed = null
+            WeekGridRecompositionProbe.onBreakBandComposed = null
+            WeekGridRecompositionProbe.onGridCourseCardComposed = null
+            ScheduleCardRecompositionProbe.onAccessibleScheduleCardComposed = null
+        }
     }
 }

@@ -31,6 +31,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -48,6 +49,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ddyec.yiclass.R
@@ -71,6 +73,52 @@ internal object ScheduleVirtualizationProbe {
     @Volatile
     var onOverlapGroupsCalled: (() -> Unit)? = null
 }
+
+internal object WeekGridRecompositionProbe {
+    @Volatile
+    var onGridContentComposed: (() -> Unit)? = null
+
+    @Volatile
+    var onBreakBandComposed: (() -> Unit)? = null
+
+    @Volatile
+    var onGridCourseCardComposed: ((String) -> Unit)? = null
+}
+
+private val WeekSheetShape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)
+private val GridCardShape = RoundedCornerShape(11.dp)
+private val GridLocationPillShape = RoundedCornerShape(6.5.dp)
+private val CompactStatusChipShape = RoundedCornerShape(4.dp)
+private val BreakBandDashEffect = PathEffect.dashPathEffect(floatArrayOf(5f, 6f), 0f)
+private val TnumTextStyle = TextStyle(fontFeatureSettings = "tnum")
+
+internal enum class GridCardHeightTier {
+    COMPACT,
+    STANDARD,
+    MEDIUM,
+    TALL;
+
+    val isCompact: Boolean get() = this == COMPACT
+    val isMedium: Boolean get() = this == MEDIUM || this == TALL
+    val isTall: Boolean get() = this == TALL
+
+    companion object {
+        fun fromHeight(cardHeight: Dp): GridCardHeightTier = when {
+            cardHeight < 58.dp -> COMPACT
+            cardHeight >= 128.dp -> TALL
+            cardHeight >= 92.dp -> MEDIUM
+            else -> STANDARD
+        }
+    }
+}
+
+@Immutable
+internal data class GridCourseCardModel(
+    val cleanLocation: String,
+    val hasLocation: Boolean,
+    val timeRange: String,
+    val periodLabel: String
+)
 
 @Composable
 fun ScheduleScreen(
@@ -406,7 +454,7 @@ private fun rememberWeekItems(
     monday: LocalDate,
     termMonday: LocalDate
 ): List<List<Item>> = remember(items, monday, termMonday) {
-    List(7) { d -> Schedule.on(items, monday.plusDays(d.toLong()), termMonday) }
+    Schedule.onRange(items, monday, 7, termMonday)
 }
 
 @Composable
@@ -455,7 +503,6 @@ internal fun WeekGridStage(
     var dragAccum by remember { mutableFloatStateOf(0f) }
 
     // Edge-to-edge full-height timetable sheet flowing seamlessly behind the floating dock
-    val sheetShape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)
     Surface(
         modifier = Modifier
             .fillMaxSize()
@@ -471,7 +518,7 @@ internal fun WeekGridStage(
                     }
                 )
             },
-        shape = sheetShape,
+        shape = WeekSheetShape,
         color = ext.sheetSurface,
         border = BorderStroke(0.65.dp, ext.subtleDivider)
     ) {
@@ -590,12 +637,19 @@ internal fun WeekGridStage(
                 } else {
                     ((safeGridH - breakH) / 8f).coerceIn(48.dp, 82.dp)
                 }
-                val rowH by animateDpAsState(
+                val rowHState = animateDpAsState(
                     targetValue = targetRowH,
                     animationSpec = YIMotion.expressiveSpring(),
                     label = "gridRowH"
                 )
-                val totalH = totalGridHeight(count, rowH, breakH)
+                val rowHProvider: () -> Dp = remember(rowHState) { { rowHState.value } }
+                val lunchOffsetProvider: () -> Dp = remember(rowHProvider) { { rowHProvider() * 4 } }
+                val eveningOffsetProvider: () -> Dp = remember(rowHProvider, breakH) { { rowHProvider() * 8 + breakH } }
+                val axisStartLabels = remember(starts) { List(starts.size) { i -> Schedule.time(starts[i]) } }
+                val axisEndLabels = remember(ends) { List(ends.size) { i -> Schedule.time(ends[i]) } }
+                val showAxisEndTimeState = remember(rowHState) {
+                    derivedStateOf { rowHState.value >= 48.dp }
+                }
                 val scrollState = rememberScrollState()
 
                 Column(
@@ -607,8 +661,19 @@ internal fun WeekGridStage(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(end = 4.dp)
-                            .height(totalH)
+                            .layout { measurable, constraints ->
+                                val totalHPx = totalGridHeight(count, rowHProvider(), breakH).roundToPx()
+                                val clampedH = totalHPx.coerceIn(constraints.minHeight, constraints.maxHeight)
+                                val placeable = measurable.measure(
+                                    constraints.copy(minHeight = clampedH, maxHeight = clampedH)
+                                )
+                                layout(placeable.width, placeable.height) {
+                                    placeable.place(0, 0)
+                                }
+                            }
                     ) {
+                        WeekGridRecompositionProbe.onGridContentComposed?.invoke()
+
                         // 1. Custom Canvas: column tint & whisper-faint architectural hairlines
                         val baseOutline = cs.outlineVariant
                         val vLineColor = baseOutline.copy(alpha = if (ext.isDark) 0.11f else 0.14f)
@@ -641,6 +706,7 @@ internal fun WeekGridStage(
                                 )
                             }
 
+                            val rowH = rowHProvider()
                             for (i in 1 until count) {
                                 if (i == 4 || i == 8) continue
                                 val y = periodTopDp(i, rowH, breakH).toPx()
@@ -657,7 +723,7 @@ internal fun WeekGridStage(
                         if (count > 4) {
                             BreakBand(
                                 label = "午 休",
-                                topOffset = rowH * 4,
+                                topOffsetProvider = lunchOffsetProvider,
                                 height = breakH,
                                 axisW = axisW
                             )
@@ -665,7 +731,7 @@ internal fun WeekGridStage(
                         if (count > 8) {
                             BreakBand(
                                 label = "晚 间",
-                                topOffset = rowH * 8 + breakH,
+                                topOffsetProvider = eveningOffsetProvider,
                                 height = breakH,
                                 axisW = axisW
                             )
@@ -673,42 +739,15 @@ internal fun WeekGridStage(
 
                         // 3. Left period time axis (visual ruler; each course card merges its own period and time)
                         for (i in 0 until count) {
-                            val y = periodTopDp(i, rowH, breakH)
-                            Column(
-                                modifier = Modifier
-                                    .offset(y = y)
-                                    .width(axisW)
-                                    .height(rowH)
-                                    .clearAndSetSemantics { hideFromAccessibility() },
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center
-                            ) {
-                                Text(
-                                    text = "${i + 1}",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = cs.onSurface,
-                                    style = TextStyle(fontFeatureSettings = "tnum")
-                                )
-                                if (i < starts.size && i < ends.size) {
-                                    Text(
-                                        text = Schedule.time(starts[i]),
-                                        fontSize = 7.8.sp,
-                                        color = cs.onSurfaceVariant,
-                                        style = TextStyle(fontFeatureSettings = "tnum"),
-                                        lineHeight = 9.5.sp
-                                    )
-                                    if (rowH >= 48.dp) {
-                                        Text(
-                                            text = Schedule.time(ends[i]),
-                                            fontSize = 7.8.sp,
-                                            color = cs.onSurfaceVariant.copy(alpha = 0.62f),
-                                            style = TextStyle(fontFeatureSettings = "tnum"),
-                                            lineHeight = 9.5.sp
-                                        )
-                                    }
-                                }
-                            }
+                            PeriodAxisRow(
+                                periodIndex = i,
+                                startTimeLabel = axisStartLabels.getOrNull(i),
+                                endTimeLabel = axisEndLabels.getOrNull(i),
+                                showEndTimeState = showAxisEndTimeState,
+                                axisW = axisW,
+                                breakH = breakH,
+                                rowHProvider = rowHProvider
+                            )
                         }
 
                         // 4. 7 Day Columns with Editorial Course Cards
@@ -760,56 +799,116 @@ internal fun WeekGridStage(
                                         if (group.size == 1) {
                                             val item = group[0]
                                             val currentOrder = orderIdx++
-                                            val topDp = minuteToYDp(item.start, starts, ends, count, rowH, breakH)
-                                            val bottomDp = minuteToYDp(item.end, starts, ends, count, rowH, breakH)
-                                            val cardH = (bottomDp - topDp - 4.dp).coerceAtLeast(40.dp)
                                             val live = date == today && !item.done && item.start <= nowMin && nowMin < item.end
-                                            GridCourseCard(
+                                            val displayModel = rememberGridCourseCardModel(item, starts, ends)
+                                            val heightTierState = remember(
+                                                item.start,
+                                                item.end,
+                                                starts,
+                                                ends,
+                                                count,
+                                                breakH,
+                                                rowHState
+                                            ) {
+                                                derivedStateOf {
+                                                    GridCardHeightTier.fromHeight(
+                                                        cardHeightDp(
+                                                            startMin = item.start,
+                                                            endMin = item.end,
+                                                            starts = starts,
+                                                            ends = ends,
+                                                            count = count,
+                                                            rowH = rowHState.value,
+                                                            breakH = breakH
+                                                        )
+                                                    )
+                                                }
+                                            }
+                                            val onCardClick = remember(onOpenDetail, item, date) {
+                                                { onOpenDetail(item, date) }
+                                            }
+                                            GridCourseCardSlot(
                                                 item = item,
                                                 dayLabel = dayTitle,
-                                                starts = starts,
-                                                ends = ends,
+                                                displayModel = displayModel,
                                                 conflict = false,
                                                 live = live,
-                                                cardHeight = cardH,
+                                                heightTierState = heightTierState,
                                                 modifier = Modifier
-                                                    .offset(y = topDp + 2.dp)
+                                                    .scheduleCardSlotLayout(
+                                                        startMin = item.start,
+                                                        endMin = item.end,
+                                                        starts = starts,
+                                                        ends = ends,
+                                                        count = count,
+                                                        breakH = breakH,
+                                                        rowHProvider = rowHProvider
+                                                    )
                                                     .fillMaxWidth()
-                                                    .height(cardH)
                                                     .padding(horizontal = 2.dp)
                                                     .semantics { traversalIndex = currentOrder.toFloat() },
-                                                onClick = { onOpenDetail(item, date) }
+                                                onClick = onCardClick
                                             )
                                         } else {
                                             val gStart = group.minOf { it.start }
                                             val gEnd = group.maxOf { it.end }
-                                            val topDp = minuteToYDp(gStart, starts, ends, count, rowH, breakH)
-                                            val bottomDp = minuteToYDp(gEnd, starts, ends, count, rowH, breakH)
-                                            val cardH = (bottomDp - topDp - 4.dp).coerceAtLeast(40.dp)
+                                            val groupHeightTierState = remember(
+                                                gStart,
+                                                gEnd,
+                                                starts,
+                                                ends,
+                                                count,
+                                                breakH,
+                                                rowHState
+                                            ) {
+                                                derivedStateOf {
+                                                    GridCardHeightTier.fromHeight(
+                                                        cardHeightDp(
+                                                            startMin = gStart,
+                                                            endMin = gEnd,
+                                                            starts = starts,
+                                                            ends = ends,
+                                                            count = count,
+                                                            rowH = rowHState.value,
+                                                            breakH = breakH
+                                                        )
+                                                    )
+                                                }
+                                            }
                                             Row(
                                                 modifier = Modifier
-                                                    .offset(y = topDp + 2.dp)
+                                                    .scheduleCardSlotLayout(
+                                                        startMin = gStart,
+                                                        endMin = gEnd,
+                                                        starts = starts,
+                                                        ends = ends,
+                                                        count = count,
+                                                        breakH = breakH,
+                                                        rowHProvider = rowHProvider
+                                                    )
                                                     .fillMaxWidth()
-                                                    .height(cardH)
                                                     .padding(horizontal = 1.dp),
                                                 horizontalArrangement = Arrangement.spacedBy(2.dp)
                                             ) {
                                                 group.forEach { item ->
                                                     val currentOrder = orderIdx++
                                                     val live = date == today && !item.done && item.start <= nowMin && nowMin < item.end
-                                                    GridCourseCard(
+                                                    val displayModel = rememberGridCourseCardModel(item, starts, ends)
+                                                    val onCardClick = remember(onOpenDetail, item, date) {
+                                                        { onOpenDetail(item, date) }
+                                                    }
+                                                    GridCourseCardSlot(
                                                         item = item,
                                                         dayLabel = dayTitle,
-                                                        starts = starts,
-                                                        ends = ends,
+                                                        displayModel = displayModel,
                                                         conflict = true,
                                                         live = live,
-                                                        cardHeight = cardH,
+                                                        heightTierState = groupHeightTierState,
                                                         modifier = Modifier
                                                             .weight(1f)
                                                             .fillMaxHeight()
                                                             .semantics { traversalIndex = currentOrder.toFloat() },
-                                                        onClick = { onOpenDetail(item, date) }
+                                                        onClick = onCardClick
                                                     )
                                                 }
                                             }
@@ -821,10 +920,12 @@ internal fun WeekGridStage(
                                         nowMin >= starts[0] &&
                                         nowMin <= ends[(count - 1).coerceAtMost(ends.lastIndex)]
                                     ) {
-                                        val nowY = minuteToYDp(nowMin, starts, ends, count, rowH, breakH)
                                         Row(
                                             modifier = Modifier
-                                                .offset(y = (nowY - 3.dp).coerceAtLeast(0.dp))
+                                                .offset {
+                                                    val nowY = minuteToYDp(nowMin, starts, ends, count, rowHProvider(), breakH)
+                                                    IntOffset(0, (nowY - 3.dp).coerceAtLeast(0.dp).roundToPx())
+                                                }
                                                 .fillMaxWidth()
                                                 .clearAndSetSemantics { hideFromAccessibility() },
                                             verticalAlignment = Alignment.CenterVertically
@@ -900,12 +1001,68 @@ internal fun WeekGridStage(
 }
 
 @Composable
-private fun BreakBand(label: String, topOffset: Dp, height: Dp, axisW: Dp) {
+private fun PeriodAxisRow(
+    periodIndex: Int,
+    startTimeLabel: String?,
+    endTimeLabel: String?,
+    showEndTimeState: State<Boolean>,
+    axisW: Dp,
+    breakH: Dp,
+    rowHProvider: () -> Dp
+) {
+    val cs = MaterialTheme.colorScheme
+    Column(
+        modifier = Modifier
+            .layout { measurable, constraints ->
+                val rowH = rowHProvider()
+                val hPx = rowH.roundToPx().coerceIn(constraints.minHeight, constraints.maxHeight)
+                val yPx = periodTopDp(periodIndex, rowH, breakH).roundToPx()
+                val placeable = measurable.measure(constraints.copy(minHeight = hPx, maxHeight = hPx))
+                layout(placeable.width, placeable.height) {
+                    placeable.placeRelative(0, yPx)
+                }
+            }
+            .width(axisW)
+            .clearAndSetSemantics { hideFromAccessibility() },
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Text(
+            text = "${periodIndex + 1}",
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            color = cs.onSurface,
+            style = TnumTextStyle
+        )
+        if (startTimeLabel != null && endTimeLabel != null) {
+            Text(
+                text = startTimeLabel,
+                fontSize = 7.8.sp,
+                color = cs.onSurfaceVariant,
+                style = TnumTextStyle,
+                lineHeight = 9.5.sp
+            )
+            if (showEndTimeState.value) {
+                Text(
+                    text = endTimeLabel,
+                    fontSize = 7.8.sp,
+                    color = cs.onSurfaceVariant.copy(alpha = 0.62f),
+                    style = TnumTextStyle,
+                    lineHeight = 9.5.sp
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun BreakBand(label: String, topOffsetProvider: () -> Dp, height: Dp, axisW: Dp) {
+    WeekGridRecompositionProbe.onBreakBandComposed?.invoke()
     val cs = MaterialTheme.colorScheme
     val ext = LocalYIColors.current
     Box(
         modifier = Modifier
-            .offset(y = topOffset)
+            .offset { IntOffset(0, topOffsetProvider().roundToPx()) }
             .fillMaxWidth()
             .height(height)
             .background(ext.breakBandBg)
@@ -914,20 +1071,19 @@ private fun BreakBand(label: String, topOffset: Dp, height: Dp, axisW: Dp) {
         val dashColor = cs.outlineVariant.copy(alpha = if (ext.isDark) 0.22f else 0.28f)
         Canvas(modifier = Modifier.fillMaxSize().padding(start = axisW)) {
             val cy = size.height / 2f
-            val effect = PathEffect.dashPathEffect(floatArrayOf(5f, 6f), 0f)
             drawLine(
                 color = dashColor,
                 start = Offset(10f, cy),
                 end = Offset(size.width * 0.42f, cy),
                 strokeWidth = 0.75f,
-                pathEffect = effect
+                pathEffect = BreakBandDashEffect
             )
             drawLine(
                 color = dashColor,
                 start = Offset(size.width * 0.58f, cy),
                 end = Offset(size.width - 10f, cy),
                 strokeWidth = 0.75f,
-                pathEffect = effect
+                pathEffect = BreakBandDashEffect
             )
         }
         Text(
@@ -944,6 +1100,44 @@ private fun BreakBand(label: String, topOffset: Dp, height: Dp, axisW: Dp) {
 }
 
 @Composable
+private fun rememberGridCourseCardModel(
+    item: Item,
+    starts: IntArray,
+    ends: IntArray
+): GridCourseCardModel = remember(item.location, item.start, item.end, item.type, starts, ends) {
+    val loc = YIFormat.cleanLocation(item.location)
+    GridCourseCardModel(
+        cleanLocation = loc,
+        hasLocation = loc.isNotEmpty() && loc != "未排地点",
+        timeRange = "${Schedule.time(item.start)}-${Schedule.time(item.end)}",
+        periodLabel = if (item.type == "EVENT") "日程" else YIFormat.periodBadge(item.start, item.end, starts, ends)
+    )
+}
+
+@Composable
+private fun GridCourseCardSlot(
+    item: Item,
+    dayLabel: String,
+    displayModel: GridCourseCardModel,
+    conflict: Boolean,
+    live: Boolean,
+    heightTierState: State<GridCardHeightTier>,
+    modifier: Modifier,
+    onClick: () -> Unit
+) {
+    GridCourseCard(
+        item = item,
+        dayLabel = dayLabel,
+        displayModel = displayModel,
+        conflict = conflict,
+        live = live,
+        heightTier = heightTierState.value,
+        modifier = modifier,
+        onClick = onClick
+    )
+}
+
+@Composable
 internal fun GridCourseCard(
     item: Item,
     dayLabel: String,
@@ -955,28 +1149,50 @@ internal fun GridCourseCard(
     modifier: Modifier,
     onClick: () -> Unit
 ) {
+    val displayModel = rememberGridCourseCardModel(item, starts, ends)
+    GridCourseCard(
+        item = item,
+        dayLabel = dayLabel,
+        displayModel = displayModel,
+        conflict = conflict,
+        live = live,
+        heightTier = GridCardHeightTier.fromHeight(cardHeight),
+        modifier = modifier,
+        onClick = onClick
+    )
+}
+
+@Composable
+internal fun GridCourseCard(
+    item: Item,
+    dayLabel: String,
+    displayModel: GridCourseCardModel,
+    conflict: Boolean,
+    live: Boolean,
+    heightTier: GridCardHeightTier,
+    modifier: Modifier,
+    onClick: () -> Unit
+) {
+    WeekGridRecompositionProbe.onGridCourseCardComposed?.invoke(item.id)
     val cs = MaterialTheme.colorScheme
     val ext = LocalYIColors.current
-    val shape = RoundedCornerShape(11.dp)
-    val compact = cardHeight < 58.dp
-    val tall = cardHeight >= 128.dp
-    val medium = cardHeight >= 92.dp
-    val loc = YIFormat.cleanLocation(item.location)
-    val hasLoc = loc.isNotEmpty() && loc != "未排地点"
-    val timeRange = "${Schedule.time(item.start)}-${Schedule.time(item.end)}"
-    val periodLabel = if (item.type == "EVENT") "日程" else YIFormat.periodBadge(item.start, item.end, starts, ends)
+    val compact = heightTier.isCompact
+    val tall = heightTier.isTall
+    val medium = heightTier.isMedium
+    val loc = displayModel.cleanLocation
+    val hasLoc = displayModel.hasLocation
 
     AccessibleScheduleCard(
         item = item,
         dayLabel = dayLabel,
-        timeRangeLabel = timeRange,
-        periodLabel = periodLabel,
+        timeRangeLabel = displayModel.timeRange,
+        periodLabel = displayModel.periodLabel,
         live = live,
         conflict = conflict,
         onClick = onClick,
         modifier = modifier,
         pressedScale = 0.95f,
-        cardShape = shape,
+        cardShape = GridCardShape,
         borderWidth = if (live) 1.4.dp else 0.75.dp,
         liveElevation = if (live) 4.dp else 0.dp,
         cardContentPadding = PaddingValues(
@@ -1064,16 +1280,15 @@ internal fun GridCourseCard(
                 medium -> 3
                 else -> 2
             }
-            val pillShape = RoundedCornerShape(6.5.dp)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(pillShape)
+                    .clip(GridLocationPillShape)
                     .background(tone.chipBg)
                     .border(
                         width = 0.5.dp,
                         color = if (ext.isDark) Color.White.copy(alpha = 0.08f) else tone.stroke.copy(alpha = 0.45f),
-                        shape = pillShape
+                        shape = GridLocationPillShape
                     )
                     .padding(
                         horizontal = if (conflict) 2.5.dp else 4.dp,
@@ -1103,7 +1318,7 @@ private fun CompactGridStatusChip(
 ) {
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(4.dp))
+            .clip(CompactStatusChipShape)
             .background(containerColor)
             .padding(horizontal = if (narrow) 2.dp else 3.5.dp, vertical = 0.5.dp),
         contentAlignment = Alignment.Center
@@ -1910,4 +2125,39 @@ private fun minuteToYDp(
         return periodTopDp(idx - 1, rowH, breakH) + rowH
     }
     return periodTopDp(idx, rowH, breakH) + rowH * frac
+}
+
+private fun cardHeightDp(
+    startMin: Int,
+    endMin: Int,
+    starts: IntArray,
+    ends: IntArray,
+    count: Int,
+    rowH: Dp,
+    breakH: Dp
+): Dp {
+    val topDp = minuteToYDp(startMin, starts, ends, count, rowH, breakH)
+    val bottomDp = minuteToYDp(endMin, starts, ends, count, rowH, breakH)
+    return (bottomDp - topDp - 4.dp).coerceAtLeast(40.dp)
+}
+
+private fun Modifier.scheduleCardSlotLayout(
+    startMin: Int,
+    endMin: Int,
+    starts: IntArray,
+    ends: IntArray,
+    count: Int,
+    breakH: Dp,
+    rowHProvider: () -> Dp
+): Modifier = this.layout { measurable, constraints ->
+    val rowH = rowHProvider()
+    val topDp = minuteToYDp(startMin, starts, ends, count, rowH, breakH)
+    val bottomDp = minuteToYDp(endMin, starts, ends, count, rowH, breakH)
+    val cardHDp = (bottomDp - topDp - 4.dp).coerceAtLeast(40.dp)
+    val hPx = cardHDp.roundToPx().coerceIn(constraints.minHeight, constraints.maxHeight)
+    val yPx = (topDp + 2.dp).roundToPx()
+    val placeable = measurable.measure(constraints.copy(minHeight = hPx, maxHeight = hPx))
+    layout(placeable.width, placeable.height) {
+        placeable.placeRelative(0, yPx)
+    }
 }

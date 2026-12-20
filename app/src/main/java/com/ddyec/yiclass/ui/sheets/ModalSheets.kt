@@ -32,11 +32,9 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -1913,10 +1911,11 @@ fun PdfReaderSheetContent(uri: Uri, onClose: () -> Unit, onError: (String) -> Un
                 text = "第 ${pageIdx + 1} / $pageCount 页",
                 fontSize = 13.sp,
                 color = cs.onSurfaceVariant,
-                modifier = Modifier.semantics {
-                    liveRegion = LiveRegionMode.Polite
-                    contentDescription = pageAnnouncement
-                }
+                modifier = Modifier
+                    .liveStatus()
+                    .semantics {
+                        contentDescription = pageAnnouncement
+                    }
             )
         }
     }
@@ -1992,7 +1991,12 @@ fun PdfReaderSheetContent(uri: Uri, onClose: () -> Unit, onError: (String) -> Un
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.5.dp)
                             Spacer(Modifier.height(10.dp))
-                            Text("正在提取页面文本…", fontSize = 13.sp, color = cs.onSurfaceVariant)
+                            Text(
+                                "正在提取页面文本…",
+                                fontSize = 13.sp,
+                                color = cs.onSurfaceVariant,
+                                modifier = Modifier.liveStatus()
+                            )
                         }
                     }
                 }

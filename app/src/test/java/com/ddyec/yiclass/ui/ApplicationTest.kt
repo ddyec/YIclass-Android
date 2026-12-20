@@ -23,6 +23,7 @@ import android.os.SystemClock
 import android.view.View
 import android.widget.TextView
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
@@ -160,8 +161,8 @@ class ApplicationTest {
             composeRule.waitForIdle()
             composeRule.onNodeWithText("我们应该安排什么？").assertIsDisplayed()
 
-            composeRule.onRoot().performTouchInput { swipeLeft() }
-            composeRule.onRoot().performTouchInput { swipeUp() }
+            composeRule.onNode(isDialog()).performTouchInput { swipeLeft() }
+            composeRule.onNode(isDialog()).performTouchInput { swipeUp() }
             composeRule.waitForIdle()
 
             scenario.onActivity { a ->
@@ -177,7 +178,7 @@ class ApplicationTest {
             }
             composeRule.waitForIdle()
             repeat(3) {
-                composeRule.onRoot().performTouchInput { swipeUp() }
+                composeRule.onNode(isDialog()).performTouchInput { swipeUp() }
             }
             composeRule.waitForIdle()
             scenario.onActivity { a -> a.showAssistantState = false }
@@ -336,7 +337,7 @@ class ApplicationTest {
             composeRule.onNodeWithText("我们应该安排什么？").assertIsDisplayed()
             composeRule.onNodeWithText("截图").assertIsDisplayed()
             composeRule.onNodeWithText("文件").assertIsDisplayed()
-            captureActivity(scenario, 412, 915, "v3-assistant-light")
+            captureTopWindow(scenario, 412, 915, "v3-assistant-light")
 
             // 9. AI Assistant Populated Conversation + Diff Card + Undo Pill
             scenario.onActivity { a ->
@@ -351,7 +352,7 @@ class ApplicationTest {
                 a.lastUndoMsgIdxState = 1
             }
             composeRule.waitForIdle()
-            captureActivity(scenario, 412, 915, "v3-assistant-chat-light")
+            captureTopWindow(scenario, 412, 915, "v3-assistant-chat-light")
 
             // 10. Close Assistant and capture Course Detail (long lab name!) + Editor sheets
             scenario.onActivity { a ->
@@ -462,7 +463,7 @@ class ApplicationTest {
 
             scenario.onActivity { a -> a.showAssistantState = true }
             composeRule.waitForIdle()
-            captureActivity(scenario, 360, 800, "v3-assistant-dark")
+            captureTopWindow(scenario, 360, 800, "v3-assistant-dark")
         }
     }
 

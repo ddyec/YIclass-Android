@@ -8,21 +8,28 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.database.sqlite.SQLiteDatabase
+import android.net.Uri
 import android.os.Looper
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import com.ddyec.yiclass.R
+import com.ddyec.yiclass.ai.LocalDelayedHttpServer
+import com.ddyec.yiclass.ai.createLocalAssistantClient
 import com.ddyec.yiclass.core.Item
+import com.ddyec.yiclass.core.PdfTableParser
 import com.ddyec.yiclass.core.Schedule
 import com.ddyec.yiclass.reminder.ReminderReceiver
 import com.ddyec.yiclass.reminder.Reminders
+import com.ddyec.yiclass.ui.ActiveSheet
 import com.ddyec.yiclass.ui.MainActivity
 import com.ddyec.yiclass.widget.AgendaLargeWidget
 import com.ddyec.yiclass.widget.AgendaMediumWidget
 import com.ddyec.yiclass.widget.AgendaWidget
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
@@ -33,6 +40,8 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import java.io.File
+import java.io.FileOutputStream
+import java.nio.charset.StandardCharsets
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -41,6 +50,8 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+import javax.crypto.KeyGenerator
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "zh-rCN-w412dp-h915dp-mdpi")
@@ -55,12 +66,17 @@ class StoreAndRefreshEfficiencyTest {
         context.deleteDatabase("yiclass.db")
         context.getSharedPreferences("preferences", 0).edit().clear().commit()
         context.getSharedPreferences("delivered", 0).edit().clear().commit()
+        context.getSharedPreferences("secrets", 0).edit().clear().commit()
         File(context.filesDir, "assistant-history.json").delete()
+        File(context.filesDir, "yiclass-schedule.json").delete()
     }
 
     @After
     fun tearDown() {
         StoreTestHooks.reset()
+        val method = SecretStore::class.java.declaredMethods.firstOrNull { it.name == "setKeyLoaderForTest" }
+        method?.isAccessible = true
+        method?.invoke(null, null)
     }
 
     private fun drainWidgetExecutor() {
@@ -841,5 +857,408 @@ class StoreAndRefreshEfficiencyTest {
                 )
             }
         }
+    }
+
+    private fun configureTestSecretKey() {
+        val kg = KeyGenerator.getInstance("AES").apply { init(256) }
+        val testKey = kg.generateKey()
+        val loaderInterface = SecretStore::class.java.declaredClasses.first { it.simpleName == "KeyLoader" }
+        val proxyLoader = java.lang.reflect.Proxy.newProxyInstance(
+            loaderInterface.classLoader,
+            arrayOf(loaderInterface)
+        ) { _, _, _ -> testKey }
+        val setLoader = SecretStore::class.java.getDeclaredMethod("setKeyLoaderForTest", loaderInterface)
+        setLoader.isAccessible = true
+        setLoader.invoke(null, proxyLoader)
+        SecretStore(context).save("sk-test-key")
+    }
+
+    @Test
+    fun deltaComputationAndApplyChangesHandleEdgeCases() {
+        val before = buildSchedule(5)
+        Store(context).use { store ->
+            store.replace(0L, before)
+            val replaceCalls = AtomicInteger(0)
+            val writeCounts = mutableListOf<Int>()
+            StoreTestHooks.setOnReplace { replaceCalls.incrementAndGet() }
+            StoreTestHooks.setOnRowWrites { writeCounts.add(it) }
+
+            // 1. Single-field update
+            val singleFieldAfter = before.map { it.copy() }
+            singleFieldAfter[1].location = "博知楼_309"
+            val d1 = MainActivity.computeItemDelta(before, singleFieldAfter)
+            assertEquals(listOf("course-1"), d1.upserts.map { it.id })
+            assertTrue(d1.deleteIds.isEmpty())
+            val p1 = store.applyChanges(1L, d1.upserts, d1.deleteIds)
+            val state1 = MainActivity.mergePersistedItems(before, p1, d1.deleteIds)
+            assertEquals("博知楼_309", state1[1].location)
+            assertEquals(listOf(1), writeCounts)
+
+            // 2. excludedDates mutation
+            val excludedAfter = state1.map { it.copy() }
+            excludedAfter[2].excludedDates.add("2026-09-16")
+            val d2 = MainActivity.computeItemDelta(state1, excludedAfter)
+            assertEquals(listOf("course-2"), d2.upserts.map { it.id })
+            assertTrue(d2.deleteIds.isEmpty())
+            val p2 = store.applyChanges(2L, d2.upserts, d2.deleteIds)
+            val state2 = MainActivity.mergePersistedItems(state1, p2, d2.deleteIds)
+            assertTrue(state2[2].excludedDates.contains("2026-09-16"))
+            assertEquals(listOf(1, 1), writeCounts)
+
+            // 3. Stale revision rejected without mutating DB
+            try {
+                store.applyChanges(1L, d2.upserts, d2.deleteIds)
+                fail("Expected stale revision to throw")
+            } catch (e: IllegalStateException) {
+                assertEquals("课表已改变，请重新预览后保存", e.message)
+            }
+            assertEquals(3L, store.revision())
+
+            // 4. Invalid item rejected before DB transaction
+            val invalidAfter = state2.map { it.copy() }
+            invalidAfter[0].title = "◆◇"
+            val dInvalid = MainActivity.computeItemDelta(state2, invalidAfter)
+            assertEquals(listOf("course-0"), dInvalid.upserts.map { it.id })
+            try {
+                store.applyChanges(3L, dInvalid.upserts, dInvalid.deleteIds)
+                fail("Expected invalid item to throw")
+            } catch (_: IllegalArgumentException) {
+            }
+            assertEquals(3L, store.revision())
+
+            // 5. Duplicate ID in after is rejected before DB transaction
+            val dupAfter = listOf(state2[0].copy(), state2[0].copy())
+            try {
+                MainActivity.computeItemDelta(state2, dupAfter)
+                fail("Expected duplicate ID to throw")
+            } catch (e: IllegalArgumentException) {
+                assertEquals("重复课程ID", e.message)
+            }
+
+            // 6. Destructive clear to empty list deletes all rows in one transaction
+            val dClear = MainActivity.computeItemDelta(state2, emptyList())
+            assertTrue(dClear.upserts.isEmpty())
+            assertEquals(listOf("course-0", "course-1", "course-2", "course-3", "course-4"), dClear.deleteIds)
+            val pClear = store.applyChanges(3L, dClear.upserts, dClear.deleteIds)
+            val stateClear = MainActivity.mergePersistedItems(state2, pClear, dClear.deleteIds)
+            assertTrue(stateClear.isEmpty())
+            assertTrue(store.snapshot().items().isEmpty())
+            assertEquals(4L, store.revision())
+            assertEquals(listOf(1, 1, 5), writeCounts)
+            assertEquals("Delta applyChanges must never call Store.replace()", 0, replaceCalls.get())
+        }
+    }
+
+    @Test
+    fun aiApplyUndoRevisionRestoreAndWarmReadsAvoidReplaceSnapshotAndLocalJson() {
+        val settings = Settings(context)
+        settings.put("term", "2026-08-31")
+        settings.put("endpoint", "https://api.deepseek.com")
+        configureTestSecretKey()
+
+        val initial = buildSchedule(25)
+        Store(context).use { it.replace(0L, initial) }
+        val localScheduleJson = File(context.filesDir, "yiclass-schedule.json")
+        assertFalse(localScheduleJson.exists())
+
+        val nextResponse = AtomicReference("")
+        LocalDelayedHttpServer { _ -> nextResponse.get() }.use { server ->
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                fun drainAll() {
+                    repeat(4) {
+                        val storageLatch = CountDownLatch(1)
+                        val historyLatch = CountDownLatch(1)
+                        val workerLatch = CountDownLatch(1)
+                        val aiLatch = CountDownLatch(1)
+                        scenario.onActivity { a ->
+                            a.storageExecutor.execute { storageLatch.countDown() }
+                            a.historyExecutor.execute { historyLatch.countDown() }
+                            a.worker.execute { workerLatch.countDown() }
+                            a.aiExecutor.execute { aiLatch.countDown() }
+                        }
+                        assertTrue("storageExecutor timed out", storageLatch.await(5, TimeUnit.SECONDS))
+                        assertTrue("historyExecutor timed out", historyLatch.await(5, TimeUnit.SECONDS))
+                        assertTrue("worker timed out", workerLatch.await(5, TimeUnit.SECONDS))
+                        assertTrue("aiExecutor timed out", aiLatch.await(5, TimeUnit.SECONDS))
+                        Shadows.shadowOf(Looper.getMainLooper()).idle()
+                    }
+                }
+
+                fun waitForReviewAndConfirm() {
+                    val deadline = System.currentTimeMillis() + 5000
+                    while (System.currentTimeMillis() < deadline) {
+                        drainAll()
+                        var ready = false
+                        scenario.onActivity { a ->
+                            ready = !a.assistantBusyState && (a.reviewPromptState != null || a.errorMessageState != null)
+                        }
+                        if (ready) break
+                        Thread.sleep(20)
+                    }
+                    scenario.onActivity { a ->
+                        val prompt = a.reviewPromptState
+                        assertNotNull("Expected review prompt (error=${a.errorMessageState})", prompt)
+                        a.reviewPromptState = null
+                        prompt!!.onConfirm()
+                    }
+                    drainAll()
+                }
+
+                // Warm initial cache
+                drainAll()
+
+                val snapshotCalls = AtomicInteger(0)
+                val replaceCalls = AtomicInteger(0)
+                val writeCounts = mutableListOf<Int>()
+                StoreTestHooks.setOnSnapshot { snapshotCalls.incrementAndGet() }
+                StoreTestHooks.setOnReplace { replaceCalls.incrementAndGet() }
+                StoreTestHooks.setOnRowWrites { writeCounts.add(it) }
+
+                // 1. Warm AI plan apply: update 1 item + add 1 item => K=2 row writes, 0 replace, 0 snapshot, no JSON file
+                nextResponse.set(
+                    """
+                    {"choices":[{"message":{"content":"{\"message\":\"已调整课程并新增一门选修课。\",\"operations\":[{\"action\":\"update\",\"id\":\"course-0\",\"scopeDate\":\"\",\"item\":{\"title\":\"高等数学(AI修订)\",\"type\":\"COURSE\",\"day\":1,\"start\":510,\"end\":610,\"weeks\":\"1-18周\",\"date\":\"\",\"location\":\"致明楼_101\",\"teacher\":\"教师0\",\"notes\":\"\",\"reminder\":15,\"color\":0}},{\"action\":\"add\",\"id\":\"\",\"scopeDate\":\"\",\"item\":{\"title\":\"线性代数AI\",\"type\":\"COURSE\",\"day\":2,\"start\":630,\"end\":730,\"weeks\":\"1-16\",\"date\":\"\",\"location\":\"博远楼_301\",\"teacher\":\"孙老师\",\"notes\":\"\",\"reminder\":15,\"color\":2}}]}"}}]}
+                    """.trimIndent()
+                )
+                scenario.onActivity { a ->
+                    a.assistantClientFactory = { createLocalAssistantClient(server.port) }
+                    a.conversationState = AssistantHistoryStore.Conversation()
+                    a.sendAssistantPrompt("帮我修改高数0并加一节线性代数AI")
+                }
+                waitForReviewAndConfirm()
+
+                scenario.onActivity { a ->
+                    assertEquals(26, a.itemsState.size)
+                    assertEquals("高等数学(AI修订)", a.itemsState.first { it.id == "course-0" }.title)
+                    assertTrue(a.itemsState.any { it.title == "线性代数AI" })
+                    assertEquals(2L, a.snapshot.revision())
+                }
+                assertEquals("Warm AI apply must run 0 Store.snapshot()", 0, snapshotCalls.get())
+                assertEquals("Warm AI apply must run 0 Store.replace()", 0, replaceCalls.get())
+                assertEquals("AI apply with 1 update + 1 add must write 2 rows", listOf(2), writeCounts)
+                assertFalse("AI apply must not create yiclass-schedule.json", localScheduleJson.exists())
+
+                // 2. Warm AI undo: deletes 1 added item + restores 1 modified item => K=2 row writes, 0 replace, 0 snapshot
+                scenario.onActivity { a -> a.undoLastAssistantChange() }
+                drainAll()
+                scenario.onActivity { a ->
+                    assertEquals(25, a.itemsState.size)
+                    assertEquals("高等数学 0", a.itemsState.first { it.id == "course-0" }.title)
+                    assertTrue(a.itemsState.none { it.title == "线性代数AI" })
+                    assertEquals(3L, a.snapshot.revision())
+                }
+                assertEquals("Warm AI undo must run 0 Store.snapshot()", 0, snapshotCalls.get())
+                assertEquals("Warm AI undo must run 0 Store.replace()", 0, replaceCalls.get())
+                assertEquals("AI undo reverting 1 add + 1 update must write 2 rows", listOf(2, 2), writeCounts)
+                assertFalse("AI undo must not create yiclass-schedule.json", localScheduleJson.exists())
+
+                // 3. Warm revision restore: target modifies 1 item and removes 1 item => K=2 row writes
+                val revItems = initial.dropLast(1).map { it.copy() }
+                revItems[3].location = "敏行楼_502"
+                val rev = AssistantHistoryStore.Revision().apply {
+                    title = "历史快照"
+                    items = ArrayList(revItems)
+                }
+                scenario.onActivity { a -> a.restoreAssistantRevision(rev) }
+                drainAll()
+                scenario.onActivity { a ->
+                    assertEquals(24, a.itemsState.size)
+                    assertEquals("敏行楼_502", a.itemsState.first { it.id == "course-3" }.location)
+                    assertTrue(a.itemsState.none { it.id == "course-24" })
+                    assertEquals(4L, a.snapshot.revision())
+                }
+                assertEquals("Warm revision restore must run 0 Store.snapshot()", 0, snapshotCalls.get())
+                assertEquals("Warm revision restore must run 0 Store.replace()", 0, replaceCalls.get())
+                assertEquals("Revision restore with 1 update + 1 delete must write 2 rows", listOf(2, 2, 2), writeCounts)
+                assertFalse("Revision restore must not create yiclass-schedule.json", localScheduleJson.exists())
+
+                // 4. Warm exportBackup executes 0 Store.snapshot() calls
+                val backupFile = File(context.cacheDir, "warm-export-backup.json")
+                backupFile.delete()
+                scenario.onActivity { a -> a.exportBackup(Uri.fromFile(backupFile)) }
+                drainAll()
+                assertTrue("Expected exported backup file to exist", backupFile.exists())
+                val decoded = Backup.decode(backupFile.readText(StandardCharsets.UTF_8))
+                assertEquals(24, decoded.items().size)
+                assertEquals("Warm exportBackup must run 0 Store.snapshot()", 0, snapshotCalls.get())
+                backupFile.delete()
+
+                // 5. Warm importPdf executes 0 Store.snapshot() calls and deduplicates against cachedSnapshot
+                val dupCourse = initial[0].copy()
+                val newPdfCourse = Item().apply {
+                    id = "pdf-new-1"
+                    title = "概率论与数理统计"
+                    day = 4
+                    weeks = "1-16"
+                    start = 510
+                    end = 610
+                    location = "博知楼_204"
+                    teacher = "李老师"
+                }
+                val dummyPdfUri = Uri.parse("content://test/schedule.pdf")
+                val activityRef = AtomicReference<MainActivity>()
+                scenario.onActivity { a ->
+                    activityRef.set(a)
+                    a.pdfReader = { _, _ ->
+                        PdfTableParser.Result(
+                            listOf(dupCourse.copy(), newPdfCourse.copy()),
+                            emptyList()
+                        )
+                    }
+                    a.importPdf(dummyPdfUri)
+                }
+                val activity = activityRef.get()
+                val pdfWorkerLatch = CountDownLatch(1)
+                activity.worker.execute { pdfWorkerLatch.countDown() }
+                assertTrue("worker timed out", pdfWorkerLatch.await(5, TimeUnit.SECONDS))
+                val pdfStorageLatch = CountDownLatch(1)
+                activity.storageExecutor.execute { pdfStorageLatch.countDown() }
+                assertTrue("storageExecutor timed out", pdfStorageLatch.await(5, TimeUnit.SECONDS))
+                val looper = Shadows.shadowOf(Looper.getMainLooper())
+                val deadline = System.currentTimeMillis() + 3000
+                while (activity.activeSheetState !is ActiveSheet.PdfReview &&
+                    activity.errorMessageState == null &&
+                    System.currentTimeMillis() < deadline
+                ) {
+                    looper.runOneTask()
+                }
+                assertNull("Expected no PDF import error", activity.errorMessageState)
+                val sheet = activity.activeSheetState as? ActiveSheet.PdfReview
+                assertNotNull("Expected PdfReview sheet", sheet)
+                assertEquals(listOf("概率论与数理统计"), sheet!!.fresh.map { it.title })
+                activity.activeSheetState = ActiveSheet.None
+                looper.idle()
+                assertEquals("Warm importPdf must run 0 Store.snapshot()", 0, snapshotCalls.get())
+
+                // 6. Warm destructive clear via AI plan apply deletes all 24 rows in one applyChanges transaction
+                nextResponse.set(
+                    """
+                    {"choices":[{"message":{"content":"{\"message\":\"已清空全部课表。\",\"items\":[]}"}}]}
+                    """.trimIndent()
+                )
+                scenario.onActivity { a ->
+                    a.conversationState = AssistantHistoryStore.Conversation()
+                    a.sendAssistantPrompt("清空全部课表")
+                }
+                waitForReviewAndConfirm()
+                scenario.onActivity { a ->
+                    assertTrue("Expected empty items after destructive clear", a.itemsState.isEmpty())
+                    assertEquals(5L, a.snapshot.revision())
+                }
+                assertEquals("Warm destructive clear must run 0 Store.snapshot()", 0, snapshotCalls.get())
+                assertEquals("Warm destructive clear must run 0 Store.replace()", 0, replaceCalls.get())
+                assertEquals("Destructive clear must delete all 24 rows via applyChanges", listOf(2, 2, 2, 24), writeCounts)
+                assertFalse("Destructive clear must not create yiclass-schedule.json", localScheduleJson.exists())
+            }
+        }
+    }
+
+    @Test
+    fun benchmarkAiDeltaApplyChangesVsReplaceAndLocalJsonOn40And200Items() {
+        val settings = Settings(context)
+        settings.put("term", "2026-08-31")
+        val localJson = File(context.filesDir, "yiclass-schedule.json")
+
+        for (size in listOf(40, 200)) {
+            context.deleteDatabase("yiclass.db")
+            localJson.delete()
+            val baseSchedule = buildSchedule(size)
+            val iterations = 15
+
+            Store(context).use { store ->
+                var rev = 0L
+                store.replace(rev++, baseSchedule)
+
+                val editedSchedule = baseSchedule.map { it.copy() }.toMutableList()
+                editedSchedule[size / 2].title = "高等数学(AI调整)"
+                editedSchedule.add(
+                    Item().apply {
+                        id = "ai-added-$size"
+                        title = "AI新增课程"
+                        day = 6
+                        weeks = "1-16"
+                        start = 600
+                        end = 700
+                    }
+                )
+
+                fun legacyAiPath(expectedRev: Long, target: List<Item>) {
+                    store.replace(expectedRev, target)
+                    val json = Backup.export(Store.Snapshot(0, target), settings)
+                    FileOutputStream(localJson).use {
+                        it.write(json.toByteArray(StandardCharsets.UTF_8))
+                    }
+                }
+
+                fun deltaAiPath(expectedRev: Long, before: List<Item>, target: List<Item>) {
+                    val delta = MainActivity.computeItemDelta(before, target)
+                    val persisted = store.applyChanges(expectedRev, delta.upserts, delta.deleteIds)
+                    MainActivity.mergePersistedItems(before, persisted, delta.deleteIds)
+                }
+
+                // Warm up
+                repeat(3) {
+                    legacyAiPath(rev++, editedSchedule)
+                    deltaAiPath(rev++, editedSchedule, baseSchedule)
+                }
+
+                val legacyTimes = LongArray(iterations)
+                val deltaTimes = LongArray(iterations)
+
+                for (i in 0 until iterations) {
+                    val t0 = System.nanoTime()
+                    legacyAiPath(rev++, editedSchedule)
+                    legacyTimes[i] = System.nanoTime() - t0
+
+                    val t1 = System.nanoTime()
+                    deltaAiPath(rev++, editedSchedule, baseSchedule)
+                    deltaTimes[i] = System.nanoTime() - t1
+                }
+
+                val legacyMed = medianMs(legacyTimes)
+                val deltaMed = medianMs(deltaTimes)
+                println(
+                    String.format(
+                        "BENCHMARK AI Delta(%d items, K=2, %d iters): replace+localJson median=%.3f ms, delta+applyChanges median=%.3f ms",
+                        size,
+                        iterations,
+                        legacyMed,
+                        deltaMed
+                    )
+                )
+                assertTrue(
+                    "Expected delta+applyChanges ($deltaMed ms) to be faster than replace+localJson ($legacyMed ms) for $size items",
+                    deltaMed < legacyMed
+                )
+            }
+            localJson.delete()
+        }
+    }
+
+    @Test
+    fun storeJsonSerializationExcludesTransientWeekMaskCacheFields() {
+        val term = LocalDate.of(2026, 8, 31)
+        val item = Item().apply {
+            id = "gson-cache-test"
+            title = "高等数学"
+            location = "致明楼_501"
+            teacher = "张老师"
+            notes = "带教材"
+            day = 1
+            weeks = "1-16(单)"
+            start = 510
+            end = 605
+        }
+        val jsonBefore = Store.JSON.toJson(item)
+        assertTrue(item.on(term, term))
+        val jsonAfter = Store.JSON.toJson(item)
+
+        assertEquals("Populating transient week bitmask cache must not alter Gson JSON", jsonBefore, jsonAfter)
+        assertTrue(!jsonAfter.contains("cachedWeeks"))
+        assertTrue(!jsonAfter.contains("cachedWeekMask"))
+
+        val roundTripped = Store.JSON.fromJson(jsonAfter, Item::class.java)
+        assertTrue(roundTripped.on(term, term))
+        assertEquals(jsonBefore, Store.JSON.toJson(roundTripped))
     }
 }
