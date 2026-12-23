@@ -431,6 +431,13 @@ class AssistantHistoryCacheAndIsolationTest {
                     if (ready) break
                     Thread.sleep(20)
                 }
+                // Flush the reply persistence from sendAssistantPrompt() before confirming the review
+                // so the test deterministically verifies coalescing of review apply + assistant close
+                // without racing the 350ms debounce timer across the HTTP/polling phase.
+                scenario.onActivity { a -> a.flushHistoryAsync() }
+                drainActivity(scenario)
+                assertEquals("AI prompt must trigger 0 disk loads", 0, loadCount.get())
+                writeCount.set(0)
                 scenario.onActivity { a ->
                     val prompt = a.reviewPromptState
                     assertNotNull("Expected AI review prompt (error=${a.errorMessageState})", prompt)
