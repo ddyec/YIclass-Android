@@ -56,7 +56,7 @@ class AssistantConfirmationRegressionTest {
 
     companion object {
         private lateinit var keystoreFile: File
-        private lateinit var sslContext: SSLContext
+        private var cachedSslContext: SSLContext? = null
         private val keystorePassword = "changeit".toCharArray()
 
         @JvmStatic
@@ -82,7 +82,10 @@ class AssistantConfirmationRegressionTest {
             val out = proc.inputStream.bufferedReader().readText()
             val exitCode = proc.waitFor()
             check(exitCode == 0) { "keytool failed ($exitCode): $out" }
+        }
 
+        private fun getOrCreateSslContext(): SSLContext {
+            cachedSslContext?.let { return it }
             val ks = KeyStore.getInstance("PKCS12")
             FileInputStream(keystoreFile).use { ks.load(it, keystorePassword) }
             val kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm())
@@ -92,14 +95,15 @@ class AssistantConfirmationRegressionTest {
                 override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) = Unit
                 override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
             })
-            sslContext = SSLContext.getInstance("TLS").apply {
+            return SSLContext.getInstance("TLS").apply {
                 init(kmf.keyManagers, trustAll, null)
-            }
+            }.also { cachedSslContext = it }
         }
 
         @JvmStatic
         @AfterClass
         fun deleteTestCertificate() {
+            cachedSslContext = null
             if (::keystoreFile.isInitialized) {
                 keystoreFile.delete()
             }
@@ -126,6 +130,7 @@ class AssistantConfirmationRegressionTest {
         File(context.filesDir, "assistant-history.json").delete()
         File(context.filesDir, "yiclass-schedule.json").delete()
 
+        val sslContext = getOrCreateSslContext()
         previousSocketFactory = HttpsURLConnection.getDefaultSSLSocketFactory()
         previousHostnameVerifier = HttpsURLConnection.getDefaultHostnameVerifier()
         HttpsURLConnection.setDefaultSSLSocketFactory(sslContext.socketFactory)
@@ -214,8 +219,12 @@ class AssistantConfirmationRegressionTest {
             runCatching { serverSocket.close() }
         }
         serverExecutor.shutdownNow()
-        HttpsURLConnection.setDefaultSSLSocketFactory(previousSocketFactory)
-        HttpsURLConnection.setDefaultHostnameVerifier(previousHostnameVerifier)
+        if (::previousSocketFactory.isInitialized) {
+            HttpsURLConnection.setDefaultSSLSocketFactory(previousSocketFactory)
+        }
+        if (::previousHostnameVerifier.isInitialized) {
+            HttpsURLConnection.setDefaultHostnameVerifier(previousHostnameVerifier)
+        }
         val method = SecretStore::class.java.declaredMethods.firstOrNull { it.name == "setKeyLoaderForTest" }
         method?.isAccessible = true
         method?.invoke(null, null)
