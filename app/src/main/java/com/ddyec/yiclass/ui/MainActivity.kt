@@ -1402,11 +1402,11 @@ class MainActivity : AppCompatActivity() {
     internal fun exportBackup(uri: Uri) {
         runOnStorage {
             try {
-                val json = Backup.export(currentSnapshotOnStorage(), settings)
+                val snapshot = currentSnapshotOnStorage()
                 runOnWorker {
                     try {
                         contentResolver.openOutputStream(uri, "wt")?.use { out ->
-                            out.write(json.toByteArray(StandardCharsets.UTF_8))
+                            Backup.export(snapshot, settings, out)
                         } ?: throw IOException("无法写入所选文件")
                         postToUi { showToast("备份已导出，不包含 API Key") }
                     } catch (e: Exception) {
