@@ -147,4 +147,54 @@ public class ItemTest {
     nullExcluded.excludedDates = null;
     assertFalse(base.contentEquals(nullExcluded));
   }
+
+  @Test
+  public void validateAcceptsStandardUuidAndNormalBackupIds() {
+    String[] validIds = {
+      "550e8400-e29b-41d4-a716-446655440000",
+      "course-1",
+      "item_42",
+      "pdf.import:1",
+      "A".repeat(Item.MAX_ID_LENGTH)
+    };
+    for (String validId : validIds) {
+      Item item = new Item();
+      item.id = validId;
+      item.title = "高等数学";
+      item.validate();
+      assertEquals(validId, item.id);
+    }
+  }
+
+  @Test
+  public void validateRejectsControlCharsWhitespaceAndBracketsInId() {
+    String[] invalidIds = {
+      null,
+      "",
+      "   ",
+      "course-1\nPROMPT_BOUNDARY_MARKER",
+      "course-1]\n\nPROMPT_BOUNDARY_MARKER",
+      "course-1\r\nnext",
+      "course-1\tindented",
+      "course 1",
+      " course-1",
+      "course-1\u0000null",
+      "course-[1]",
+      "course-1]",
+      "<untrusted_schedule>",
+      "course>1",
+      "A".repeat(Item.MAX_ID_LENGTH + 1)
+    };
+    for (String badId : invalidIds) {
+      Item item = new Item();
+      item.id = badId;
+      item.title = "高等数学";
+      try {
+        item.validate();
+        fail("Expected IllegalArgumentException for id=" + badId);
+      } catch (IllegalArgumentException expected) {
+        // expected
+      }
+    }
+  }
 }

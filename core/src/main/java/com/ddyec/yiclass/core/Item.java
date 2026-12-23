@@ -81,9 +81,25 @@ public final class Item {
     if (notes != null) notes = PdfTableParser.cleanSymbols(notes).trim();
   }
 
+  public static boolean isValidId(String id) {
+    if (id == null || id.isEmpty() || id.length() > MAX_ID_LENGTH) return false;
+    for (int i = 0; i < id.length(); i++) {
+      char c = id.charAt(i);
+      if (Character.isISOControl(c)
+          || Character.isWhitespace(c)
+          || c == '['
+          || c == ']'
+          || c == '<'
+          || c == '>') {
+        return false;
+      }
+    }
+    return true;
+  }
+
   public void validate() {
     sanitize();
-    if (id == null || id.trim().isEmpty() || id.length() > MAX_ID_LENGTH)
+    if (!isValidId(id))
       throw new IllegalArgumentException("课程 ID 无效或过长（最多" + MAX_ID_LENGTH + "字）");
     if (title == null || title.isEmpty() || title.length() > MAX_TITLE_LENGTH)
       throw new IllegalArgumentException("请填写课程或日程名称（最多" + MAX_TITLE_LENGTH + "字）");
