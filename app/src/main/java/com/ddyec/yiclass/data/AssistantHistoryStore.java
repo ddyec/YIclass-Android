@@ -60,6 +60,7 @@ public final class AssistantHistoryStore {
   private final Context appContext;
   private final ScheduledExecutorService flushScheduler;
   private final long flushDebounceMs;
+  private final Object ioLock = new Object();
   private File file;
   private Archive cachedArchive;
   private boolean cachedFileExists = false;
@@ -164,107 +165,193 @@ public final class AssistantHistoryStore {
     return (writeGeneration << 32) ^ (diskHash & 0xFFFFFFFFL) ^ 0x9E3779B97F4A7C15L;
   }
 
-  public synchronized void flush() {
-    flushLocked(true);
+  public void flush() {
+    flushInternal(true, true);
   }
 
-  private synchronized void flushFromTimer() {
-    flushLocked(false);
+  private void flushFromTimer() {
+    flushInternal(false, false);
   }
 
-  private void flushLocked(boolean cancelPending) {
-    ScheduledFuture<?> scheduled = pendingFlush;
-    pendingFlush = null;
-    if (cancelPending && scheduled != null && !scheduled.isDone()) {
-      scheduled.cancel(false);
+  private void flushInternal(boolean cancelPending, boolean loopUntilClean) {
+    synchronized (ioLock) {
+      while (true) {
+        File target;
+        Archive snapshot;
+        long generation;
+        synchronized (this) {
+          ScheduledFuture<?> scheduled = pendingFlush;
+          pendingFlush = null;
+          if (cancelPending && scheduled != null && !scheduled.isDone()) {
+            scheduled.cancel(false);
+          }
+          if (!dirty || cachedArchive == null) {
+            return;
+          }
+          target = historyFile();
+          snapshot = shallowCopyArchive(cachedArchive);
+          generation = writeGeneration;
+        }
+
+        boolean wroteOk = writeSnapshot(target, snapshot);
+
+        synchronized (this) {
+          if (wroteOk) {
+            if (writeGeneration == generation) {
+              dirty = false;
+              updateCacheMeta(target, cachedArchive);
+              return;
+            }
+            if (loopUntilClean) {
+              continue;
+            }
+            if (dirty && (pendingFlush == null || pendingFlush.isDone())) {
+              if (!scheduleFollowUpFlushLocked()) {
+                continue;
+              }
+            }
+            return;
+          } else {
+            if (writeGeneration == generation) {
+              invalidateCache();
+              return;
+            }
+            if (loopUntilClean) {
+              continue;
+            }
+            if (dirty && (pendingFlush == null || pendingFlush.isDone())) {
+              if (!scheduleFollowUpFlushLocked()) {
+                continue;
+              }
+            }
+            return;
+          }
+        }
+      }
     }
-    if (!dirty || cachedArchive == null) {
-      return;
-    }
-    write(cachedArchive);
   }
 
-  private void markDirtyAndScheduleFlush(Archive archive) {
-    this.cachedArchive = archive;
-    this.dirty = true;
-    this.writeGeneration++;
+  private boolean scheduleFollowUpFlushLocked() {
     if (flushScheduler == null || flushDebounceMs <= 0L) {
-      flushLocked(true);
-      return;
-    }
-    if (pendingFlush != null && !pendingFlush.isDone()) {
-      pendingFlush.cancel(false);
+      return false;
     }
     try {
       pendingFlush =
           flushScheduler.schedule(this::flushFromTimer, flushDebounceMs, TimeUnit.MILLISECONDS);
+      return true;
     } catch (RejectedExecutionException ignored) {
       pendingFlush = null;
-      flushLocked(false);
+      return false;
     }
+  }
+
+  private boolean markDirtyAndScheduleFlush(Archive archive) {
+    this.cachedArchive = archive;
+    this.dirty = true;
+    this.writeGeneration++;
+    if (flushScheduler == null || flushDebounceMs <= 0L) {
+      return true;
+    }
+    if (pendingFlush != null && !pendingFlush.isDone()) {
+      pendingFlush.cancel(false);
+    }
+    return !scheduleFollowUpFlushLocked();
   }
 
   public synchronized Archive load() {
     return copyArchive(ensureLoaded());
   }
 
-  public synchronized Archive saveConversation(Conversation conversation) {
-    Archive archive = ensureLoaded();
-    if (conversation == null || conversation.messages == null || conversation.messages.isEmpty()) {
-      return copyArchive(archive);
-    }
-    conversation.updatedAt = System.currentTimeMillis();
-    if (conversation.title == null || conversation.title.trim().isEmpty()) {
-      conversation.title = deriveTitle(conversation.messages);
-    }
-    Conversation stored = copyConversation(conversation);
-    for (Message m : stored.messages) {
-      if (m != null
-          && m.conflicts != null
-          && m.conflicts.size() > com.ddyec.yiclass.core.Schedule.MAX_CONFLICTS) {
-        m.conflicts =
-            new ArrayList<>(m.conflicts.subList(0, com.ddyec.yiclass.core.Schedule.MAX_CONFLICTS));
+  public Archive saveConversation(Conversation conversation) {
+    Archive result;
+    boolean needsSyncFlush;
+    synchronized (this) {
+      Archive archive = ensureLoaded();
+      if (conversation == null || conversation.messages == null || conversation.messages.isEmpty()) {
+        return copyArchive(archive);
       }
-    }
-    archive.conversations.removeIf(c -> c == null || Objects.equals(c.id, stored.id));
-    archive.conversations.add(0, stored);
-    if (archive.conversations.size() > MAX_CONVERSATIONS) {
-      archive.conversations =
-          new ArrayList<>(archive.conversations.subList(0, MAX_CONVERSATIONS));
-    }
-    markDirtyAndScheduleFlush(archive);
-    return copyArchive(archive);
-  }
-
-  public synchronized Archive deleteConversation(String id) {
-    Archive archive = ensureLoaded();
-    if (archive.conversations.removeIf(c -> c != null && Objects.equals(c.id, id))) {
-      markDirtyAndScheduleFlush(archive);
-    }
-    return copyArchive(archive);
-  }
-
-  public synchronized Archive recordRevision(String title, List<Item> beforeItems) {
-    Archive archive = ensureLoaded();
-    Revision rev = new Revision();
-    rev.id = UUID.randomUUID().toString();
-    rev.title = title == null || title.trim().isEmpty() ? "课表修改" : title.trim();
-    rev.createdAt = System.currentTimeMillis();
-    int count = beforeItems == null ? 0 : beforeItems.size();
-    rev.items = new ArrayList<>(count);
-    if (beforeItems != null) {
-      for (Item item : beforeItems) {
-        if (item != null) {
-          rev.items.add(item.copy());
+      conversation.updatedAt = System.currentTimeMillis();
+      if (conversation.title == null || conversation.title.trim().isEmpty()) {
+        conversation.title = deriveTitle(conversation.messages);
+      }
+      Conversation stored = copyConversation(conversation);
+      for (Message m : stored.messages) {
+        if (m != null
+            && m.conflicts != null
+            && m.conflicts.size() > com.ddyec.yiclass.core.Schedule.MAX_CONFLICTS) {
+          m.conflicts =
+              new ArrayList<>(m.conflicts.subList(0, com.ddyec.yiclass.core.Schedule.MAX_CONFLICTS));
         }
       }
+      archive.conversations.removeIf(c -> c == null || Objects.equals(c.id, stored.id));
+      archive.conversations.add(0, stored);
+      if (archive.conversations.size() > MAX_CONVERSATIONS) {
+        archive.conversations =
+            new ArrayList<>(archive.conversations.subList(0, MAX_CONVERSATIONS));
+      }
+      needsSyncFlush = markDirtyAndScheduleFlush(archive);
+      result = copyArchive(archive);
     }
-    archive.revisions.add(0, rev);
-    if (archive.revisions.size() > MAX_REVISIONS) {
-      archive.revisions = new ArrayList<>(archive.revisions.subList(0, MAX_REVISIONS));
+    if (needsSyncFlush) {
+      flush();
     }
-    markDirtyAndScheduleFlush(archive);
-    return copyArchive(archive);
+    return result;
+  }
+
+  public Archive deleteConversation(String id) {
+    Archive result;
+    boolean needsSyncFlush = false;
+    synchronized (this) {
+      Archive archive = ensureLoaded();
+      if (archive.conversations.removeIf(c -> c != null && Objects.equals(c.id, id))) {
+        needsSyncFlush = markDirtyAndScheduleFlush(archive);
+      }
+      result = copyArchive(archive);
+    }
+    if (needsSyncFlush) {
+      flush();
+    }
+    return result;
+  }
+
+  public Archive recordRevision(String title, List<Item> beforeItems) {
+    Archive result;
+    boolean needsSyncFlush;
+    synchronized (this) {
+      Archive archive = ensureLoaded();
+      Revision rev = new Revision();
+      rev.id = UUID.randomUUID().toString();
+      rev.title = title == null || title.trim().isEmpty() ? "课表修改" : title.trim();
+      rev.createdAt = System.currentTimeMillis();
+      int count = beforeItems == null ? 0 : beforeItems.size();
+      rev.items = new ArrayList<>(count);
+      if (beforeItems != null) {
+        for (Item item : beforeItems) {
+          if (item != null) {
+            rev.items.add(item.copy());
+          }
+        }
+      }
+      archive.revisions.add(0, rev);
+      if (archive.revisions.size() > MAX_REVISIONS) {
+        archive.revisions = new ArrayList<>(archive.revisions.subList(0, MAX_REVISIONS));
+      }
+      needsSyncFlush = markDirtyAndScheduleFlush(archive);
+      result = copyArchive(archive);
+    }
+    if (needsSyncFlush) {
+      flush();
+    }
+    return result;
+  }
+
+  private static Archive shallowCopyArchive(Archive src) {
+    Archive out = new Archive();
+    if (src == null) return out;
+    out.conversations =
+        src.conversations == null ? new ArrayList<>() : new ArrayList<>(src.conversations);
+    out.revisions = src.revisions == null ? new ArrayList<>() : new ArrayList<>(src.revisions);
+    return out;
   }
 
   public static Archive copyArchive(Archive src) {
@@ -341,27 +428,29 @@ public final class AssistantHistoryStore {
     return "新对话";
   }
 
-  private void write(Archive archive) {
+  private boolean writeSnapshot(File target, Archive snapshot) {
     Runnable hook = onWriteForTest;
     if (hook != null) hook.run();
     try {
-      File target = historyFile();
-      byte[] payload = JSON.toJson(archive).getBytes(StandardCharsets.UTF_8);
       File tmp = new File(target.getParentFile(), target.getName() + ".tmp");
-      try (FileOutputStream out = new FileOutputStream(tmp)) {
-        out.write(payload);
-        out.getFD().sync();
-      }
+      writeJsonToFile(tmp, snapshot);
       if (!tmp.renameTo(target)) {
-        try (FileOutputStream out = new FileOutputStream(target)) {
-          out.write(payload);
-        }
+        writeJsonToFile(target, snapshot);
         tmp.delete();
       }
-      dirty = false;
-      updateCacheMeta(target, archive);
+      return true;
     } catch (Exception ignored) {
-      invalidateCache();
+      return false;
+    }
+  }
+
+  private static void writeJsonToFile(File destination, Archive snapshot) throws IOException {
+    try (FileOutputStream out = new FileOutputStream(destination);
+        BufferedWriter writer =
+            new BufferedWriter(new OutputStreamWriter(out, StandardCharsets.UTF_8))) {
+      JSON.toJson(snapshot, writer);
+      writer.flush();
+      out.getFD().sync();
     }
   }
 

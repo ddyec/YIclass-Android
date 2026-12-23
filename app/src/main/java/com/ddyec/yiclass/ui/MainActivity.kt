@@ -113,6 +113,7 @@ class MainActivity : AppCompatActivity() {
         Thread(r, "yiclass-storage").apply { isDaemon = true }
     }
     internal lateinit var historyExecutor: ScheduledExecutorService
+    internal lateinit var historyFlushExecutor: ScheduledExecutorService
     internal var assistantClientFactory: () -> AssistantClient = { AssistantClient() }
     internal var pdfReader: (android.content.Context, Uri) -> PdfTableParser.Result = { ctx, uri ->
         PdfImporter().read(ctx, uri)
@@ -224,7 +225,8 @@ class MainActivity : AppCompatActivity() {
         settings = Settings(this)
         store = Store(this)
         historyExecutor = YIApplication.historyExecutor(this)
-        historyStore = AssistantHistoryStore(this, historyExecutor)
+        historyFlushExecutor = YIApplication.historyFlushExecutor(this)
+        historyStore = AssistantHistoryStore(this, historyFlushExecutor)
 
         val today = LocalDate.now(settings.zone())
         val intentDate = runCatching { intent?.getStringExtra("date") }.getOrNull()
@@ -341,9 +343,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     internal fun flushHistoryAsync() {
-        if (!::historyStore.isInitialized) return
+        if (!::historyStore.isInitialized || !::historyFlushExecutor.isInitialized) return
         val storeRef = historyStore
-        runOnHistory { storeRef.flush() }
+        val flushExec = historyFlushExecutor
+        runOnHistory {
+            if (flushExec.isShutdown) return@runOnHistory
+            try {
+                flushExec.execute { storeRef.flush() }
+            } catch (_: RejectedExecutionException) {
+            }
+        }
     }
 
     internal fun refreshHistoryArchive() {

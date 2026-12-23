@@ -38,9 +38,12 @@ class AssistantHistoryCacheAndIsolationTest {
     private lateinit var context: Context
 
     private fun drainHistoryExecutor() {
-        val latch = CountDownLatch(1)
-        YIApplication.historyExecutor(context).execute { latch.countDown() }
-        assertTrue("historyExecutor timed out", latch.await(5, TimeUnit.SECONDS))
+        val historyLatch = CountDownLatch(1)
+        YIApplication.historyExecutor(context).execute { historyLatch.countDown() }
+        assertTrue("historyExecutor timed out", historyLatch.await(5, TimeUnit.SECONDS))
+        val flushLatch = CountDownLatch(1)
+        YIApplication.historyFlushExecutor(context).execute { flushLatch.countDown() }
+        assertTrue("historyFlushExecutor timed out", flushLatch.await(5, TimeUnit.SECONDS))
     }
 
     @Before
@@ -118,6 +121,11 @@ class AssistantHistoryCacheAndIsolationTest {
             }
             assertTrue("storageExecutor timed out", storageLatch.await(5, TimeUnit.SECONDS))
             assertTrue("historyExecutor timed out", historyLatch.await(5, TimeUnit.SECONDS))
+            val historyFlushLatch = CountDownLatch(1)
+            scenario.onActivity { a ->
+                a.historyFlushExecutor.execute { historyFlushLatch.countDown() }
+            }
+            assertTrue("historyFlushExecutor timed out", historyFlushLatch.await(5, TimeUnit.SECONDS))
             assertTrue("worker timed out", workerLatch.await(5, TimeUnit.SECONDS))
             assertTrue("aiExecutor timed out", aiLatch.await(5, TimeUnit.SECONDS))
             Shadows.shadowOf(Looper.getMainLooper()).idle()
@@ -231,14 +239,15 @@ class AssistantHistoryCacheAndIsolationTest {
 
         val loadCount = AtomicInteger(0)
         val writeCount = AtomicInteger(0)
-        val historyIoThreads = CopyOnWriteArrayList<String>()
+        val historyLoadThreads = CopyOnWriteArrayList<String>()
+        val historyWriteThreads = CopyOnWriteArrayList<String>()
         StoreTestHooks.setOnHistoryLoad {
             loadCount.incrementAndGet()
-            historyIoThreads.add(Thread.currentThread().name)
+            historyLoadThreads.add(Thread.currentThread().name)
         }
         StoreTestHooks.setOnHistoryWrite {
             writeCount.incrementAndGet()
-            historyIoThreads.add(Thread.currentThread().name)
+            historyWriteThreads.add(Thread.currentThread().name)
         }
 
         val addPlanBody = """
@@ -368,10 +377,15 @@ class AssistantHistoryCacheAndIsolationTest {
             }
         }
 
-        assertTrue("Expected history I/O operations to have executed", historyIoThreads.isNotEmpty())
+        assertTrue("Expected history load operations to have executed", historyLoadThreads.isNotEmpty())
         assertTrue(
-            "All AssistantHistoryStore I/O must run on yiclass-history, never yiclass-storage; saw: $historyIoThreads",
-            historyIoThreads.all { it == "yiclass-history" }
+            "All AssistantHistoryStore reads must run on yiclass-history, never yiclass-storage; saw: $historyLoadThreads",
+            historyLoadThreads.all { it == "yiclass-history" }
+        )
+        assertTrue("Expected history write operations to have executed", historyWriteThreads.isNotEmpty())
+        assertTrue(
+            "All AssistantHistoryStore writes must run on yiclass-history-flush, never yiclass-history or yiclass-storage; saw: $historyWriteThreads",
+            historyWriteThreads.all { it == "yiclass-history-flush" }
         )
 
         StoreTestHooks.reset()
@@ -392,11 +406,13 @@ class AssistantHistoryCacheAndIsolationTest {
         Store(context).use { it.replace(0, buildItems(5)) }
 
         var capturedHistoryExecutor: java.util.concurrent.ExecutorService? = null
+        var capturedHistoryFlushExecutor: java.util.concurrent.ExecutorService? = null
         val slowTaskStarted = CountDownLatch(1)
         val scenario = ActivityScenario.launch(MainActivity::class.java)
         drainActivity(scenario)
         scenario.onActivity { a ->
             capturedHistoryExecutor = a.historyExecutor
+            capturedHistoryFlushExecutor = a.historyFlushExecutor
             // Enqueue a simulated 500ms disk task followed by a conversation save right before activity destruction
             a.historyExecutor.execute {
                 slowTaskStarted.countDown()
@@ -417,13 +433,19 @@ class AssistantHistoryCacheAndIsolationTest {
         )
 
         val exec = capturedHistoryExecutor!!
+        val flushExec = capturedHistoryFlushExecutor!!
         assertFalse("App-scoped historyExecutor must stay alive after onDestroy", exec.isShutdown)
         assertFalse("App-scoped historyExecutor must not terminate after onDestroy", exec.isTerminated)
+        assertFalse("App-scoped historyFlushExecutor must stay alive after onDestroy", flushExec.isShutdown)
+        assertFalse("App-scoped historyFlushExecutor must not terminate after onDestroy", flushExec.isTerminated)
 
-        // Drain the app-scoped executor and verify the queued save was flushed to disk
+        // Drain the app-scoped history executor and then the flush executor to verify the queued save reached disk
         val drained = CountDownLatch(1)
         exec.execute { drained.countDown() }
         assertTrue("App-scoped historyExecutor did not drain", drained.await(5, TimeUnit.SECONDS))
+        val flushDrained = CountDownLatch(1)
+        flushExec.execute { flushDrained.countDown() }
+        assertTrue("App-scoped historyFlushExecutor did not drain", flushDrained.await(5, TimeUnit.SECONDS))
 
         val persisted = AssistantHistoryStore(context).load()
         assertTrue(
@@ -444,7 +466,7 @@ class AssistantHistoryCacheAndIsolationTest {
             writeThreads.add(Thread.currentThread().name)
         }
 
-        val exec = YIApplication.historyExecutor(context)
+        val exec = YIApplication.historyFlushExecutor(context)
         val debouncedStore = AssistantHistoryStore(context, exec, 200L)
         debouncedStore.saveConversation(buildConversation(10))
         debouncedStore.recordRevision("批量修订", buildItems(4))
@@ -455,12 +477,15 @@ class AssistantHistoryCacheAndIsolationTest {
         // No disk write should have occurred synchronously during the burst
         assertEquals("Burst mutations must not write synchronously before debounce", 0, writeCount.get())
 
-        // Wait for debounce timer to fire on yiclass-history
+        // Wait for debounce timer to fire on yiclass-history-flush
         Thread.sleep(320)
         drainHistoryExecutor()
 
         assertEquals("Burst mutations must coalesce into 1 debounced disk write", 1, writeCount.get())
-        assertTrue(writeThreads.all { it == "yiclass-history" })
+        assertTrue(
+            "Debounced writes must run on yiclass-history-flush; saw: $writeThreads",
+            writeThreads.all { it == "yiclass-history-flush" }
+        )
 
         val fromDisk = AssistantHistoryStore(context).load()
         assertEquals(1, fromDisk.conversations.size)
@@ -633,7 +658,7 @@ class AssistantHistoryCacheAndIsolationTest {
         val copyCount = AtomicInteger(0)
         StoreTestHooks.setOnHistoryWrite { writeCount.incrementAndGet() }
         StoreTestHooks.setOnHistoryCopyArchive { copyCount.incrementAndGet() }
-        val debounced = AssistantHistoryStore(context, YIApplication.historyExecutor(context), 350L)
+        val debounced = AssistantHistoryStore(context, YIApplication.historyFlushExecutor(context), 350L)
         val burstStart = System.nanoTime()
         repeat(iterations) { i ->
             debounced.saveConversation(buildConversation(200 + i))
@@ -654,5 +679,159 @@ class AssistantHistoryCacheAndIsolationTest {
                 burstMs, writeCount.get(), copyCount.get()
             )
         )
+    }
+
+    @Test
+    fun concurrentLoadAndSaveDoNotBlockDuringStalledFlushAndMidFlushMutationPersists() {
+        val flushExec = YIApplication.historyFlushExecutor(context)
+        val store = AssistantHistoryStore(context, flushExec, 5000L)
+        store.saveConversation(buildConversation(1))
+
+        val writeCalls = AtomicInteger(0)
+        val firstWriteStarted = CountDownLatch(1)
+        val releaseFirstWrite = CountDownLatch(1)
+        StoreTestHooks.setOnHistoryWrite {
+            if (writeCalls.incrementAndGet() == 1) {
+                firstWriteStarted.countDown()
+                releaseFirstWrite.await(5, TimeUnit.SECONDS)
+            }
+        }
+
+        val flushFinished = CountDownLatch(1)
+        flushExec.execute {
+            store.flush()
+            flushFinished.countDown()
+        }
+        assertTrue("Stalled flush did not reach writeSnapshot()", firstWriteStarted.await(5, TimeUnit.SECONDS))
+
+        // Concurrent load() must return immediately without waiting for the stalled flush
+        val loadStartNs = System.nanoTime()
+        val loadedDuringFlush = store.load()
+        val loadMs = (System.nanoTime() - loadStartNs) / 1_000_000.0
+        assertEquals(1, loadedDuringFlush.conversations.size)
+        assertEquals("conv-1", loadedDuringFlush.conversations[0].id)
+        assertTrue(
+            "Concurrent load() must not block during stalled flush, took ${loadMs}ms",
+            loadMs < 100.0
+        )
+
+        // Concurrent saveConversation() must return immediately and advance writeGeneration
+        val saveStartNs = System.nanoTime()
+        val savedDuringFlush = store.saveConversation(buildConversation(2))
+        val saveMs = (System.nanoTime() - saveStartNs) / 1_000_000.0
+        assertEquals(2, savedDuringFlush.conversations.size)
+        assertEquals("conv-2", savedDuringFlush.conversations[0].id)
+        assertTrue(
+            "Concurrent saveConversation() must not block during stalled flush, took ${saveMs}ms",
+            saveMs < 100.0
+        )
+
+        // Release the stalled flush; explicit flush() must loop and persist the mid-flush mutation
+        releaseFirstWrite.countDown()
+        assertTrue("flush() did not complete after release", flushFinished.await(5, TimeUnit.SECONDS))
+        assertEquals("Explicit flush() must write initial snapshot and then loop for mid-flush mutation", 2, writeCalls.get())
+
+        val persistedAfterExplicit = AssistantHistoryStore(context).load()
+        assertEquals(2, persistedAfterExplicit.conversations.size)
+        assertEquals("conv-2", persistedAfterExplicit.conversations[0].id)
+        assertEquals("conv-1", persistedAfterExplicit.conversations[1].id)
+
+        // Also verify mid-flush mutation during debounced flushFromTimer() triggers a follow-up flush
+        val timerWriteCalls = AtomicInteger(0)
+        val timerFirstWriteStarted = CountDownLatch(1)
+        val timerReleaseFirstWrite = CountDownLatch(1)
+        val timerSecondWriteDone = CountDownLatch(1)
+        StoreTestHooks.setOnHistoryWrite {
+            val call = timerWriteCalls.incrementAndGet()
+            if (call == 1) {
+                timerFirstWriteStarted.countDown()
+                timerReleaseFirstWrite.await(5, TimeUnit.SECONDS)
+            } else if (call == 2) {
+                timerSecondWriteDone.countDown()
+            }
+        }
+
+        val timerStore = AssistantHistoryStore(context, flushExec, 120L)
+        timerStore.saveConversation(buildConversation(3))
+        assertTrue("Debounced timer flush did not start", timerFirstWriteStarted.await(5, TimeUnit.SECONDS))
+
+        // Mutate while flushFromTimer() is stalled in disk I/O
+        timerStore.saveConversation(buildConversation(4))
+        timerReleaseFirstWrite.countDown()
+
+        assertTrue("Follow-up timer flush did not persist mid-flush mutation", timerSecondWriteDone.await(5, TimeUnit.SECONDS))
+        drainHistoryExecutor()
+
+        val persistedAfterTimer = AssistantHistoryStore(context).load()
+        assertTrue(
+            "Mid-flush mutation during flushFromTimer() must reach disk",
+            persistedAfterTimer.conversations.any { it.id == "conv-4" }
+        )
+
+        println(
+            String.format(
+                "CONCURRENT_FLUSH_LATENCY: loadDuringStalledFlush=%.3fms, saveDuringStalledFlush=%.3fms",
+                loadMs, saveMs
+            )
+        )
+    }
+
+    @Test
+    fun streamingJsonDeserializesFullArchiveIdentically() {
+        val store = AssistantHistoryStore(context)
+        val items = buildItems(40)
+        repeat(30) { store.saveConversation(buildConversation(it)) }
+        repeat(20) { store.recordRevision("完整修订 $it", items) }
+
+        val inMemory = store.load()
+        val fromDisk = AssistantHistoryStore(context).load()
+
+        assertEquals(30, inMemory.conversations.size)
+        assertEquals(20, inMemory.revisions.size)
+        assertEquals(inMemory.conversations.size, fromDisk.conversations.size)
+        assertEquals(inMemory.revisions.size, fromDisk.revisions.size)
+
+        for (i in 0 until 30) {
+            val expected = inMemory.conversations[i]
+            val actual = fromDisk.conversations[i]
+            assertEquals(expected.id, actual.id)
+            assertEquals(expected.title, actual.title)
+            assertEquals(expected.updatedAt, actual.updatedAt)
+            assertEquals(expected.messages.size, actual.messages.size)
+            for (m in expected.messages.indices) {
+                assertEquals(expected.messages[m].role, actual.messages[m].role)
+                assertEquals(expected.messages[m].content, actual.messages[m].content)
+                assertEquals(expected.messages[m].attachmentLabel, actual.messages[m].attachmentLabel)
+                assertEquals(expected.messages[m].summaryLines, actual.messages[m].summaryLines)
+                assertEquals(expected.messages[m].conflicts, actual.messages[m].conflicts)
+            }
+            assertEquals(expected.modelHistory.size, actual.modelHistory.size)
+            for (t in expected.modelHistory.indices) {
+                assertEquals(expected.modelHistory[t].role, actual.modelHistory[t].role)
+                assertEquals(expected.modelHistory[t].content, actual.modelHistory[t].content)
+            }
+        }
+
+        for (i in 0 until 20) {
+            val expected = inMemory.revisions[i]
+            val actual = fromDisk.revisions[i]
+            assertEquals(expected.id, actual.id)
+            assertEquals(expected.title, actual.title)
+            assertEquals(expected.createdAt, actual.createdAt)
+            assertEquals(expected.items.size, actual.items.size)
+            for (k in expected.items.indices) {
+                assertEquals(expected.items[k].id, actual.items[k].id)
+                assertEquals(expected.items[k].title, actual.items[k].title)
+                assertEquals(expected.items[k].day, actual.items[k].day)
+                assertEquals(expected.items[k].weeks, actual.items[k].weeks)
+                assertEquals(expected.items[k].start, actual.items[k].start)
+                assertEquals(expected.items[k].end, actual.items[k].end)
+                assertEquals(expected.items[k].location, actual.items[k].location)
+                assertEquals(expected.items[k].teacher, actual.items[k].teacher)
+                assertEquals(expected.items[k].notes, actual.items[k].notes)
+                assertEquals(expected.items[k].color, actual.items[k].color)
+                assertEquals(expected.items[k].excludedDates, actual.items[k].excludedDates)
+            }
+        }
     }
 }
