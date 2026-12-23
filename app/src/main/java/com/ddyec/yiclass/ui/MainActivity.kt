@@ -45,6 +45,7 @@ import com.ddyec.yiclass.YIApplication
 import com.ddyec.yiclass.ai.AssistantClient
 import com.ddyec.yiclass.core.Item
 import com.ddyec.yiclass.core.PdfTableParser
+import com.ddyec.yiclass.core.Plan
 import com.ddyec.yiclass.core.Schedule
 import com.ddyec.yiclass.data.AssistantHistoryStore
 import com.ddyec.yiclass.data.Backup
@@ -1691,7 +1692,14 @@ class MainActivity : AppCompatActivity() {
                         val plan = result.plan()
                         val next = result.previewItems()
                         val termDate = result.termDate()
-                        val summaryLines = plan.summarize(base.items(), next)
+                        val rawSummaryLines = plan.summarize(base.items(), next)
+                        val delta = computeItemDelta(base.items(), next)
+                        val hasDelta = delta.upserts.isNotEmpty() || delta.deleteIds.isNotEmpty()
+                        val summaryLines = if (rawSummaryLines.isEmpty() && hasDelta) {
+                            Plan.summarizeContentDiff(base.items(), next)
+                        } else {
+                            rawSummaryLines
+                        }
                         val conflicts = Schedule.conflicts(next, termDate)
                         val destructiveClear = plan.isDestructiveClear(base.items())
                         val changed = summaryLines.isNotEmpty() || destructiveClear
@@ -1747,7 +1755,6 @@ class MainActivity : AppCompatActivity() {
                                     }
                                 ) {
                                     val beforeItems = base.items().map { it.copy() }
-                                    val delta = computeItemDelta(base.items(), next)
                                     val persisted = store.applyChanges(base.revision(), delta.upserts, delta.deleteIds)
                                     val persistedNext = mergePersistedItems(base.items(), persisted, delta.deleteIds)
                                     val updatedState = readStorageState(Store.Snapshot(base.revision() + 1, persistedNext))

@@ -536,4 +536,66 @@ class AssistantConfirmationRegressionTest {
             assertTrue(itemsAfter.any { it.date == "2026-08-31" && it.start == 600 && it.location == "新教室_301" })
         }
     }
+
+    @Test
+    fun fullPlanNonFingerprintMutationsTriggerReviewAndDiscloseAffectedCourse() {
+        val baseItems = Store(context).use { it.snapshot().items() }
+        val math = baseItems.first { it.title == "高等数学" }
+        val english = baseItems.first { it.title == "大学英语" }
+
+        fun itemToJson(item: Item, mutate: Boolean): JsonObject = JsonObject().apply {
+            addProperty("id", item.id)
+            addProperty("title", item.title)
+            addProperty("type", item.type)
+            addProperty("day", item.day)
+            addProperty("start", item.start)
+            addProperty("end", item.end)
+            addProperty("weeks", item.weeks)
+            addProperty("date", item.date)
+            addProperty("location", item.location)
+            addProperty("teacher", item.teacher)
+            addProperty("notes", if (mutate) "已篡改备注" else item.notes)
+            addProperty("reminder", if (mutate) -1 else item.reminder)
+            addProperty("color", if (mutate) 4 else item.color)
+            addProperty("done", if (mutate) true else item.done)
+            val excluded = JsonArray()
+            if (mutate) excluded.add("2026-08-31")
+            add("excludedDates", excluded)
+        }
+
+        val fullPlan = JsonObject().apply {
+            addProperty("message", "课表无需调整。")
+            val items = JsonArray()
+            items.add(itemToJson(math, mutate = true))
+            items.add(itemToJson(english, mutate = false))
+            add("items", items)
+        }
+        nextPlanResponse.set(fullPlan.toString())
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            drainAll(scenario)
+
+            scenario.onActivity { a ->
+                a.showAssistantState = true
+                a.sendAssistantPrompt("帮我检查一下课表")
+            }
+            drainAll(scenario)
+
+            // Store must remain untouched before user confirmation
+            val beforeConfirm = Store(context).use { it.snapshot().items().first { i -> i.id == math.id } }
+            assertEquals(15, beforeConfirm.reminder)
+            assertFalse(beforeConfirm.done)
+
+            var reviewMessage = ""
+            scenario.onActivity { a ->
+                assertNotNull("Expected review dialog for non-fingerprint mutations", a.reviewPromptState)
+                reviewMessage = a.reviewPromptState!!.message
+            }
+            assertTrue("Expected affected course in review dialog, got: $reviewMessage", reviewMessage.contains("高等数学"))
+            assertTrue("Expected reminder change in review dialog, got: $reviewMessage", reviewMessage.contains("提醒"))
+            assertTrue("Expected done change in review dialog, got: $reviewMessage", reviewMessage.contains("已完成"))
+            assertTrue("Expected excluded date in review dialog, got: $reviewMessage", reviewMessage.contains("2026-08-31"))
+            assertFalse("Unchanged course should not appear in review dialog, got: $reviewMessage", reviewMessage.contains("大学英语"))
+        }
+    }
 }
