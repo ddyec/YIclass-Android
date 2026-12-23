@@ -14,6 +14,7 @@ import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 public final class AssistantClient {
@@ -21,10 +22,20 @@ public final class AssistantClient {
   private static final int MAX_PLAN_OPERATIONS = 100;
   static final int MAX_HISTORY_TURNS = 16;
   static final int MAX_ATTACHMENT_MEMORY_CHARS = 1500;
-  private static final int MAX_HISTORY_TURN_CHARS = 2400;
+  static final int MAX_HISTORY_TURN_CHARS = 2400;
+  private static final int MAX_ATTACHMENT_NAME_CHARS = 200;
+  private static final int MIN_ATTACHMENT_SNIPPET_CHARS = 256;
+  private static final String UNTRUSTED_CLOSE_TAG = "</untrusted_attachment>";
   private static final String[] DAY_NAMES = {"", "周一", "周二", "周三", "周四", "周五", "周六", "周日"};
   private static final Pattern UNTRUSTED_TAG_PATTERN =
       Pattern.compile("(?i)<(\\s*/?\\s*untrusted_attachment\\b[^>]*)>");
+  private static final Pattern UNTRUSTED_OPEN_TAG_PATTERN =
+      Pattern.compile("(?i)<\\s*untrusted_attachment\\b([^>]*)>");
+  private static final Pattern UNTRUSTED_CLOSE_TAG_PATTERN =
+      Pattern.compile("(?i)</\\s*untrusted_attachment\\s*>");
+  private static final Pattern ATTACHMENT_NAME_ATTR_PATTERN = Pattern.compile("name=\"([^\"]*)\"");
+  private static final Pattern LEGACY_ATTACHMENT_HEADER_PATTERN =
+      Pattern.compile("(?:^|\\n)\\[附件参考：([^\\n]*)\\]\\n");
 
   @FunctionalInterface
   interface ConnectionFactory {
@@ -366,13 +377,36 @@ public final class AssistantClient {
     if (attachment == null) return q;
     String name = sanitizeAttachmentName(attachment.name());
     if (attachment.extractedText() != null && !attachment.extractedText().isEmpty()) {
-      String snippet = truncateChars(sanitizeAttachmentContent(attachment.extractedText()), MAX_ATTACHMENT_MEMORY_CHARS);
-      return q + "\n[附件参考：" + name + "]\n" + snippet;
+      return formatWrappedUserTurn(q, name, attachment.extractedText());
     }
     if (attachment.base64Image() != null && !attachment.base64Image().isEmpty()) {
       return q + "\n[附加截图：" + name + "]";
     }
     return q;
+  }
+
+  private static String formatWrappedUserTurn(String question, String rawName, String rawContent) {
+    String q = question == null ? "" : question.trim();
+    String name = truncateChars(sanitizeAttachmentName(rawName), MAX_ATTACHMENT_NAME_CHARS);
+    String snippet =
+        truncateChars(sanitizeAttachmentContent(rawContent), MAX_ATTACHMENT_MEMORY_CHARS);
+    String openTag = "<untrusted_attachment name=\"" + name + "\">\n";
+    String closeTag = "\n" + UNTRUSTED_CLOSE_TAG;
+    int wrapperLen = openTag.length() + closeTag.length();
+    if (q.isEmpty()) {
+      int snippetBudget = Math.max(0, MAX_HISTORY_TURN_CHARS - wrapperLen);
+      return openTag + truncateChars(snippet, snippetBudget) + closeTag;
+    }
+    int available = Math.max(0, MAX_HISTORY_TURN_CHARS - wrapperLen - 1);
+    if (q.length() + snippet.length() <= available) {
+      return q + "\n" + openTag + snippet + closeTag;
+    }
+    int reservedForSnippet = Math.min(snippet.length(), MIN_ATTACHMENT_SNIPPET_CHARS);
+    int maxQuestionChars = Math.max(0, available - reservedForSnippet);
+    String fittedQuestion = q.length() > maxQuestionChars ? truncateChars(q, maxQuestionChars) : q;
+    int snippetBudget = Math.max(0, available - fittedQuestion.length());
+    String fittedSnippet = truncateChars(snippet, snippetBudget);
+    return fittedQuestion + "\n" + openTag + fittedSnippet + closeTag;
   }
 
   public static String formatAssistantHistoryTurn(String message, List<String> summaryLines) {
@@ -417,7 +451,62 @@ public final class AssistantClient {
       } catch (Exception ignored) {
       }
     }
+    if ("user".equalsIgnoreCase(role)) {
+      return normalizeUserHistoryContent(trimmed);
+    }
     return truncateChars(trimmed, MAX_HISTORY_TURN_CHARS);
+  }
+
+  private static String normalizeUserHistoryContent(String trimmed) {
+    Matcher openMatcher = UNTRUSTED_OPEN_TAG_PATTERN.matcher(trimmed);
+    int lastOpenStart = -1;
+    int lastOpenEnd = -1;
+    String lastAttrs = null;
+    while (openMatcher.find()) {
+      String attrs = openMatcher.group(1);
+      if (attrs != null && attrs.trim().endsWith("/")) {
+        continue;
+      }
+      lastOpenStart = openMatcher.start();
+      lastOpenEnd = openMatcher.end();
+      lastAttrs = attrs;
+    }
+
+    if (lastOpenStart >= 0) {
+      Matcher closeMatcher = UNTRUSTED_CLOSE_TAG_PATTERN.matcher(trimmed);
+      boolean hasClose = closeMatcher.find(lastOpenEnd);
+      if (hasClose && trimmed.length() <= MAX_HISTORY_TURN_CHARS) {
+        return trimmed;
+      }
+      String prefix = trimmed.substring(0, lastOpenStart).trim();
+      String rawName = extractAttachmentName(lastAttrs);
+      String inner =
+          hasClose
+              ? trimmed.substring(lastOpenEnd, closeMatcher.start())
+              : trimmed.substring(lastOpenEnd);
+      if (inner.startsWith("\n")) inner = inner.substring(1);
+      if (inner.endsWith("\n")) inner = inner.substring(0, inner.length() - 1);
+      return formatWrappedUserTurn(prefix, rawName, inner);
+    }
+
+    Matcher legacyMatcher = LEGACY_ATTACHMENT_HEADER_PATTERN.matcher(trimmed);
+    if (legacyMatcher.find()) {
+      String prefix = trimmed.substring(0, legacyMatcher.start()).trim();
+      String rawName = legacyMatcher.group(1);
+      String body = trimmed.substring(legacyMatcher.end());
+      return formatWrappedUserTurn(prefix, rawName, body);
+    }
+
+    return truncateChars(trimmed, MAX_HISTORY_TURN_CHARS);
+  }
+
+  private static String extractAttachmentName(String attrs) {
+    if (attrs == null || attrs.isEmpty()) return "附件";
+    Matcher nameMatcher = ATTACHMENT_NAME_ATTR_PATTERN.matcher(attrs);
+    if (nameMatcher.find()) {
+      return nameMatcher.group(1);
+    }
+    return "附件";
   }
 
   private static String truncateChars(String text, int maxChars) {
