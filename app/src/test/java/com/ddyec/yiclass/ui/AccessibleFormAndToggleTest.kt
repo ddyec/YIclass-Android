@@ -97,7 +97,7 @@ class AccessibleFormAndToggleTest {
 
     @Test
     fun assistantComposerExposesPersistentContentDescriptionBeforeAndAfterTyping() {
-        val emptyArchive = AssistantHistoryStore.Archive()
+        val emptyArchive = AssistantHistoryStore.ArchiveSummary()
         composeRule.setContent {
             YIClassTheme(themeMode = 1, dynamicColor = false, accentPresetId = 0) {
                 AssistantOverlay(

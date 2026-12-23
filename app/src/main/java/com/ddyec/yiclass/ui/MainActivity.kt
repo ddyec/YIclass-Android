@@ -192,7 +192,8 @@ class MainActivity : AppCompatActivity() {
     private var pendingThumbState by mutableStateOf<Bitmap?>(null)
     internal var lastUndoSnapshot: List<Item>? = null
     internal var lastUndoMsgIdxState by mutableIntStateOf(-1)
-    internal var archiveState by mutableStateOf(AssistantHistoryStore.Archive())
+    internal var archiveState by mutableStateOf(AssistantHistoryStore.ArchiveSummary())
+    private var conversationLoadSeq: Long = 0L
     private var lastTypedPrompt = ""
     private var restoredDraftState by mutableStateOf<String?>(null)
 
@@ -352,7 +353,7 @@ class MainActivity : AppCompatActivity() {
             if (hasLoadedArchive && stamp == cachedArchiveStamp) {
                 return@runOnHistory
             }
-            val loaded = historyStore.load()
+            val loaded = historyStore.loadSummary()
             cachedArchiveStamp = historyStore.stamp()
             hasLoadedArchive = true
             postToUi { archiveState = loaded }
@@ -361,7 +362,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun recordRevisionAsync(title: String, beforeItems: List<Item>) {
         runOnHistory {
-            val updated = historyStore.recordRevision(title, beforeItems)
+            val updated = historyStore.recordRevisionSummary(title, beforeItems)
             cachedArchiveStamp = historyStore.stamp()
             hasLoadedArchive = true
             postToUi { archiveState = updated }
@@ -441,7 +442,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     internal fun syncFromStorage() {
-        refreshHistoryArchive()
         runOnStorage {
             val state = readStorageState()
             postToUi { applyStorageState(state) }
@@ -449,7 +449,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     internal fun refreshAll() {
-        refreshHistoryArchive()
         runOnStorage {
             val state = readStorageState()
             postToUi { applyStorageState(state) }
@@ -954,9 +953,10 @@ class MainActivity : AppCompatActivity() {
                         onClose = { closeAssistant() },
                         onOpenModelConfig = { activeSheetState = ActiveSheet.AiConfig },
                         onNewChat = { resetAssistantConversation() },
-                        onOpenConversation = { conv -> openAssistantConversation(conv) },
+                        onOpenHistory = { refreshHistoryArchive() },
+                        onOpenConversation = { id -> openAssistantConversation(id) },
                         onDeleteConversation = { id -> deleteAssistantConversation(id) },
-                        onRestoreRevision = { rev -> restoreAssistantRevision(rev) },
+                        onRestoreRevision = { id -> restoreAssistantRevision(id) },
                         onPickImage = { assistantImagePicker.launch(arrayOf("image/*")) },
                         onPickFile = {
                             assistantFilePicker.launch(
@@ -1471,31 +1471,37 @@ class MainActivity : AppCompatActivity() {
 
     internal fun deleteAssistantConversation(id: String) {
         runOnHistory {
-            val updated = historyStore.deleteConversation(id)
+            val updated = historyStore.deleteConversationSummary(id)
             cachedArchiveStamp = historyStore.stamp()
             hasLoadedArchive = true
             postToUi { archiveState = updated }
         }
     }
 
-    internal fun restoreAssistantRevision(rev: AssistantHistoryStore.Revision) {
-        val restoredItems = rev.items.map { it.copy() }
-        runOnStorage {
-            try {
-                val current = currentSnapshotOnStorage()
-                val beforeItems = current.items().map { it.copy() }
-                val delta = computeItemDelta(current.items(), restoredItems)
-                val persisted = store.applyChanges(current.revision(), delta.upserts, delta.deleteIds)
-                val persistedNext = mergePersistedItems(current.items(), persisted, delta.deleteIds)
-                val state = readStorageState(Store.Snapshot(current.revision() + 1, persistedNext))
-                recordRevisionAsync("恢复前备份", beforeItems)
-                postToUi {
-                    applyStorageState(state)
-                    showToast("已恢复课表")
+    internal fun restoreAssistantRevision(id: String) {
+        runOnHistory {
+            val restoredItems = historyStore.getRevisionItems(id)
+            if (restoredItems == null) {
+                postToUi { errorMessageState = "未找到对应的恢复点" }
+                return@runOnHistory
+            }
+            runOnStorage {
+                try {
+                    val current = currentSnapshotOnStorage()
+                    val beforeItems = current.items().map { it.copy() }
+                    val delta = computeItemDelta(current.items(), restoredItems)
+                    val persisted = store.applyChanges(current.revision(), delta.upserts, delta.deleteIds)
+                    val persistedNext = mergePersistedItems(current.items(), persisted, delta.deleteIds)
+                    val state = readStorageState(Store.Snapshot(current.revision() + 1, persistedNext))
+                    recordRevisionAsync("恢复前备份", beforeItems)
+                    postToUi {
+                        applyStorageState(state)
+                        showToast("已恢复课表")
+                    }
+                    refreshRemindersOnStorage(state.snapshot.items())
+                } catch (e: Exception) {
+                    postToUi { errorMessageState = e.message ?: "恢复失败" }
                 }
-                refreshRemindersOnStorage(state.snapshot.items())
-            } catch (e: Exception) {
-                postToUi { errorMessageState = e.message ?: "恢复失败" }
             }
         }
     }
@@ -1528,7 +1534,7 @@ class MainActivity : AppCompatActivity() {
         markConversationClean(current)
         val copy = AssistantHistoryStore.copyConversation(current)
         runOnHistory {
-            val updated = historyStore.saveConversation(copy)
+            val updated = historyStore.saveConversationSummary(copy)
             cachedArchiveStamp = historyStore.stamp()
             hasLoadedArchive = true
             postToUi { archiveState = updated }
@@ -1538,6 +1544,7 @@ class MainActivity : AppCompatActivity() {
     internal fun resetAssistantConversation() {
         cancelAssistantRequest()
         persistAssistantConversation()
+        conversationLoadSeq++
         val fresh = AssistantHistoryStore.Conversation()
         conversationState = fresh
         markConversationClean(fresh)
@@ -1547,16 +1554,22 @@ class MainActivity : AppCompatActivity() {
         messagesVersion++
     }
 
-    internal fun openAssistantConversation(target: AssistantHistoryStore.Conversation) {
+    internal fun openAssistantConversation(id: String) {
         cancelAssistantRequest()
         persistAssistantConversation()
-        val opened = AssistantHistoryStore.copyConversation(target)
-        conversationState = opened
-        markConversationClean(opened)
-        lastUndoSnapshot = null
-        lastUndoMsgIdxState = -1
-        clearPendingAttachment()
-        messagesVersion++
+        val seq = ++conversationLoadSeq
+        runOnHistory {
+            val opened = historyStore.getConversation(id) ?: return@runOnHistory
+            postToUi {
+                if (seq != conversationLoadSeq) return@postToUi
+                conversationState = opened
+                markConversationClean(opened)
+                lastUndoSnapshot = null
+                lastUndoMsgIdxState = -1
+                clearPendingAttachment()
+                messagesVersion++
+            }
+        }
     }
 
     private fun clearPendingAttachment() {
@@ -1619,6 +1632,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         lastTypedPrompt = typed
+        conversationLoadSeq++
         val reqId = UUID.randomUUID().toString()
         activeRequestId = reqId
         assistantBusyState = true
