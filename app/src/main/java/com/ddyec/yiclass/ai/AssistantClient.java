@@ -204,7 +204,7 @@ public final class AssistantClient {
     activeConnection.set(connection);
     try {
       checkCancelled();
-      connection.setInstanceFollowRedirects(true);
+      connection.setInstanceFollowRedirects(false);
       connection.setConnectTimeout(20000);
       connection.setReadTimeout(90000);
       connection.setRequestMethod("POST");
