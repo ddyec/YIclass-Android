@@ -4,7 +4,9 @@ import com.ddyec.yiclass.core.Item;
 import com.google.gson.*;
 import com.google.gson.stream.JsonReader;
 import com.google.gson.stream.JsonToken;
+import com.google.gson.stream.JsonWriter;
 import java.io.*;
+import java.nio.charset.StandardCharsets;
 import java.time.*;
 import java.util.*;
 
@@ -12,15 +14,50 @@ public final class Backup {
   private static final int MAX_ITEMS = 5000;
 
   public static String export(Store.Snapshot snapshot, Settings settings) {
-    JsonObject root = new JsonObject();
-    root.addProperty("format", "yiclass-native");
-    root.addProperty("version", 1);
-    root.addProperty("term", settings.term().toString());
-    root.addProperty("zone", settings.zone().getId());
-    root.addProperty("starts", settings.get("starts", ""));
-    root.addProperty("ends", settings.get("ends", ""));
-    root.add("items", Store.JSON.toJsonTree(snapshot.items()));
-    return Store.JSON.toJson(root);
+    StringWriter out = new StringWriter();
+    try {
+      export(snapshot, settings, out);
+    } catch (IOException e) {
+      throw new UncheckedIOException(e);
+    }
+    return out.toString();
+  }
+
+  public static void export(Store.Snapshot snapshot, Settings settings, OutputStream out)
+      throws IOException {
+    BufferedWriter writer =
+        new BufferedWriter(new OutputStreamWriter(out, StandardCharsets.UTF_8));
+    export(snapshot, settings, writer);
+    writer.flush();
+  }
+
+  public static void export(Store.Snapshot snapshot, Settings settings, Writer out)
+      throws IOException {
+    JsonWriter writer = Store.JSON.newJsonWriter(out);
+    writer.beginObject();
+    writer.name("format").value("yiclass-native");
+    writer.name("version").value(1);
+    writer.name("term").value(settings.term().toString());
+    writer.name("zone").value(settings.zone().getId());
+    writer.name("starts").value(settings.get("starts", ""));
+    writer.name("ends").value(settings.get("ends", ""));
+    writer.name("items");
+    List<Item> items = snapshot.items();
+    if (items == null) {
+      boolean serializeNulls = writer.getSerializeNulls();
+      writer.setSerializeNulls(true);
+      writer.nullValue();
+      writer.setSerializeNulls(serializeNulls);
+    } else {
+      TypeAdapter<Item> itemAdapter = Store.JSON.getAdapter(Item.class);
+      writer.beginArray();
+      for (Item item : items) {
+        itemAdapter.write(writer, item);
+      }
+      writer.endArray();
+    }
+    writer.endObject();
+    writer.flush();
   }
 
   public record Decoded(List<Item> items, String term, String zone, String starts, String ends) {}

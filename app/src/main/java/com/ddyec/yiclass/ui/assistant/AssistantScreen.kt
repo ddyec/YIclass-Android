@@ -90,20 +90,21 @@ fun AssistantOverlay(
     pendingThumbnail: Bitmap?,
     lastUndoMessageIndex: Int,
     canUndo: Boolean,
-    archive: AssistantHistoryStore.Archive,
+    archive: AssistantHistoryStore.ArchiveSummary,
     zone: ZoneId,
     onClose: () -> Unit,
     onOpenModelConfig: () -> Unit,
     onNewChat: () -> Unit,
-    onOpenConversation: (AssistantHistoryStore.Conversation) -> Unit,
+    onOpenConversation: (String) -> Unit,
     onDeleteConversation: (String) -> Unit,
-    onRestoreRevision: (AssistantHistoryStore.Revision) -> Unit,
+    onRestoreRevision: (String) -> Unit,
     onPickImage: () -> Unit,
     onPickFile: () -> Unit,
     onClearAttachment: () -> Unit,
     onSend: (String) -> Unit,
     onCancelBusy: () -> Unit,
     onUndoLastChange: () -> Unit,
+    onOpenHistory: () -> Unit = {},
     restoredDraft: String? = null,
     onDraftRestored: () -> Unit = {},
     snackbarHostState: SnackbarHostState? = null
@@ -364,7 +365,10 @@ fun AssistantOverlay(
                                 )
                             }
                             TouchTargetBox(
-                                onClick = { showHistory = true },
+                                onClick = {
+                                    onOpenHistory()
+                                    showHistory = true
+                                },
                                 enabled = !busy,
                                 pressedScale = 0.90f,
                                 role = Role.Button,
@@ -591,9 +595,18 @@ private fun AssistantComposerBar(
                         )
                     }
                     Spacer(Modifier.width(8.dp))
-                    val lbl = if (pendingAttachment.base64Image() != null) {
-                        "已附截图 · ${pendingAttachment.name()}"
-                    } else pendingAttachment.name()
+                    val lbl = when {
+                        pendingAttachment.hasFiles() -> {
+                            val count = pendingAttachment.files().size
+                            if (count > 1) "已附 ${count} 个文件 · ${pendingAttachment.name()}"
+                            else "已附文件 · ${pendingAttachment.name()}"
+                        }
+                        pendingAttachment.effectiveImages().size > 1 ->
+                            "已附 ${pendingAttachment.effectiveImages().size} 页图像 · ${pendingAttachment.name()}"
+                        pendingAttachment.hasImages() ->
+                            "已附截图 · ${pendingAttachment.name()}"
+                        else -> pendingAttachment.name()
+                    }
                     Text(
                         text = lbl,
                         fontSize = 12.5.sp,
@@ -721,7 +734,7 @@ private fun AssistantEmptyStage(
         )
         Spacer(Modifier.height(6.dp))
         Text(
-            text = "自然语言查课调课，或附带课表截图 / PDF 智能整理",
+            text = "自然语言查课调课，或上传表格（.xlsx/.xls/.csv）/ PDF / 截图智能整理",
             fontSize = 13.sp,
             color = cs.onSurfaceVariant,
             textAlign = TextAlign.Center
@@ -952,15 +965,15 @@ private fun ComposerChip(
 
 @Composable
 private fun AssistantHistorySheetContent(
-    archive: AssistantHistoryStore.Archive,
+    archive: AssistantHistoryStore.ArchiveSummary,
     zone: ZoneId,
     onNewChat: () -> Unit,
-    onOpenConversation: (AssistantHistoryStore.Conversation) -> Unit,
+    onOpenConversation: (String) -> Unit,
     onDeleteConversation: (String) -> Unit,
-    onRestoreRevision: (AssistantHistoryStore.Revision) -> Unit
+    onRestoreRevision: (String) -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
-    var confirmRev by remember { mutableStateOf<AssistantHistoryStore.Revision?>(null) }
+    var confirmRev by remember { mutableStateOf<AssistantHistoryStore.RevisionSummary?>(null) }
 
     Column(
         modifier = Modifier
@@ -990,10 +1003,10 @@ private fun AssistantHistorySheetContent(
                     val time = Instant.ofEpochMilli(c.updatedAt).atZone(zone).format(HISTORY_FMT)
                     CleanSettingRow(
                         iconRes = R.drawable.ic_book,
-                        title = if (c.title.isNullOrEmpty()) "新对话" else c.title,
+                        title = c.title.ifEmpty { "新对话" },
                         subtitle = time,
                         showDivider = idx < archive.conversations.lastIndex,
-                        onClick = { onOpenConversation(c) }
+                        onClick = { onOpenConversation(c.id) }
                     ) {
                         IconButton(onClick = { onDeleteConversation(c.id) }) {
                             Icon(
@@ -1017,7 +1030,7 @@ private fun AssistantHistorySheetContent(
             SettingsGroupCard {
                 archive.revisions.forEachIndexed { idx, rev ->
                     val sub = Instant.ofEpochMilli(rev.createdAt).atZone(zone).format(HISTORY_FMT) +
-                        " · ${rev.items.size} 项安排"
+                        " · ${rev.itemCount} 项安排"
                     CleanSettingRow(
                         iconRes = R.drawable.ic_restore,
                         title = "${rev.title} · 更改前",
@@ -1041,11 +1054,11 @@ private fun AssistantHistorySheetContent(
         AlertDialog(
             onDismissRequest = { confirmRev = null },
             title = { Text("恢复课表？") },
-            text = { Text("将恢复到此操作前的 ${rev.items.size} 项安排。") },
+            text = { Text("将恢复到此操作前的 ${rev.itemCount} 项安排。") },
             confirmButton = {
                 TextButton(onClick = {
                     confirmRev = null
-                    onRestoreRevision(rev)
+                    onRestoreRevision(rev.id)
                 }) { Text("恢复") }
             },
             dismissButton = { TextButton(onClick = { confirmRev = null }) { Text("取消") } }

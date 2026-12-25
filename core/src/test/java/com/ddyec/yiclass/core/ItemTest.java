@@ -2,6 +2,8 @@ package com.ddyec.yiclass.core;
 
 import static org.junit.Assert.*;
 
+import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
 import java.util.HashSet;
 import java.util.Set;
 import org.junit.Test;
@@ -196,5 +198,164 @@ public class ItemTest {
         // expected
       }
     }
+  }
+
+  private static Item validCleanItem() {
+    Item item = new Item();
+    item.id = "item-clean-1";
+    item.title = "高等数学";
+    item.location = "致明楼_201";
+    item.teacher = "赵老师";
+    item.notes = "携带计算器";
+    item.type = "COURSE";
+    item.weeks = "1-16";
+    item.date = "";
+    item.day = 1;
+    item.start = 510;
+    item.end = 555;
+    item.excludedDates = new HashSet<>();
+    return item;
+  }
+
+  @Test
+  public void sanitizePreservesCleanReferencesAndMatchesFallbackRules() {
+    Item clean = validCleanItem();
+    String titleRef = clean.title;
+    String locationRef = clean.location;
+    String teacherRef = clean.teacher;
+    String notesRef = clean.notes;
+
+    clean.sanitize();
+    assertSame(titleRef, clean.title);
+    assertSame(locationRef, clean.location);
+    assertSame(teacherRef, clean.teacher);
+    assertSame(notesRef, clean.notes);
+
+    Item dirty = validCleanItem();
+    dirty.title = "  \u2605 高等数学 \uFEFF ";
+    dirty.location = "\t◆致明楼_201\u0007 ";
+    dirty.teacher = " ☆赵老师\n";
+    dirty.notes = " \uFFFD携带计算器\u25CF ";
+    dirty.sanitize();
+    assertEquals("高等数学", dirty.title);
+    assertEquals("致明楼_201", dirty.location);
+    assertEquals("赵老师", dirty.teacher);
+    assertEquals("携带计算器", dirty.notes);
+
+    Item symbolOnly = validCleanItem();
+    symbolOnly.title = " \u2605\uFEFF ";
+    IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, symbolOnly::validate);
+    assertTrue(ex.getMessage().contains("请填写课程或日程名称"));
+
+    Item nullTitle = validCleanItem();
+    nullTitle.title = null;
+    nullTitle.sanitize();
+    assertNull(nullTitle.title);
+    assertThrows(IllegalArgumentException.class, nullTitle::validate);
+  }
+
+  @Test
+  public void validateChecksItemTypeWithoutAllocatingSet() {
+    Item course = validCleanItem();
+    course.type = "COURSE";
+    course.validate();
+
+    Item event = validCleanItem();
+    event.type = "EVENT";
+    event.date = "2026-09-14";
+    event.validate();
+
+    for (String badType : new String[] {"OTHER", "", "course", "event", "COURSE ", null}) {
+      Item invalid = validCleanItem();
+      invalid.type = badType;
+      IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, invalid::validate);
+      assertEquals("未知日程类型", ex.getMessage());
+    }
+  }
+
+  @Test
+  public void validateIsoDatesHandlesLeapYearsAndRejectsInvalidCalendarDates() {
+    String[] validDates = {
+      "0000-02-29",
+      "2000-02-29",
+      "2024-02-29",
+      "2400-02-29",
+      "2026-01-01",
+      "2026-01-31",
+      "2026-02-28",
+      "2026-03-31",
+      "2026-04-30",
+      "2026-05-31",
+      "2026-06-30",
+      "2026-07-31",
+      "2026-08-31",
+      "2026-09-30",
+      "2026-10-31",
+      "2026-11-30",
+      "2026-12-31",
+      "9999-12-31"
+    };
+    for (String d : validDates) {
+      assertTrue("Expected fast-path valid ISO date: " + d, Item.isFastValidIsoDate(d));
+      LocalDate.parse(d);
+
+      Item byDate = validCleanItem();
+      byDate.date = d;
+      byDate.validate();
+
+      Item byExcluded = validCleanItem();
+      byExcluded.excludedDates = new HashSet<>(Set.of(d));
+      byExcluded.validate();
+    }
+
+    String[] invalidDates = {
+      "1900-02-29",
+      "2026-02-29",
+      "2100-02-29",
+      "2026-00-01",
+      "2026-13-01",
+      "2026-01-00",
+      "2026-01-32",
+      "2026-02-30",
+      "2026-04-31",
+      "2026-06-31",
+      "2026-09-31",
+      "2026-11-31",
+      "2026-2-5",
+      "2026/02/05",
+      "2026-02-05 ",
+      " 2026-02-05",
+      "abcd-ef-gh",
+      "2026-02-2a",
+      "not-a-date"
+    };
+    for (String d : invalidDates) {
+      assertFalse("Expected fast-path to reject invalid ISO date: " + d, Item.isFastValidIsoDate(d));
+
+      Item byDate = validCleanItem();
+      byDate.date = d;
+      assertThrows(
+          "Expected DateTimeParseException for date=" + d,
+          DateTimeParseException.class,
+          byDate::validate);
+
+      Item byExcluded = validCleanItem();
+      byExcluded.excludedDates = new HashSet<>(Set.of(d));
+      assertThrows(
+          "Expected DateTimeParseException for excludedDate=" + d,
+          DateTimeParseException.class,
+          byExcluded::validate);
+    }
+
+    Item emptyExcluded = validCleanItem();
+    emptyExcluded.excludedDates = new HashSet<>(Set.of(""));
+    assertThrows(DateTimeParseException.class, emptyExcluded::validate);
+
+    Item nullExcludedEntry = validCleanItem();
+    nullExcludedEntry.excludedDates = new HashSet<>();
+    nullExcludedEntry.excludedDates.add(null);
+    IllegalArgumentException ex =
+        assertThrows(IllegalArgumentException.class, nullExcludedEntry::validate);
+    assertEquals("例外日期不能为空", ex.getMessage());
   }
 }

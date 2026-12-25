@@ -437,6 +437,7 @@ class RecompositionOptimizationTest {
         val gridContentCompositions = AtomicInteger(0)
         val breakBandCompositions = AtomicInteger(0)
         val cardCompositions = ConcurrentHashMap<String, AtomicInteger>()
+        val stackedConflictCardCompositions = ConcurrentHashMap<String, AtomicInteger>()
         val accessibleCardCompositions = ConcurrentHashMap<String, AtomicInteger>()
         var eveningOverride by mutableStateOf<Boolean?>(false)
         var clickedItemId: String? = null
@@ -447,6 +448,9 @@ class RecompositionOptimizationTest {
             WeekGridRecompositionProbe.onBreakBandComposed = { breakBandCompositions.incrementAndGet() }
             WeekGridRecompositionProbe.onGridCourseCardComposed = { id ->
                 cardCompositions.computeIfAbsent(id) { AtomicInteger(0) }.incrementAndGet()
+            }
+            WeekGridRecompositionProbe.onStackedConflictCardComposed = { id ->
+                stackedConflictCardCompositions.computeIfAbsent(id) { AtomicInteger(0) }.incrementAndGet()
             }
             ScheduleCardRecompositionProbe.onAccessibleScheduleCardComposed = { id ->
                 accessibleCardCompositions.computeIfAbsent(id) { AtomicInteger(0) }.incrementAndGet()
@@ -487,6 +491,10 @@ class RecompositionOptimizationTest {
                     .fetchSemanticsNode().boundsInRoot
                 assertEquals("Stacked conflict card shares top with single 2-period card", singleBefore.top, overlapBefore.top, 1f)
                 assertEquals("Stacked conflict card shares height with single 2-period card", singleBefore.height, overlapBefore.height, 1f)
+                assertTrue(
+                    "StackedConflictCourseCard must record initial composition for overlapA",
+                    (stackedConflictCardCompositions[overlapA.id]?.get() ?: 0) >= 1
+                )
 
                 // Step frame-by-frame through the full spring animation when expanding evening classes
                 composeRule.mainClock.autoAdvance = false
@@ -508,6 +516,7 @@ class RecompositionOptimizationTest {
                     val gridAfterToggleFrame = gridContentCompositions.get()
                     val breakAfterToggleFrame = breakBandCompositions.get()
                     val cardsSnapshotAfterToggle = cardCompositions.mapValues { it.value.get() }
+                    val stackedSnapshotAfterToggle = stackedConflictCardCompositions.mapValues { it.value.get() }
                     val accessibleSnapshotAfterToggle = accessibleCardCompositions.mapValues { it.value.get() }
 
                     // Drive 45 spring animation frames (~720ms > 550ms settle time)
@@ -524,6 +533,9 @@ class RecompositionOptimizationTest {
                     val totalCardAnimDelta = cardCompositions.entries.sumOf { (id, count) ->
                         count.get() - (cardsSnapshotAfterToggle[id] ?: 0)
                     }
+                    val maxStackedAnimDelta = stackedConflictCardCompositions.entries.maxOfOrNull { (id, count) ->
+                        count.get() - (stackedSnapshotAfterToggle[id] ?: 0)
+                    } ?: 0
                     val maxAccessibleAnimDelta = accessibleCardCompositions.entries.maxOfOrNull { (id, count) ->
                         count.get() - (accessibleSnapshotAfterToggle[id] ?: 0)
                     } ?: 0
@@ -548,6 +560,10 @@ class RecompositionOptimizationTest {
                     assertTrue(
                         "Each GridCourseCard must recompose at most once during rowH animation (threshold crossing only), got $maxCardAnimDelta",
                         maxCardAnimDelta <= 1
+                    )
+                    assertTrue(
+                        "Each StackedConflictCourseCard must recompose at most once during rowH animation (threshold crossing only), got $maxStackedAnimDelta",
+                        maxStackedAnimDelta <= 1
                     )
                     assertTrue(
                         "Each AccessibleScheduleCard must recompose at most once during rowH animation, got $maxAccessibleAnimDelta",
@@ -592,6 +608,7 @@ class RecompositionOptimizationTest {
                     val gridAfterCollapseFrame = gridContentCompositions.get()
                     val breakAfterCollapseFrame = breakBandCompositions.get()
                     val cardsSnapshotAfterCollapse = cardCompositions.mapValues { it.value.get() }
+                    val stackedSnapshotAfterCollapse = stackedConflictCardCompositions.mapValues { it.value.get() }
 
                     repeat(45) {
                         composeRule.mainClock.advanceTimeBy(16L)
@@ -603,12 +620,19 @@ class RecompositionOptimizationTest {
                     val collapseMaxCardAnimDelta = cardCompositions.entries.maxOfOrNull { (id, count) ->
                         count.get() - (cardsSnapshotAfterCollapse[id] ?: 0)
                     } ?: 0
+                    val collapseMaxStackedAnimDelta = stackedConflictCardCompositions.entries.maxOfOrNull { (id, count) ->
+                        count.get() - (stackedSnapshotAfterCollapse[id] ?: 0)
+                    } ?: 0
 
                     assertEquals("Collapse intermediate frames must trigger 0 grid recompositions", 0, collapseGridAnimDelta)
                     assertEquals("Collapse intermediate frames must trigger 0 BreakBand recompositions", 0, collapseBreakAnimDelta)
                     assertTrue(
                         "Collapse intermediate frames must trigger <= 1 recomposition per card, got $collapseMaxCardAnimDelta",
                         collapseMaxCardAnimDelta <= 1
+                    )
+                    assertTrue(
+                        "Collapse intermediate frames must trigger <= 1 recomposition per stacked conflict card, got $collapseMaxStackedAnimDelta",
+                        collapseMaxStackedAnimDelta <= 1
                     )
 
                     val singleAfterCollapse = composeRule.onNode(hasContentDescription(singleCourse.title, substring = true))
@@ -629,6 +653,7 @@ class RecompositionOptimizationTest {
             WeekGridRecompositionProbe.onGridContentComposed = null
             WeekGridRecompositionProbe.onBreakBandComposed = null
             WeekGridRecompositionProbe.onGridCourseCardComposed = null
+            WeekGridRecompositionProbe.onStackedConflictCardComposed = null
             ScheduleCardRecompositionProbe.onAccessibleScheduleCardComposed = null
         }
     }

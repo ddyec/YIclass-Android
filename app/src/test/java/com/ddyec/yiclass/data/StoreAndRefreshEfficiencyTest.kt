@@ -128,18 +128,25 @@ class StoreAndRefreshEfficiencyTest {
 
         val snapshotCalls = AtomicInteger(0)
         val historyLoadCalls = AtomicInteger(0)
+        val historyCopyCalls = AtomicInteger(0)
         StoreTestHooks.setOnSnapshot { snapshotCalls.incrementAndGet() }
         StoreTestHooks.setOnHistoryLoad { historyLoadCalls.incrementAndGet() }
+        StoreTestHooks.setOnHistoryCopyArchive { historyCopyCalls.incrementAndGet() }
 
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-            fun drainStorage() {
-                val latch = CountDownLatch(1)
-                scenario.onActivity { a -> a.storageExecutor.execute { latch.countDown() } }
-                assertTrue("storageExecutor timed out", latch.await(5, TimeUnit.SECONDS))
+            fun drainExecutors() {
+                val storageLatch = CountDownLatch(1)
+                val historyLatch = CountDownLatch(1)
+                scenario.onActivity { a ->
+                    a.storageExecutor.execute { storageLatch.countDown() }
+                    a.historyExecutor.execute { historyLatch.countDown() }
+                }
+                assertTrue("storageExecutor timed out", storageLatch.await(5, TimeUnit.SECONDS))
+                assertTrue("historyExecutor timed out", historyLatch.await(5, TimeUnit.SECONDS))
                 Shadows.shadowOf(Looper.getMainLooper()).idle()
             }
 
-            drainStorage()
+            drainExecutors()
 
             assertEquals(
                 "Cold start across onCreate, onResume, Reminders.refresh, and 3 widgets must run 1 Store.snapshot()",
@@ -147,9 +154,14 @@ class StoreAndRefreshEfficiencyTest {
                 snapshotCalls.get()
             )
             assertEquals(
-                "Cold start must run 1 AssistantHistoryStore.load()",
-                1,
+                "Cold start without opening assistant must run 0 AssistantHistoryStore disk loads",
+                0,
                 historyLoadCalls.get()
+            )
+            assertEquals(
+                "Cold start without opening assistant must run 0 copyArchive() calls",
+                0,
+                historyCopyCalls.get()
             )
 
             scenario.onActivity { a ->
@@ -159,7 +171,7 @@ class StoreAndRefreshEfficiencyTest {
             // Warm resume when storage has not changed should not re-read snapshot or history
             scenario.moveToState(Lifecycle.State.STARTED)
             scenario.moveToState(Lifecycle.State.RESUMED)
-            drainStorage()
+            drainExecutors()
 
             assertEquals(
                 "Warm resume with unchanged revision must not re-run Store.snapshot()",
@@ -167,10 +179,33 @@ class StoreAndRefreshEfficiencyTest {
                 snapshotCalls.get()
             )
             assertEquals(
-                "Warm resume with unchanged history must not re-run AssistantHistoryStore.load()",
+                "Warm resume without opening assistant must run 0 AssistantHistoryStore disk loads",
+                0,
+                historyLoadCalls.get()
+            )
+            assertEquals(
+                "Warm resume without opening assistant must run 0 copyArchive() calls",
+                0,
+                historyCopyCalls.get()
+            )
+
+            // Opening the assistant lazily loads assistant-history.json once without copyArchive()
+            scenario.onActivity { a -> a.openAssistant() }
+            drainExecutors()
+
+            assertEquals(
+                "First openAssistant() must run exactly 1 AssistantHistoryStore disk load",
                 1,
                 historyLoadCalls.get()
             )
+            assertEquals(
+                "openAssistant() must use summary loading with 0 copyArchive() calls",
+                0,
+                historyCopyCalls.get()
+            )
+            scenario.onActivity { a ->
+                assertEquals(1, a.archiveState.conversations.size)
+            }
         }
     }
 
@@ -1055,11 +1090,10 @@ class StoreAndRefreshEfficiencyTest {
                 // 3. Warm revision restore: target modifies 1 item and removes 1 item => K=2 row writes
                 val revItems = initial.dropLast(1).map { it.copy() }
                 revItems[3].location = "敏行楼_502"
-                val rev = AssistantHistoryStore.Revision().apply {
-                    title = "历史快照"
-                    items = ArrayList(revItems)
+                scenario.onActivity { a ->
+                    val revId = a.historyStore.recordRevisionSummary("历史快照", revItems).revisions[0].id
+                    a.restoreAssistantRevision(revId)
                 }
-                scenario.onActivity { a -> a.restoreAssistantRevision(rev) }
                 drainAll()
                 scenario.onActivity { a ->
                     assertEquals(24, a.itemsState.size)
