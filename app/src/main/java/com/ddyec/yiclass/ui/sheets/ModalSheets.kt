@@ -1332,12 +1332,17 @@ fun AiConfigSheetContent(
     hasSavedKey: Boolean,
     onSave: (modelId: String, thinking: Boolean, newKey: String) -> Unit,
     onClearKey: () -> Unit,
-    onCancel: () -> Unit
+    onCancel: () -> Unit,
+    currentFallbackToAi: Boolean = true,
+    currentPreferRawFile: Boolean = false,
+    onSaveImportPrefs: (fallbackToAi: Boolean, preferRawFile: Boolean) -> Unit = { _, _ -> }
 ) {
     val cs = MaterialTheme.colorScheme
     var tierIdx by remember { mutableIntStateOf(if (currentModel == "deepseek-v4-pro") 1 else 0) }
     var keyText by remember { mutableStateOf("") }
     var thinking by remember { mutableStateOf(currentThinking) }
+    var fallbackToAi by remember { mutableStateOf(currentFallbackToAi) }
+    var preferRawFile by remember { mutableStateOf(currentPreferRawFile) }
 
     Text("DeepSeek AI 助手", style = MaterialTheme.typography.headlineSmall, color = cs.onSurface)
     Spacer(Modifier.height(14.dp))
@@ -1370,14 +1375,33 @@ fun AiConfigSheetContent(
             subtitle = "开启更深入的冲突检测与排课规划",
             checked = thinking,
             onCheckedChange = { thinking = it },
-            showDivider = false
+            showDivider = true
         )
+        YIToggleRow(
+            iconRes = R.drawable.ic_upload_file,
+            title = "本地识别失败时直接交由 AI",
+            subtitle = "支持表格（.xlsx/.xls/.csv）、PDF 与截图，本地无法完整解析时直接交付 AI 生成标准课表",
+            checked = fallbackToAi,
+            onCheckedChange = { fallbackToAi = it },
+            showDivider = fallbackToAi
+        )
+        if (fallbackToAi) {
+            YIToggleRow(
+                iconRes = R.drawable.ic_document,
+                title = "PDF 优先直传原始文件",
+                subtitle = "优先以 file 格式直传原文件，接口不支持时自动回退为高清页图",
+                checked = preferRawFile,
+                onCheckedChange = { preferRawFile = it },
+                showDivider = false
+            )
+        }
     }
 
     Spacer(Modifier.height(18.dp))
     Button(
         onClick = {
             val modelId = if (tierIdx == 1) "deepseek-v4-pro" else "deepseek-flash"
+            onSaveImportPrefs(fallbackToAi, preferRawFile)
             onSave(modelId, thinking, keyText.trim())
         },
         shape = CircleShape,

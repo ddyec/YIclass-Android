@@ -1,0 +1,853 @@
+package com.ddyec.yiclass.core;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.Charset;
+import java.nio.charset.CharsetDecoder;
+import java.nio.charset.CodingErrorAction;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
+import javax.xml.parsers.SAXParser;
+import javax.xml.parsers.SAXParserFactory;
+import org.xml.sax.Attributes;
+import org.xml.sax.helpers.DefaultHandler;
+
+/**
+ * Lossless, dependency-free extractor for common timetable spreadsheets (.xlsx, HTML/XML .xls,
+ * .csv, .tsv) so tabular data reaches the AI assistant intact without lossy PDF layout clipping.
+ */
+public final class SpreadsheetExtractor {
+  public static final int MAX_OUTPUT_CHARACTERS = 100_000;
+  private static final int MAX_ZIP_ENTRIES = 256;
+  private static final int MAX_ZIP_ENTRY_BYTES = 8_000_000;
+  private static final int MAX_TOTAL_UNCOMPRESSED_BYTES = 16_000_000;
+  private static final int MAX_COLUMN_COUNT = 64;
+
+  private static final Pattern ROW_PATTERN =
+      Pattern.compile("<tr\\b[^>]*>(.*?)</tr>", Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+  private static final Pattern CELL_PATTERN =
+      Pattern.compile("<t[dh]\\b[^>]*>(.*?)</t[dh]>", Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+  private static final Pattern BR_PATTERN = Pattern.compile("<br\\s*/?>", Pattern.CASE_INSENSITIVE);
+  private static final Pattern TAG_PATTERN = Pattern.compile("<[^>]+>", Pattern.DOTALL);
+  private static final Pattern NUMERIC_ENTITY_PATTERN =
+      Pattern.compile("&#(?:x([0-9a-fA-F]+)|(\\d+));");
+  private static final Pattern SHEET_NUMBER_PATTERN = Pattern.compile("(\\d+)");
+
+  private SpreadsheetExtractor() {}
+
+  private record Cell(int column, String value) {}
+
+  private record Row(int rowNumber, List<Cell> cells) {}
+
+  private record SheetRef(String name, String path) {}
+
+  /** Decodes UTF-8 (with optional BOM), UTF-16, or GB18030/GBK text. Rejects binary blobs. */
+  public static String decodeText(byte[] data) {
+    if (data == null || data.length == 0) return null;
+
+    if (data.length >= 3
+        && (data[0] & 0xFF) == 0xEF
+        && (data[1] & 0xFF) == 0xBB
+        && (data[2] & 0xFF) == 0xBF) {
+      String utf8 = decodeStrict(data, 3, data.length - 3, StandardCharsets.UTF_8);
+      if (utf8 != null && !containsNullByte(utf8)) return utf8;
+    }
+
+    if (data.length >= 2) {
+      int b0 = data[0] & 0xFF;
+      int b1 = data[1] & 0xFF;
+      if (b0 == 0xFE && b1 == 0xFF) {
+        String utf16 = decodeStrict(data, 2, data.length - 2, StandardCharsets.UTF_16BE);
+        if (utf16 != null && !containsNullByte(utf16)) return utf16;
+      } else if (b0 == 0xFF && b1 == 0xFE) {
+        String utf16 = decodeStrict(data, 2, data.length - 2, StandardCharsets.UTF_16LE);
+        if (utf16 != null && !containsNullByte(utf16)) return utf16;
+      }
+    }
+
+    String utf8 = decodeStrict(data, 0, data.length, StandardCharsets.UTF_8);
+    if (utf8 != null && !containsNullByte(utf8)) return utf8;
+
+    for (String charsetName : new String[] {"GB18030", "GBK"}) {
+      try {
+        if (Charset.isSupported(charsetName)) {
+          String gbk = decodeStrict(data, 0, data.length, Charset.forName(charsetName));
+          if (gbk != null && !containsNullByte(gbk)) return gbk;
+        }
+      } catch (Exception ignored) {
+      }
+    }
+    return null;
+  }
+
+  private static String decodeStrict(byte[] data, int offset, int length, Charset charset) {
+    try {
+      CharsetDecoder decoder =
+          charset
+              .newDecoder()
+              .onMalformedInput(CodingErrorAction.REPORT)
+              .onUnmappableCharacter(CodingErrorAction.REPORT);
+      CharBuffer out = decoder.decode(ByteBuffer.wrap(data, offset, length));
+      return out.toString();
+    } catch (CharacterCodingException e) {
+      return null;
+    }
+  }
+
+  private static boolean containsNullByte(String text) {
+    return text.indexOf('\0') >= 0;
+  }
+
+  /**
+   * Attempts to extract structured tabular text from .xlsx, HTML/SpreadsheetML .xls, .csv, or .tsv
+   * data. Returns {@code null} when the payload is not a supported spreadsheet format (e.g., legacy
+   * binary OLE2 .xls or .numbers).
+   */
+  public static String extract(byte[] data, String filename) {
+    if (data == null || data.length == 0) return null;
+    String ext = fileExtension(filename);
+
+    // 1. OOXML .xlsx (ZIP archive)
+    if (startsWith(data, 0x50, 0x4B, 0x03, 0x04)) {
+      String extracted = extractXlsx(data);
+      return extracted == null ? null : truncate(extracted);
+    }
+
+    // Reject legacy binary OLE2 .xls (let caller hand raw file to AI)
+    if (startsWith(data, 0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1)) {
+      return null;
+    }
+
+    String text = decodeText(data);
+    if (text == null) return null;
+    String trimmed = text.trim();
+    if (trimmed.isEmpty()) return null;
+
+    String loweredPrefix =
+        trimmed.substring(0, Math.min(trimmed.length(), 4096)).toLowerCase(Locale.ROOT);
+
+    // 2. Excel 2003 SpreadsheetML XML (.xls / .xml exported by many school portals)
+    if (loweredPrefix.contains("<workbook")
+        && (loweredPrefix.contains("<worksheet") || loweredPrefix.contains("<row"))) {
+      String extracted = extractSpreadsheetML(trimmed.getBytes(StandardCharsets.UTF_8));
+      if (extracted != null) return truncate(extracted);
+    }
+
+    // 3. HTML table (many Chinese university portal .xls exports are HTML tables)
+    if (loweredPrefix.contains("<table")
+        || loweredPrefix.contains("<html")
+        || loweredPrefix.contains("<tr")) {
+      String extracted = extractHtmlTable(trimmed);
+      if (extracted != null) return truncate(extracted);
+    }
+
+    // 4. CSV / TSV
+    if ("csv".equals(ext) || "tsv".equals(ext)) {
+      char delimiter = "tsv".equals(ext) ? '\t' : detectDelimiter(trimmed);
+      String extracted = extractDelimited(trimmed, delimiter);
+      if (extracted != null) return truncate(extracted);
+    }
+
+    return null;
+  }
+
+  private static boolean startsWith(byte[] data, int... prefix) {
+    if (data.length < prefix.length) return false;
+    for (int i = 0; i < prefix.length; i++) {
+      if ((data[i] & 0xFF) != prefix[i]) return false;
+    }
+    return true;
+  }
+
+  private static String fileExtension(String filename) {
+    if (filename == null) return "";
+    int dot = filename.lastIndexOf('.');
+    if (dot < 0 || dot == filename.length() - 1) return "";
+    return filename.substring(dot + 1).trim().toLowerCase(Locale.ROOT);
+  }
+
+  private static String truncate(String text) {
+    if (text.length() <= MAX_OUTPUT_CHARACTERS) return text;
+    return text.substring(0, MAX_OUTPUT_CHARACTERS);
+  }
+
+  private static String columnLabel(int index) {
+    int n = index + 1;
+    StringBuilder sb = new StringBuilder();
+    while (n > 0) {
+      int rem = (n - 1) % 26;
+      sb.append((char) ('A' + rem));
+      n = (n - 1) / 26;
+    }
+    return sb.reverse().toString();
+  }
+
+  private static int columnIndexFromCellRef(String ref) {
+    if (ref == null || ref.isEmpty()) return -1;
+    int index = 0;
+    boolean sawLetter = false;
+    for (int i = 0; i < ref.length(); i++) {
+      char c = ref.charAt(i);
+      if (c >= 'A' && c <= 'Z') {
+        sawLetter = true;
+        index = index * 26 + (c - 'A' + 1);
+      } else if (c >= 'a' && c <= 'z') {
+        sawLetter = true;
+        index = index * 26 + (c - 'a' + 1);
+      } else {
+        break;
+      }
+      if (index > MAX_COLUMN_COUNT) return -1;
+    }
+    return sawLetter ? (index - 1) : -1;
+  }
+
+  private static String cleanCellValue(String raw) {
+    if (raw == null || raw.isEmpty()) return "";
+    String normalized = raw.replace("\r\n", "\n").replace('\r', '\n');
+    String[] parts = normalized.split("\n");
+    StringBuilder sb = new StringBuilder();
+    for (String part : parts) {
+      String trimmed = part.trim();
+      if (trimmed.isEmpty()) continue;
+      if (sb.length() > 0) sb.append(" / ");
+      sb.append(trimmed);
+    }
+    return sb.toString();
+  }
+
+  private static String formatSheet(String name, List<Row> rows) {
+    List<String> lines = new ArrayList<>();
+    boolean hasName = name != null && !name.trim().isEmpty();
+    if (hasName) {
+      lines.add("[工作表: " + name.trim() + "]");
+    }
+    for (Row row : rows) {
+      List<Cell> sorted = new ArrayList<>(row.cells());
+      sorted.sort(Comparator.comparingInt(Cell::column));
+      List<String> rendered = new ArrayList<>();
+      for (Cell cell : sorted) {
+        String cleaned = cleanCellValue(cell.value());
+        if (!cleaned.isEmpty()) {
+          rendered.add(columnLabel(cell.column()) + "=" + cleaned);
+        }
+      }
+      if (!rendered.isEmpty()) {
+        lines.add("行" + row.rowNumber() + ": " + String.join(" | ", rendered));
+      }
+    }
+    if (lines.size() <= (hasName ? 1 : 0)) return null;
+    return String.join("\n", lines);
+  }
+
+  private static SAXParser createSecureSaxParser() throws Exception {
+    SAXParserFactory factory = SAXParserFactory.newInstance();
+    factory.setNamespaceAware(false);
+    setFeatureSafe(factory, "http://apache.org/xml/features/disallow-doctype-decl", true);
+    setFeatureSafe(factory, "http://xml.org/sax/features/external-general-entities", false);
+    setFeatureSafe(factory, "http://xml.org/sax/features/external-parameter-entities", false);
+    setFeatureSafe(factory, "http://apache.org/xml/features/nonvalidating/load-external-dtd", false);
+    return factory.newSAXParser();
+  }
+
+  private static void setFeatureSafe(SAXParserFactory factory, String name, boolean value) {
+    try {
+      factory.setFeature(name, value);
+    } catch (Exception ignored) {
+    }
+  }
+
+  private static String localName(String qName) {
+    if (qName == null) return "";
+    int colon = qName.lastIndexOf(':');
+    return colon >= 0 ? qName.substring(colon + 1) : qName;
+  }
+
+  // MARK: - XLSX (ZIP + OOXML)
+
+  private static String extractXlsx(byte[] data) {
+    Map<String, byte[]> entries = readBoundedZipEntries(data);
+    if (entries == null || entries.isEmpty()) return null;
+
+    List<String> sharedStrings = new ArrayList<>();
+    byte[] sstData = getEntry(entries, "xl/sharedStrings.xml");
+    if (sstData != null) {
+      sharedStrings = parseSharedStrings(sstData);
+    }
+
+    List<SheetRef> sheets = resolveSheetOrder(entries);
+    if (sheets.isEmpty()) return null;
+
+    List<String> sections = new ArrayList<>();
+    for (SheetRef sheet : sheets) {
+      byte[] sheetData = getEntry(entries, sheet.path());
+      if (sheetData == null) continue;
+      List<Row> rows = parseWorksheet(sheetData, sharedStrings);
+      String formatted = formatSheet(sheet.name(), rows);
+      if (formatted != null) {
+        sections.add(formatted);
+      }
+    }
+    if (sections.isEmpty()) return null;
+    return String.join("\n\n", sections);
+  }
+
+  private static byte[] getEntry(Map<String, byte[]> entries, String name) {
+    byte[] exact = entries.get(name);
+    if (exact != null) return exact;
+    return entries.get(name.toLowerCase(Locale.ROOT));
+  }
+
+  private static Map<String, byte[]> readBoundedZipEntries(byte[] data) {
+    Map<String, byte[]> entries = new LinkedHashMap<>();
+    int entryCount = 0;
+    long totalBytes = 0;
+    try (ZipInputStream zis = new ZipInputStream(new ByteArrayInputStream(data))) {
+      ZipEntry entry;
+      byte[] buffer = new byte[8192];
+      while ((entry = zis.getNextEntry()) != null) {
+        if (++entryCount > MAX_ZIP_ENTRIES) {
+          return null;
+        }
+        String name = entry.getName();
+        if (entry.isDirectory() || name == null || name.isEmpty()) {
+          zis.closeEntry();
+          continue;
+        }
+        String lower = name.toLowerCase(Locale.ROOT);
+        boolean needed =
+            lower.equals("xl/workbook.xml")
+                || lower.equals("xl/_rels/workbook.xml.rels")
+                || lower.equals("xl/sharedstrings.xml")
+                || (lower.startsWith("xl/worksheets/") && lower.endsWith(".xml"));
+        if (!needed) {
+          // Still guard against massive skipped entries? No need to inflate skipped media,
+          // just closeEntry() which skips the compressed stream safely.
+          zis.closeEntry();
+          continue;
+        }
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        int n;
+        while ((n = zis.read(buffer)) != -1) {
+          if (out.size() + n > MAX_ZIP_ENTRY_BYTES) {
+            return null;
+          }
+          totalBytes += n;
+          if (totalBytes > MAX_TOTAL_UNCOMPRESSED_BYTES) {
+            return null;
+          }
+          out.write(buffer, 0, n);
+        }
+        byte[] content = out.toByteArray();
+        entries.put(name, content);
+        entries.put(lower, content);
+        zis.closeEntry();
+      }
+    } catch (IOException e) {
+      return null;
+    }
+    return entries;
+  }
+
+  private static List<SheetRef> resolveSheetOrder(Map<String, byte[]> entries) {
+    byte[] workbookData = getEntry(entries, "xl/workbook.xml");
+    byte[] relsData = getEntry(entries, "xl/_rels/workbook.xml.rels");
+    if (workbookData != null && relsData != null) {
+      Map<String, String> relMap = parseWorkbookRelationships(relsData);
+      List<SheetRef> workbookSheets = parseWorkbookSheets(workbookData);
+      List<SheetRef> resolved = new ArrayList<>();
+      for (SheetRef sheet : workbookSheets) {
+        String target = relMap.get(sheet.path());
+        if (target == null) continue;
+        String normalized;
+        if (target.startsWith("/")) {
+          normalized = target.substring(1);
+        } else if (target.startsWith("xl/")) {
+          normalized = target;
+        } else {
+          normalized = "xl/" + target;
+        }
+        resolved.add(new SheetRef(sheet.name(), normalized));
+      }
+      if (!resolved.isEmpty()) return resolved;
+    }
+
+    Set<String> seenLower = new HashSet<>();
+    List<String> sheetPaths = new ArrayList<>();
+    for (String key : entries.keySet()) {
+      String lower = key.toLowerCase(Locale.ROOT);
+      if (lower.startsWith("xl/worksheets/sheet")
+          && lower.endsWith(".xml")
+          && seenLower.add(lower)) {
+        sheetPaths.add(key);
+      }
+    }
+    sheetPaths.sort(
+        Comparator.comparingInt(SpreadsheetExtractor::extractLeadingNumber)
+            .thenComparing(String::compareToIgnoreCase));
+    List<SheetRef> fallback = new ArrayList<>(sheetPaths.size());
+    for (int i = 0; i < sheetPaths.size(); i++) {
+      fallback.add(new SheetRef("Sheet" + (i + 1), sheetPaths.get(i)));
+    }
+    return fallback;
+  }
+
+  private static int extractLeadingNumber(String path) {
+    Matcher m = SHEET_NUMBER_PATTERN.matcher(path);
+    if (m.find()) {
+      try {
+        return Integer.parseInt(m.group(1));
+      } catch (NumberFormatException ignored) {
+      }
+    }
+    return Integer.MAX_VALUE;
+  }
+
+  private static List<String> parseSharedStrings(byte[] data) {
+    List<String> strings = new ArrayList<>();
+    try {
+      SAXParser parser = createSecureSaxParser();
+      parser.parse(
+          new ByteArrayInputStream(data),
+          new DefaultHandler() {
+            boolean inSi = false;
+            boolean inText = false;
+            final StringBuilder current = new StringBuilder();
+
+            @Override
+            public void startElement(
+                String uri, String localName, String qName, Attributes attributes) {
+              String local = localName(qName);
+              if ("si".equals(local)) {
+                inSi = true;
+                current.setLength(0);
+              } else if (inSi && "t".equals(local)) {
+                inText = true;
+              }
+            }
+
+            @Override
+            public void characters(char[] ch, int start, int length) {
+              if (inText) current.append(ch, start, length);
+            }
+
+            @Override
+            public void endElement(String uri, String localName, String qName) {
+              String local = localName(qName);
+              if ("t".equals(local)) {
+                inText = false;
+              } else if ("si".equals(local)) {
+                strings.add(current.toString());
+                inSi = false;
+              }
+            }
+          });
+    } catch (Exception ignored) {
+    }
+    return strings;
+  }
+
+  private static Map<String, String> parseWorkbookRelationships(byte[] data) {
+    Map<String, String> map = new HashMap<>();
+    try {
+      SAXParser parser = createSecureSaxParser();
+      parser.parse(
+          new ByteArrayInputStream(data),
+          new DefaultHandler() {
+            @Override
+            public void startElement(
+                String uri, String localName, String qName, Attributes attributes) {
+              if ("Relationship".equals(localName(qName))) {
+                String id = attributes.getValue("Id");
+                String target = attributes.getValue("Target");
+                if (id != null && target != null) {
+                  map.put(id, target);
+                }
+              }
+            }
+          });
+    } catch (Exception ignored) {
+    }
+    return map;
+  }
+
+  private static List<SheetRef> parseWorkbookSheets(byte[] data) {
+    List<SheetRef> sheets = new ArrayList<>();
+    try {
+      SAXParser parser = createSecureSaxParser();
+      parser.parse(
+          new ByteArrayInputStream(data),
+          new DefaultHandler() {
+            @Override
+            public void startElement(
+                String uri, String localName, String qName, Attributes attributes) {
+              if ("sheet".equals(localName(qName))) {
+                String name = attributes.getValue("name");
+                String relId = attributes.getValue("r:id");
+                if (relId == null) relId = attributes.getValue("id");
+                if (name != null && relId != null) {
+                  sheets.add(new SheetRef(name, relId));
+                }
+              }
+            }
+          });
+    } catch (Exception ignored) {
+    }
+    return sheets;
+  }
+
+  private static List<Row> parseWorksheet(byte[] data, List<String> sharedStrings) {
+    List<Row> rows = new ArrayList<>();
+    try {
+      SAXParser parser = createSecureSaxParser();
+      parser.parse(
+          new ByteArrayInputStream(data),
+          new DefaultHandler() {
+            int currentRowNumber = 0;
+            List<Cell> currentRowCells = new ArrayList<>();
+            int nextColumn = 0;
+            boolean inCell = false;
+            int cellColumn = 0;
+            String cellType = "";
+            boolean capturingValue = false;
+            final StringBuilder valueBuffer = new StringBuilder();
+
+            @Override
+            public void startElement(
+                String uri, String localName, String qName, Attributes attributes) {
+              String local = localName(qName);
+              switch (local) {
+                case "row" -> {
+                  String rAttr = attributes.getValue("r");
+                  int parsedRow = parseIntOrDefault(rAttr, currentRowNumber + 1);
+                  currentRowNumber = parsedRow;
+                  currentRowCells = new ArrayList<>();
+                  nextColumn = 0;
+                }
+                case "c" -> {
+                  inCell = true;
+                  String tAttr = attributes.getValue("t");
+                  cellType = tAttr == null ? "" : tAttr;
+                  String ref = attributes.getValue("r");
+                  int col = columnIndexFromCellRef(ref);
+                  if (col >= 0) {
+                    cellColumn = col;
+                    nextColumn = col + 1;
+                  } else {
+                    cellColumn = nextColumn;
+                    nextColumn++;
+                  }
+                  valueBuffer.setLength(0);
+                }
+                case "v", "t" -> {
+                  if (inCell) capturingValue = true;
+                }
+                default -> {}
+              }
+            }
+
+            @Override
+            public void characters(char[] ch, int start, int length) {
+              if (capturingValue) valueBuffer.append(ch, start, length);
+            }
+
+            @Override
+            public void endElement(String uri, String localName, String qName) {
+              String local = localName(qName);
+              switch (local) {
+                case "v", "t" -> capturingValue = false;
+                case "c" -> {
+                  inCell = false;
+                  String raw = valueBuffer.toString();
+                  String resolved;
+                  if ("s".equals(cellType)) {
+                    int idx = parseIntOrDefault(raw.trim(), -1);
+                    resolved =
+                        (idx >= 0 && idx < sharedStrings.size()) ? sharedStrings.get(idx) : "";
+                  } else if ("b".equals(cellType)) {
+                    resolved = "1".equals(raw.trim()) ? "TRUE" : "FALSE";
+                  } else {
+                    resolved = raw;
+                  }
+                  if (!resolved.trim().isEmpty()) {
+                    currentRowCells.add(new Cell(cellColumn, resolved));
+                  }
+                  valueBuffer.setLength(0);
+                }
+                case "row" -> {
+                  if (!currentRowCells.isEmpty()) {
+                    rows.add(new Row(currentRowNumber, currentRowCells));
+                  }
+                }
+                default -> {}
+              }
+            }
+          });
+    } catch (Exception ignored) {
+    }
+    return rows;
+  }
+
+  // MARK: - SpreadsheetML XML (.xls / .xml)
+
+  private static String extractSpreadsheetML(byte[] data) {
+    List<String> sections = new ArrayList<>();
+    try {
+      SAXParser parser = createSecureSaxParser();
+      parser.parse(
+          new ByteArrayInputStream(data),
+          new DefaultHandler() {
+            String currentSheetName = null;
+            List<Row> currentRows = new ArrayList<>();
+            int currentRowNumber = 0;
+            List<Cell> currentRowCells = new ArrayList<>();
+            int nextColumn = 0;
+            int currentColumn = 0;
+            boolean inData = false;
+            final StringBuilder buffer = new StringBuilder();
+
+            @Override
+            public void startElement(
+                String uri, String localName, String qName, Attributes attributes) {
+              String local = localName(qName);
+              switch (local) {
+                case "Worksheet" -> {
+                  String name = attributes.getValue("ss:Name");
+                  if (name == null) name = attributes.getValue("Name");
+                  currentSheetName = name;
+                  currentRows = new ArrayList<>();
+                  currentRowNumber = 0;
+                }
+                case "Row" -> {
+                  String idxAttr = attributes.getValue("ss:Index");
+                  if (idxAttr == null) idxAttr = attributes.getValue("Index");
+                  currentRowNumber = parseIntOrDefault(idxAttr, currentRowNumber + 1);
+                  currentRowCells = new ArrayList<>();
+                  nextColumn = 0;
+                }
+                case "Cell" -> {
+                  String idxAttr = attributes.getValue("ss:Index");
+                  if (idxAttr == null) idxAttr = attributes.getValue("Index");
+                  int idx = parseIntOrDefault(idxAttr, -1);
+                  if (idx >= 1) {
+                    currentColumn = idx - 1;
+                    nextColumn = idx;
+                  } else {
+                    currentColumn = nextColumn;
+                    nextColumn++;
+                  }
+                  buffer.setLength(0);
+                }
+                case "Data" -> {
+                  inData = true;
+                  buffer.setLength(0);
+                }
+                default -> {}
+              }
+            }
+
+            @Override
+            public void characters(char[] ch, int start, int length) {
+              if (inData) buffer.append(ch, start, length);
+            }
+
+            @Override
+            public void endElement(String uri, String localName, String qName) {
+              String local = localName(qName);
+              switch (local) {
+                case "Data" -> {
+                  inData = false;
+                  String val = buffer.toString();
+                  if (!val.trim().isEmpty()) {
+                    currentRowCells.add(new Cell(currentColumn, val));
+                  }
+                }
+                case "Row" -> {
+                  if (!currentRowCells.isEmpty()) {
+                    currentRows.add(new Row(currentRowNumber, currentRowCells));
+                  }
+                }
+                case "Worksheet" -> {
+                  if (!currentRows.isEmpty()) {
+                    String formatted = formatSheet(currentSheetName, currentRows);
+                    if (formatted != null) sections.add(formatted);
+                  }
+                }
+                default -> {}
+              }
+            }
+          });
+    } catch (Exception e) {
+      return null;
+    }
+    if (sections.isEmpty()) return null;
+    return String.join("\n\n", sections);
+  }
+
+  // MARK: - HTML Tables (portal-exported .xls / .html)
+
+  private static String extractHtmlTable(String html) {
+    Matcher rowMatcher = ROW_PATTERN.matcher(html);
+    List<Row> rows = new ArrayList<>();
+    int rowIdx = 0;
+    while (rowMatcher.find()) {
+      rowIdx++;
+      String rowContent = rowMatcher.group(1);
+      Matcher cellMatcher = CELL_PATTERN.matcher(rowContent);
+      List<Cell> cells = new ArrayList<>();
+      int colIdx = 0;
+      while (cellMatcher.find()) {
+        String raw = cellMatcher.group(1);
+        raw = BR_PATTERN.matcher(raw).replaceAll("\n");
+        raw = TAG_PATTERN.matcher(raw).replaceAll("");
+        String decoded = decodeHtmlEntities(raw);
+        if (!decoded.trim().isEmpty()) {
+          cells.add(new Cell(colIdx, decoded));
+        }
+        colIdx++;
+      }
+      if (!cells.isEmpty()) {
+        rows.add(new Row(rowIdx, cells));
+      }
+    }
+    if (rows.isEmpty()) return null;
+    return formatSheet(null, rows);
+  }
+
+  private static String decodeHtmlEntities(String text) {
+    String result =
+        text.replace("&nbsp;", " ")
+            .replace("&amp;", "&")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&#39;", "'")
+            .replace("&apos;", "'");
+    if (!result.contains("&#")) return result;
+    Matcher m = NUMERIC_ENTITY_PATTERN.matcher(result);
+    StringBuilder sb = new StringBuilder(result.length());
+    int lastEnd = 0;
+    while (m.find()) {
+      sb.append(result, lastEnd, m.start());
+      String hex = m.group(1);
+      String dec = m.group(2);
+      try {
+        int cp = hex != null ? Integer.parseInt(hex, 16) : Integer.parseInt(dec, 10);
+        if (Character.isValidCodePoint(cp)) {
+          sb.appendCodePoint(cp);
+        } else {
+          sb.append(m.group(0));
+        }
+      } catch (NumberFormatException e) {
+        sb.append(m.group(0));
+      }
+      lastEnd = m.end();
+    }
+    sb.append(result, lastEnd, result.length());
+    return sb.toString();
+  }
+
+  // MARK: - CSV / TSV
+
+  private static char detectDelimiter(String text) {
+    int limit = Math.min(text.length(), 2048);
+    int tabs = 0;
+    int commas = 0;
+    for (int i = 0; i < limit; i++) {
+      char c = text.charAt(i);
+      if (c == '\t') tabs++;
+      else if (c == ',') commas++;
+    }
+    return tabs > commas ? '\t' : ',';
+  }
+
+  private static String extractDelimited(String text, char delimiter) {
+    List<Row> rows = new ArrayList<>();
+    List<String> currentRow = new ArrayList<>();
+    StringBuilder currentField = new StringBuilder();
+    boolean inQuotes = false;
+    int rowNumber = 1;
+
+    int len = text.length();
+    for (int i = 0; i < len; i++) {
+      char ch = text.charAt(i);
+      if (inQuotes) {
+        if (ch == '"') {
+          if (i + 1 < len && text.charAt(i + 1) == '"') {
+            currentField.append('"');
+            i++;
+          } else {
+            inQuotes = false;
+          }
+        } else {
+          currentField.append(ch);
+        }
+      } else {
+        if (ch == '"' && currentField.length() == 0) {
+          inQuotes = true;
+        } else if (ch == delimiter) {
+          currentRow.add(currentField.toString());
+          currentField.setLength(0);
+        } else if (ch == '\r' || ch == '\n') {
+          if (ch == '\r' && i + 1 < len && text.charAt(i + 1) == '\n') {
+            i++;
+          }
+          currentRow.add(currentField.toString());
+          currentField.setLength(0);
+          List<Cell> indexed = indexRow(currentRow);
+          if (!indexed.isEmpty()) {
+            rows.add(new Row(rowNumber, indexed));
+          }
+          rowNumber++;
+          currentRow = new ArrayList<>();
+        } else {
+          currentField.append(ch);
+        }
+      }
+    }
+    if (currentField.length() > 0 || !currentRow.isEmpty()) {
+      currentRow.add(currentField.toString());
+      List<Cell> indexed = indexRow(currentRow);
+      if (!indexed.isEmpty()) {
+        rows.add(new Row(rowNumber, indexed));
+      }
+    }
+    return formatSheet(null, rows);
+  }
+
+  private static List<Cell> indexRow(List<String> fields) {
+    List<Cell> indexed = new ArrayList<>();
+    for (int i = 0; i < fields.size(); i++) {
+      String val = fields.get(i);
+      if (!val.trim().isEmpty()) {
+        indexed.add(new Cell(i, val));
+      }
+    }
+    return indexed;
+  }
+
+  private static int parseIntOrDefault(String raw, int fallback) {
+    if (raw == null || raw.isEmpty()) return fallback;
+    try {
+      return Integer.parseInt(raw.trim());
+    } catch (NumberFormatException e) {
+      return fallback;
+    }
+  }
+}

@@ -836,7 +836,6 @@ public class ScheduleTest {
     base.done = false;
     base.color = 1;
 
-    // 1. reminder only
     Item rem = base.copy();
     rem.reminder = 0;
     Plan pRem = new Plan();
@@ -845,7 +844,6 @@ public class ScheduleTest {
     assertEquals(1, remLines.size());
     assertTrue(remLines.get(0).contains("线性代数") && remLines.get(0).contains("提醒：提前15分钟 → 准时"));
 
-    // 2. done only
     Item done = base.copy();
     done.done = true;
     Plan pDone = new Plan();
@@ -854,7 +852,6 @@ public class ScheduleTest {
     assertEquals(1, doneLines.size());
     assertTrue(doneLines.get(0).contains("线性代数") && doneLines.get(0).contains("状态：未完成 → 已完成"));
 
-    // 3. notes only (same first 20 chars, differs after char 20)
     Item longBase = base.copy();
     longBase.notes = "12345678901234567890-old-tail";
     Item longMut = longBase.copy();
@@ -865,7 +862,6 @@ public class ScheduleTest {
     assertEquals(1, notesLines.size());
     assertTrue(notesLines.get(0).contains("线性代数") && notesLines.get(0).contains("备注：已修改"));
 
-    // 4. color only
     Item color = base.copy();
     color.color = 5;
     Plan pColor = new Plan();
@@ -874,7 +870,6 @@ public class ScheduleTest {
     assertEquals(1, colorLines.size());
     assertTrue(colorLines.get(0).contains("线性代数") && colorLines.get(0).contains("颜色：1 → 5"));
 
-    // 5. excludedDates only
     Item excl = base.copy();
     excl.excludedDates.add("2026-09-07");
     Plan pExcl = new Plan();
@@ -883,7 +878,6 @@ public class ScheduleTest {
     assertEquals(1, exclLines.size());
     assertTrue(exclLines.get(0).contains("线性代数") && exclLines.get(0).contains("2026-09-07"));
 
-    // 6. unchanged produces zero lines
     Plan pSame = new Plan();
     pSame.items = List.of(base.copy());
     assertTrue(pSame.summarize(List.of(base), pSame.preview(List.of(base), term, true)).isEmpty());
@@ -895,7 +889,6 @@ public class ScheduleTest {
     a1.id = "dup-a1";
     a1.title = "大学物理";
 
-    // Adding a second item with identical fingerprint
     Item a2 = a1.copy();
     a2.id = "dup-a2";
     Plan addDup = new Plan();
@@ -905,7 +898,6 @@ public class ScheduleTest {
     assertEquals(1, addLines.size());
     assertTrue("Expected duplicate addition to be reported, got: " + addLines, addLines.get(0).startsWith("＋ 写入：大学物理"));
 
-    // Removing one of two identical-fingerprint items
     Plan removeDup = new Plan();
     removeDup.items = List.of(a1.copy());
     List<Item> afterRemove = removeDup.preview(List.of(a1, a2), term, true);
@@ -913,7 +905,6 @@ public class ScheduleTest {
     assertEquals(1, removeLines.size());
     assertTrue("Expected duplicate removal to be reported, got: " + removeLines, removeLines.get(0).startsWith("－ 移除：大学物理"));
 
-    // Untouched item with omitted id (fresh UUID assigned by preview) produces zero summary lines
     Item omittedSame = a1.copy();
     omittedSame.id = "";
     Plan sameOmitted = new Plan();
@@ -922,7 +913,6 @@ public class ScheduleTest {
     assertNotEquals(a1.id, afterSameOmitted.get(0).id);
     assertTrue(sameOmitted.summarize(List.of(a1), afterSameOmitted).isEmpty());
 
-    // Mutated non-fingerprint field with omitted id is still reported
     Item omittedMutated = a1.copy();
     omittedMutated.id = "";
     omittedMutated.reminder = -1;
