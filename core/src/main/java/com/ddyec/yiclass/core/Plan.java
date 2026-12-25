@@ -225,31 +225,301 @@ public final class Plan {
     }
 
     if (items != null) {
-      Map<String, Item> oldByFp = new LinkedHashMap<>();
-      for (Item i : before) oldByFp.put(i.fingerprint(), i);
-      Map<String, Item> newByFp = new LinkedHashMap<>();
-      for (Item i : after) newByFp.put(i.fingerprint(), i);
-      for (Item i : after) {
-        if (!oldByFp.containsKey(i.fingerprint())) {
-          String when =
-              i.date.isEmpty() ? days[Math.max(1, Math.min(7, i.day))] + " " + i.weeks : i.date;
-          lines.add(
-              "＋ 写入："
-                  + i.title
-                  + " · "
-                  + when
-                  + " "
-                  + Schedule.time(i.start)
-                  + "–"
-                  + Schedule.time(i.end));
+      return summarizeContentDiff(before, after);
+    }
+    return lines;
+  }
+
+  public static List<String> summarizeContentDiff(List<Item> before, List<Item> after) {
+    List<String> lines = new ArrayList<>();
+    String[] days = {"", "周一", "周二", "周三", "周四", "周五", "周六", "周日"};
+    List<Item> beforeList = before == null ? Collections.emptyList() : before;
+    List<Item> afterList = after == null ? Collections.emptyList() : after;
+
+    Map<String, Item> beforeById =
+        new LinkedHashMap<>(Math.max(16, beforeList.size() * 4 / 3 + 1));
+    List<Item> unmatchedBefore = new ArrayList<>();
+    for (Item item : beforeList) {
+      if (item == null) continue;
+      if (item.id != null && !item.id.trim().isEmpty() && !beforeById.containsKey(item.id)) {
+        beforeById.put(item.id, item);
+      } else {
+        unmatchedBefore.add(item);
+      }
+    }
+
+    List<Item> unmatchedAfter = new ArrayList<>();
+    for (Item item : afterList) {
+      if (item == null) continue;
+      if (item.id != null && !item.id.trim().isEmpty()) {
+        Item oldItem = beforeById.remove(item.id);
+        if (oldItem != null) {
+          if (!oldItem.contentEquals(item)) {
+            lines.add(formatModifiedLine(oldItem, item, days));
+          }
+          continue;
         }
       }
-      for (Item i : before) {
-        if (!newByFp.containsKey(i.fingerprint())) {
-          lines.add("－ 移除：" + i.title + "（" + days[Math.max(1, Math.min(7, i.day))] + "）");
-        }
+      unmatchedAfter.add(item);
+    }
+    unmatchedBefore.addAll(beforeById.values());
+
+    if (unmatchedBefore.isEmpty() && unmatchedAfter.isEmpty()) {
+      return lines;
+    }
+
+    Map<ContentKey, Integer> beforeCounts =
+        new HashMap<>(Math.max(16, unmatchedBefore.size() * 4 / 3 + 1));
+    for (Item item : unmatchedBefore) {
+      ContentKey key = new ContentKey(item);
+      beforeCounts.put(key, beforeCounts.getOrDefault(key, 0) + 1);
+    }
+
+    Map<ContentKey, Integer> afterCounts =
+        new HashMap<>(Math.max(16, unmatchedAfter.size() * 4 / 3 + 1));
+    for (Item item : unmatchedAfter) {
+      ContentKey key = new ContentKey(item);
+      afterCounts.put(key, afterCounts.getOrDefault(key, 0) + 1);
+      int remainingBefore = beforeCounts.getOrDefault(key, 0);
+      if (remainingBefore > 0) {
+        beforeCounts.put(key, remainingBefore - 1);
+      } else {
+        String date = item.date == null ? "" : item.date;
+        String weeks = item.weeks == null ? "" : item.weeks;
+        String when =
+            date.isEmpty() ? days[Math.max(1, Math.min(7, item.day))] + " " + weeks : date;
+        lines.add(
+            "＋ 写入："
+                + safeText(item.title)
+                + " · "
+                + when
+                + " "
+                + Schedule.time(item.start)
+                + "–"
+                + Schedule.time(item.end));
+      }
+    }
+
+    for (Item item : unmatchedBefore) {
+      ContentKey key = new ContentKey(item);
+      int remainingAfter = afterCounts.getOrDefault(key, 0);
+      if (remainingAfter > 0) {
+        afterCounts.put(key, remainingAfter - 1);
+      } else {
+        lines.add(
+            "－ 移除："
+                + safeText(item.title)
+                + "（"
+                + days[Math.max(1, Math.min(7, item.day))]
+                + "）");
       }
     }
     return lines;
+  }
+
+  private static String formatModifiedLine(Item oldItem, Item newItem, String[] days) {
+    List<String> changes = new ArrayList<>();
+    if (!Objects.equals(oldItem.title, newItem.title)) {
+      changes.add("名称：" + safeText(oldItem.title) + " → " + safeText(newItem.title));
+    }
+    if (!Objects.equals(oldItem.type, newItem.type)) {
+      changes.add("类型：" + formatType(oldItem.type) + " → " + formatType(newItem.type));
+    }
+    if (!Objects.equals(oldItem.date, newItem.date)) {
+      changes.add(
+          "日期："
+              + formatOptional(oldItem.date, "按周重复")
+              + " → "
+              + formatOptional(newItem.date, "按周重复"));
+    }
+    if (oldItem.day != newItem.day) {
+      changes.add(
+          "星期："
+              + days[Math.max(1, Math.min(7, oldItem.day))]
+              + " → "
+              + days[Math.max(1, Math.min(7, newItem.day))]);
+    }
+    if (!Objects.equals(oldItem.weeks, newItem.weeks)) {
+      changes.add(
+          "周次：" + formatOptional(oldItem.weeks, "无") + " → " + formatOptional(newItem.weeks, "无"));
+    }
+    if (oldItem.start != newItem.start || oldItem.end != newItem.end) {
+      changes.add(
+          "时间："
+              + Schedule.time(oldItem.start)
+              + "–"
+              + Schedule.time(oldItem.end)
+              + " → "
+              + Schedule.time(newItem.start)
+              + "–"
+              + Schedule.time(newItem.end));
+    }
+    if (!Objects.equals(oldItem.location, newItem.location)) {
+      changes.add(
+          "地点："
+              + formatOptional(oldItem.location, "无")
+              + " → "
+              + formatOptional(newItem.location, "无"));
+    }
+    if (!Objects.equals(oldItem.teacher, newItem.teacher)) {
+      changes.add(
+          "教师："
+              + formatOptional(oldItem.teacher, "无")
+              + " → "
+              + formatOptional(newItem.teacher, "无"));
+    }
+    if (oldItem.reminder != newItem.reminder) {
+      changes.add(
+          "提醒：" + formatReminder(oldItem.reminder) + " → " + formatReminder(newItem.reminder));
+    }
+    if (oldItem.done != newItem.done) {
+      changes.add("状态：" + (oldItem.done ? "已完成" : "未完成") + " → " + (newItem.done ? "已完成" : "未完成"));
+    }
+    if (!Objects.equals(oldItem.notes, newItem.notes)) {
+      String oldPreview = formatNotesPreview(oldItem.notes);
+      String newPreview = formatNotesPreview(newItem.notes);
+      if (oldPreview.equals(newPreview)) {
+        changes.add("备注：已修改");
+      } else {
+        changes.add("备注：" + oldPreview + " → " + newPreview);
+      }
+    }
+    if (oldItem.color != newItem.color) {
+      changes.add("颜色：" + oldItem.color + " → " + newItem.color);
+    }
+    if (!Objects.equals(oldItem.excludedDates, newItem.excludedDates)) {
+      changes.add("例外日期：" + formatExcludedDatesDiff(oldItem.excludedDates, newItem.excludedDates));
+    }
+    if (changes.isEmpty()) {
+      changes.add("内容已更新");
+    }
+    String displayName =
+        oldItem.title != null && !oldItem.title.isEmpty() ? oldItem.title : safeText(newItem.title);
+    return "✎ 修改：" + displayName + " · " + String.join("，", changes);
+  }
+
+  private static String safeText(String value) {
+    return value == null ? "" : value;
+  }
+
+  private static String formatOptional(String value, String emptyLabel) {
+    return value == null || value.isEmpty() ? emptyLabel : value;
+  }
+
+  private static String formatType(String type) {
+    if ("COURSE".equals(type)) return "课程";
+    if ("EVENT".equals(type)) return "日程";
+    return formatOptional(type, "未指定");
+  }
+
+  private static String formatReminder(int minutes) {
+    if (minutes < 0) return "关闭";
+    if (minutes == 0) return "准时";
+    return "提前" + minutes + "分钟";
+  }
+
+  private static String formatNotesPreview(String notes) {
+    if (notes == null || notes.isEmpty()) return "无";
+    String singleLine = notes.replace('\r', ' ').replace('\n', ' ').trim();
+    if (singleLine.isEmpty()) return "空白";
+    int maxChars = 20;
+    if (singleLine.length() <= maxChars) return singleLine;
+    return singleLine.substring(0, maxChars) + "…";
+  }
+
+  private static String formatExcludedDatesDiff(Set<String> before, Set<String> after) {
+    Set<String> oldSet = before == null ? Collections.emptySet() : before;
+    Set<String> newSet = after == null ? Collections.emptySet() : after;
+    List<String> added = new ArrayList<>();
+    for (String d : newSet) {
+      if (!oldSet.contains(d)) added.add(d);
+    }
+    List<String> removed = new ArrayList<>();
+    for (String d : oldSet) {
+      if (!newSet.contains(d)) removed.add(d);
+    }
+    Collections.sort(added);
+    Collections.sort(removed);
+    List<String> parts = new ArrayList<>(2);
+    if (!added.isEmpty()) {
+      parts.add("新增 " + formatDateList(added));
+    }
+    if (!removed.isEmpty()) {
+      parts.add("移除 " + formatDateList(removed));
+    }
+    return parts.isEmpty() ? "已更新" : String.join(" / ", parts);
+  }
+
+  private static String formatDateList(List<String> dates) {
+    int limit = 3;
+    if (dates.size() <= limit) {
+      return String.join("、", dates);
+    }
+    return String.join("、", dates.subList(0, limit)) + " 等" + dates.size() + "天";
+  }
+
+  private static final class ContentKey {
+    final int day, start, end, color, reminder;
+    final boolean done;
+    final String title, location, teacher, notes, type, weeks, date;
+    final Set<String> excludedDates;
+
+    ContentKey(Item item) {
+      this.day = item.day;
+      this.start = item.start;
+      this.end = item.end;
+      this.color = item.color;
+      this.reminder = item.reminder;
+      this.done = item.done;
+      this.title = item.title;
+      this.location = item.location;
+      this.teacher = item.teacher;
+      this.notes = item.notes;
+      this.type = item.type;
+      this.weeks = item.weeks;
+      this.date = item.date;
+      this.excludedDates =
+          item.excludedDates == null ? null : new HashSet<>(item.excludedDates);
+    }
+
+    @Override
+    public boolean equals(Object o) {
+      if (this == o) return true;
+      if (!(o instanceof ContentKey)) return false;
+      ContentKey that = (ContentKey) o;
+      return day == that.day
+          && start == that.start
+          && end == that.end
+          && color == that.color
+          && reminder == that.reminder
+          && done == that.done
+          && Objects.equals(title, that.title)
+          && Objects.equals(location, that.location)
+          && Objects.equals(teacher, that.teacher)
+          && Objects.equals(notes, that.notes)
+          && Objects.equals(type, that.type)
+          && Objects.equals(weeks, that.weeks)
+          && Objects.equals(date, that.date)
+          && Objects.equals(excludedDates, that.excludedDates);
+    }
+
+    @Override
+    public int hashCode() {
+      return Objects.hash(
+          day,
+          start,
+          end,
+          color,
+          reminder,
+          done,
+          title,
+          location,
+          teacher,
+          notes,
+          type,
+          weeks,
+          date,
+          excludedDates);
+    }
   }
 }

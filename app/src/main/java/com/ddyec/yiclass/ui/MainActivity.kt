@@ -45,7 +45,9 @@ import com.ddyec.yiclass.YIApplication
 import com.ddyec.yiclass.ai.AssistantClient
 import com.ddyec.yiclass.core.Item
 import com.ddyec.yiclass.core.PdfTableParser
+import com.ddyec.yiclass.core.Plan
 import com.ddyec.yiclass.core.Schedule
+import com.ddyec.yiclass.core.SpreadsheetExtractor
 import com.ddyec.yiclass.data.AssistantHistoryStore
 import com.ddyec.yiclass.data.Backup
 import com.ddyec.yiclass.data.SecretStore
@@ -101,7 +103,8 @@ data class ReviewPrompt(
     val message: String,
     val confirmLabel: String,
     val onConfirm: () -> Unit,
-    val onDismiss: () -> Unit = {}
+    val onDismiss: () -> Unit = {},
+    val exportItems: List<Item>? = null
 )
 
 class MainActivity : AppCompatActivity() {
@@ -113,6 +116,7 @@ class MainActivity : AppCompatActivity() {
         Thread(r, "yiclass-storage").apply { isDaemon = true }
     }
     internal lateinit var historyExecutor: ScheduledExecutorService
+    internal lateinit var historyFlushExecutor: ScheduledExecutorService
     internal var assistantClientFactory: () -> AssistantClient = { AssistantClient() }
     internal var pdfReader: (android.content.Context, Uri) -> PdfTableParser.Result = { ctx, uri ->
         PdfImporter().read(ctx, uri)
@@ -133,6 +137,8 @@ class MainActivity : AppCompatActivity() {
         val accentPreset: Int,
         val model: String,
         val thinking: Boolean,
+        val fallbackToAi: Boolean,
+        val preferRawFile: Boolean,
         val widgetDebugTomorrow: Boolean,
         val liveCard: Boolean,
         val notificationsEnabled: Boolean,
@@ -162,6 +168,8 @@ class MainActivity : AppCompatActivity() {
     internal var accentPresetState by mutableIntStateOf(0)
     internal var modelState by mutableStateOf("deepseek-flash")
     internal var thinkingState by mutableStateOf(false)
+    internal var fallbackToAiState by mutableStateOf(true)
+    internal var preferRawFileState by mutableStateOf(false)
     internal var widgetDebugTomorrowState by mutableStateOf(false)
     internal var liveCardState by mutableStateOf(false)
     internal var notificationsEnabledState by mutableStateOf(true)
@@ -196,6 +204,7 @@ class MainActivity : AppCompatActivity() {
     private var conversationLoadSeq: Long = 0L
     private var lastTypedPrompt = ""
     private var restoredDraftState by mutableStateOf<String?>(null)
+    private var pendingPlanExportItems: List<Item>? = null
 
     private val pdfPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) importPdf(uri)
@@ -208,6 +217,13 @@ class MainActivity : AppCompatActivity() {
     }
     private val backupWriter = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri != null) exportBackup(uri)
+    }
+    private val planJsonExporter = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        val itemsToExport = pendingPlanExportItems
+        pendingPlanExportItems = null
+        if (uri != null && itemsToExport != null) {
+            exportPlanItemsJson(uri, itemsToExport)
+        }
     }
     private val assistantImagePicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) handleAssistantImage(uri)
@@ -225,7 +241,8 @@ class MainActivity : AppCompatActivity() {
         settings = Settings(this)
         store = Store(this)
         historyExecutor = YIApplication.historyExecutor(this)
-        historyStore = AssistantHistoryStore(this, historyExecutor)
+        historyFlushExecutor = YIApplication.historyFlushExecutor(this)
+        historyStore = AssistantHistoryStore(this, historyFlushExecutor)
 
         val today = LocalDate.now(settings.zone())
         val intentDate = runCatching { intent?.getStringExtra("date") }.getOrNull()
@@ -342,9 +359,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     internal fun flushHistoryAsync() {
-        if (!::historyStore.isInitialized) return
+        if (!::historyStore.isInitialized || !::historyFlushExecutor.isInitialized) return
         val storeRef = historyStore
-        runOnHistory { storeRef.flush() }
+        val flushExec = historyFlushExecutor
+        runOnHistory {
+            if (flushExec.isShutdown) return@runOnHistory
+            try {
+                flushExec.execute { storeRef.flush() }
+            } catch (_: RejectedExecutionException) {
+            }
+        }
     }
 
     internal fun refreshHistoryArchive() {
@@ -406,6 +430,8 @@ class MainActivity : AppCompatActivity() {
             accentPreset = settings.accentPreset(),
             model = settings.model(),
             thinking = settings.thinking(),
+            fallbackToAi = settings.fallbackToAi(),
+            preferRawFile = settings.preferRawFile(),
             widgetDebugTomorrow = settings.widgetDebugTomorrow(),
             liveCard = settings.liveNotificationCard(),
             notificationsEnabled = NotificationManagerCompat.from(applicationContext).areNotificationsEnabled(),
@@ -427,6 +453,8 @@ class MainActivity : AppCompatActivity() {
         accentPresetState = state.accentPreset
         modelState = state.model
         thinkingState = state.thinking
+        fallbackToAiState = state.fallbackToAi
+        preferRawFileState = state.preferRawFile
         widgetDebugTomorrowState = state.widgetDebugTomorrow
         liveCardState = state.liveCard
         notificationsEnabledState = state.notificationsEnabled
@@ -674,6 +702,7 @@ class MainActivity : AppCompatActivity() {
         detail: String,
         term: LocalDate,
         onCancel: () -> Unit = {},
+        allowJsonExport: Boolean = false,
         onApplyOnStorage: () -> Unit
     ) {
         val computeAndShow = {
@@ -688,11 +717,13 @@ class MainActivity : AppCompatActivity() {
                 }
                 "\n\n发现时间冲突：\n" + conflicts.joinToString("\n") + suffix
             }
+            val exportCopy = if (allowJsonExport) next.map { it.copy() } else null
             postToUi {
                 reviewPromptState = ReviewPrompt(
                     title = title,
                     message = body,
                     confirmLabel = if (conflicts.isEmpty()) "确认保存" else "仍然保存",
+                    exportItems = exportCopy,
                     onConfirm = {
                         runOnStorage {
                             try {
@@ -960,7 +991,21 @@ class MainActivity : AppCompatActivity() {
                         onPickImage = { assistantImagePicker.launch(arrayOf("image/*")) },
                         onPickFile = {
                             assistantFilePicker.launch(
-                                arrayOf("application/pdf", "text/plain", "text/csv", "application/json", "image/*")
+                                arrayOf(
+                                    "application/pdf",
+                                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                    "application/vnd.ms-excel",
+                                    "text/csv",
+                                    "text/comma-separated-values",
+                                    "text/tab-separated-values",
+                                    "text/plain",
+                                    "text/html",
+                                    "application/json",
+                                    "application/xml",
+                                    "text/xml",
+                                    "image/*",
+                                    "*/*"
+                                )
                             )
                         },
                         onClearAttachment = { clearPendingAttachment() },
@@ -1119,6 +1164,14 @@ class MainActivity : AppCompatActivity() {
                     currentModel = modelState,
                     currentThinking = thinkingState,
                     hasSavedKey = hasKey,
+                    currentFallbackToAi = fallbackToAiState,
+                    currentPreferRawFile = preferRawFileState,
+                    onSaveImportPrefs = { fallback, preferRaw ->
+                        settings.put("ai_fallback_to_ai", if (fallback) "1" else "0")
+                        settings.put("ai_prefer_raw_file", if (preferRaw) "1" else "0")
+                        fallbackToAiState = fallback
+                        preferRawFileState = preferRaw
+                    },
                     onSave = { modelId, thinking, newKey ->
                         runOnStorage {
                             try {
@@ -1300,12 +1353,27 @@ class MainActivity : AppCompatActivity() {
                 },
                 title = { Text(prompt.title) },
                 text = {
-                    Box(
-                        modifier = Modifier
-                            .heightIn(max = 360.dp)
-                            .verticalScroll(rememberScrollState())
-                    ) {
-                        Text(prompt.message)
+                    Column {
+                        Box(
+                            modifier = Modifier
+                                .heightIn(max = 320.dp)
+                                .verticalScroll(rememberScrollState())
+                        ) {
+                            Text(prompt.message)
+                        }
+                        val exportItems = prompt.exportItems
+                        if (exportItems != null) {
+                            Spacer(Modifier.height(10.dp))
+                            FilledTonalButton(
+                                onClick = {
+                                    pendingPlanExportItems = exportItems
+                                    planJsonExporter.launch("YIClass-课表-${LocalDate.now()}.json")
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("导出标准 JSON 课表文件")
+                            }
+                        }
                     }
                 },
                 dismissButton = {
@@ -1393,8 +1461,35 @@ class MainActivity : AppCompatActivity() {
             } catch (ex: Exception) {
                 postToUi {
                     loadingMessageState = null
-                    errorMessageState = ex.message ?: "读取 PDF 失败"
+                    if (settings.fallbackToAi()) {
+                        val reason = ex.message ?: "本地规则未能完整解析此 PDF"
+                        reviewPromptState = ReviewPrompt(
+                            title = "本地未能直接识别此 PDF",
+                            message = "$reason\n\n是否改由 AI 助手直接识别（自动转高清页图或原文件）并生成标准课表？",
+                            confirmLabel = "直接交给 AI 识别",
+                            onConfirm = {
+                                openAssistant()
+                                handleAssistantFile(uri)
+                            }
+                        )
+                    } else {
+                        errorMessageState = ex.message ?: "读取 PDF 失败"
+                    }
                 }
+            }
+        }
+    }
+
+    internal fun exportPlanItemsJson(uri: Uri, items: List<Item>) {
+        val snapshotToExport = Store.Snapshot(0L, items.map { it.copy() })
+        runOnWorker {
+            try {
+                contentResolver.openOutputStream(uri, "wt")?.use { out ->
+                    Backup.export(snapshotToExport, settings, out)
+                } ?: throw IOException("无法写入所选文件")
+                postToUi { showToast("标准 JSON 课表文件已导出") }
+            } catch (e: Exception) {
+                postToUi { errorMessageState = e.message ?: "导出失败" }
             }
         }
     }
@@ -1402,11 +1497,11 @@ class MainActivity : AppCompatActivity() {
     internal fun exportBackup(uri: Uri) {
         runOnStorage {
             try {
-                val json = Backup.export(currentSnapshotOnStorage(), settings)
+                val snapshot = currentSnapshotOnStorage()
                 runOnWorker {
                     try {
                         contentResolver.openOutputStream(uri, "wt")?.use { out ->
-                            out.write(json.toByteArray(StandardCharsets.UTF_8))
+                            Backup.export(snapshot, settings, out)
                         } ?: throw IOException("无法写入所选文件")
                         postToUi { showToast("备份已导出，不包含 API Key") }
                     } catch (e: Exception) {
@@ -1622,7 +1717,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    internal fun sendAssistantPrompt(typed: String) {
+    internal fun sendAssistantPrompt(typed: String, displayOverride: String? = null) {
         if (assistantBusyState) return
         val attachment = pendingAttachmentState
         if (typed.isEmpty() && attachment == null) return
@@ -1674,18 +1769,33 @@ class MainActivity : AppCompatActivity() {
             }
 
             val question = typed.ifEmpty {
-                if (attachment?.base64Image() != null) "请识别这张截图中的课表或通知，并整理/调整我的课表。"
-                else "请阅读这份附件中的课表或通知，并整理/调整我的课表。"
+                when {
+                    attachment?.hasFiles() == true -> "请阅读这份附件中的课表或通知，并整理/调整我的课表。"
+                    attachment?.hasImages() == true -> "请识别这些图片中的课表或通知，并整理/调整我的课表。"
+                    else -> "请阅读这份附件中的课表或通知，并整理/调整我的课表。"
+                }
             }
-            val display = typed.ifEmpty {
-                if (attachment?.base64Image() != null) "已发送截图" else "已发送文件：${attachment?.name()}"
+            val display = displayOverride ?: typed.ifEmpty {
+                when {
+                    attachment?.hasFiles() == true -> "已发送文件：${attachment.name()}"
+                    attachment != null && attachment.effectiveImages().size > 1 ->
+                        "已发送 ${attachment.effectiveImages().size} 页图像：${attachment.name()}"
+                    attachment?.hasImages() == true -> "已发送截图"
+                    else -> "已发送文件：${attachment?.name()}"
+                }
             }
 
             postToUi {
                 if (reqId != activeRequestId) return@postToUi
                 val userMsg = AssistantHistoryStore.Message("user", display).apply {
                     if (attachment != null) {
-                        attachmentLabel = if (attachment.base64Image() != null) "截图 · ${attachment.name()}" else attachment.name()
+                        attachmentLabel = when {
+                            attachment.hasFiles() -> "文件 · ${attachment.name()}"
+                            attachment.effectiveImages().size > 1 ->
+                                "图像（${attachment.effectiveImages().size}页）· ${attachment.name()}"
+                            attachment.hasImages() -> "截图 · ${attachment.name()}"
+                            else -> attachment.name()
+                        }
                     }
                 }
                 conversationState.messages.add(userMsg)
@@ -1705,7 +1815,14 @@ class MainActivity : AppCompatActivity() {
                         val plan = result.plan()
                         val next = result.previewItems()
                         val termDate = result.termDate()
-                        val summaryLines = plan.summarize(base.items(), next)
+                        val rawSummaryLines = plan.summarize(base.items(), next)
+                        val delta = computeItemDelta(base.items(), next)
+                        val hasDelta = delta.upserts.isNotEmpty() || delta.deleteIds.isNotEmpty()
+                        val summaryLines = if (rawSummaryLines.isEmpty() && hasDelta) {
+                            Plan.summarizeContentDiff(base.items(), next)
+                        } else {
+                            rawSummaryLines
+                        }
                         val conflicts = Schedule.conflicts(next, termDate)
                         val destructiveClear = plan.isDestructiveClear(base.items())
                         val changed = summaryLines.isNotEmpty() || destructiveClear
@@ -1751,6 +1868,7 @@ class MainActivity : AppCompatActivity() {
                                     next = next,
                                     detail = detail,
                                     term = termDate,
+                                    allowJsonExport = true,
                                     onCancel = {
                                         conversationState.modelHistory.add(
                                             AssistantClient.Turn("user", "[系统状态] 用户取消了上述修改建议，课表保持原样。")
@@ -1761,7 +1879,6 @@ class MainActivity : AppCompatActivity() {
                                     }
                                 ) {
                                     val beforeItems = base.items().map { it.copy() }
-                                    val delta = computeItemDelta(base.items(), next)
                                     val persisted = store.applyChanges(base.revision(), delta.upserts, delta.deleteIds)
                                     val persistedNext = mergePersistedItems(base.items(), persisted, delta.deleteIds)
                                     val updatedState = readStorageState(Store.Snapshot(base.revision() + 1, persistedNext))
@@ -1852,32 +1969,343 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun handleAssistantFile(uri: Uri) {
+    internal fun handleAssistantFile(uri: Uri) {
         val mime = contentResolver.getType(uri)
         if (mime != null && mime.startsWith("image/")) {
             handleAssistantImage(uri)
             return
         }
+        val allowFallback = settings.fallbackToAi()
+        val preferRawFile = settings.preferRawFile()
         worker.execute {
             try {
-                val name = resolveDisplayName(uri, "附件")
-                val isPdf = (mime != null && mime.contains("pdf")) || name.lowercase(Locale.ROOT).endsWith(".pdf")
-                val text = if (isPdf) {
-                    PdfImporter().extractText(this, uri, 18000)
-                } else {
-                    String(readUriBytes(uri, 5 * 1024 * 1024), StandardCharsets.UTF_8).trim().take(18000)
+                val name = resolveDisplayName(uri, "课表文件")
+                val bytes = readUriBytes(uri, 20 * 1024 * 1024)
+                val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+                if (ext in setOf("png", "jpg", "jpeg", "webp", "gif", "bmp", "heic")) {
+                    postToUi { handleAssistantImage(uri) }
+                    return@execute
                 }
-                if (text.isEmpty()) throw IOException("未能从文件中读取到文字内容")
-                runOnUiThread {
-                    if (isDestroyed) return@runOnUiThread
-                    clearPendingAttachment()
-                    pendingAttachmentState = AssistantClient.Attachment(name, mime ?: "text/plain", null, text)
+
+                // 1. Direct lossless YIClass backup JSON import
+                if (isLikelyJsonFile(mime, ext, bytes)) {
+                    val decodedJson = SpreadsheetExtractor.decodeText(bytes)
+                    if (decodedJson != null) {
+                        val backup = runCatching { Backup.decode(decodedJson) }.getOrNull()
+                        if (backup != null) {
+                            runOnStorage {
+                                val baseRevision = store.revision()
+                                postToUi {
+                                    reviewPromptState = ReviewPrompt(
+                                        title = "导入标准 JSON 课表",
+                                        message = "已识别标准 YIClass 课表文件「$name」，共 ${backup.items().size} 项安排。\n" +
+                                            "首周：${backup.term()}\n时区：${backup.zone()}\n确认后将替换当前课表（不修改 AI Key）。",
+                                        confirmLabel = "替换并导入",
+                                        exportItems = backup.items().map { it.copy() },
+                                        onConfirm = {
+                                            runOnStorage {
+                                                try {
+                                                    store.replace(baseRevision, backup.items())
+                                                    settings.put("term", backup.term())
+                                                    settings.put("zone", backup.zone())
+                                                    settings.put("starts", backup.starts())
+                                                    settings.put("ends", backup.ends())
+                                                    val state = readStorageState(
+                                                        Store.Snapshot(baseRevision + 1, ArrayList(backup.items()))
+                                                    )
+                                                    postToUi {
+                                                        applyStorageState(state)
+                                                        showToast("标准课表已导入")
+                                                    }
+                                                    refreshRemindersOnStorage(state.snapshot.items())
+                                                } catch (e: Exception) {
+                                                    postToUi { errorMessageState = e.message ?: "导入失败" }
+                                                }
+                                            }
+                                        }
+                                    )
+                                }
+                            }
+                            return@execute
+                        }
+                    }
                 }
+
+                // 2. PDF documents
+                if (isPdfFile(bytes, mime, ext)) {
+                    val importer = PdfImporter()
+                    val parsedResult = runCatching { importer.readBytes(this, bytes) }.getOrNull()
+                    if (parsedResult != null && parsedResult.items().isNotEmpty()) {
+                        val s = settings.starts()
+                        val e = settings.ends()
+                        for (item in parsedResult.items()) {
+                            for (i in 0 until 10) {
+                                if (item.start == Schedule.STARTS[i]) {
+                                    item.start = s[i]
+                                    break
+                                }
+                            }
+                            for (i in 0 until 10) {
+                                if (item.end == Schedule.ENDS[i]) {
+                                    item.end = e[i]
+                                    break
+                                }
+                            }
+                            item.validate()
+                        }
+                        runOnStorage {
+                            val base = currentSnapshotOnStorage()
+                            val existingFp = base.items().map { it.fingerprint() }.toSet()
+                            val fresh = parsedResult.items().filter { it.fingerprint() !in existingFp }
+                            postToUi {
+                                activeSheetState = ActiveSheet.PdfReview(uri, parsedResult, fresh)
+                            }
+                        }
+                        return@execute
+                    }
+
+                    if (allowFallback) {
+                        val embeddedText = runCatching {
+                            importer.extractTextFromBytes(this, bytes, 12_000)
+                        }.getOrDefault("")
+                        val pageImages = importer.renderPagesToImages(this, bytes)
+                        val pdfFile = AssistantClient.ChatFile(
+                            if (name.lowercase(Locale.ROOT).endsWith(".pdf")) name else "$name.pdf",
+                            "application/pdf",
+                            Base64.encodeToString(bytes, Base64.NO_WRAP)
+                        )
+                        val attachment = when {
+                            preferRawFile -> AssistantClient.Attachment(
+                                name,
+                                "application/pdf",
+                                null,
+                                embeddedText.ifEmpty { null },
+                                emptyList(),
+                                listOf(pdfFile),
+                                pageImages,
+                                true,
+                                "本地规则未能完整解析此 PDF 课表格式"
+                            )
+                            pageImages.isNotEmpty() -> AssistantClient.Attachment(
+                                name,
+                                "image/jpeg",
+                                null,
+                                embeddedText.ifEmpty { null },
+                                pageImages,
+                                emptyList(),
+                                emptyList(),
+                                true,
+                                "本地规则未能完整解析此 PDF 课表格式"
+                            )
+                            else -> AssistantClient.Attachment(
+                                name,
+                                "application/pdf",
+                                null,
+                                embeddedText.ifEmpty { null },
+                                emptyList(),
+                                listOf(pdfFile),
+                                emptyList(),
+                                true,
+                                "本地规则未能完整解析此 PDF 课表格式"
+                            )
+                        }
+                        postToUi { deliverDirectlyToAi(attachment) }
+                        return@execute
+                    }
+
+                    val text = importer.extractTextFromBytes(this, bytes, 18_000)
+                    if (text.isEmpty()) {
+                        throw IOException("未能从 PDF 读取到文字，请在 AI 配置中开启“本地识别失败时直接交由 AI”")
+                    }
+                    postToUi {
+                        clearPendingAttachment()
+                        pendingAttachmentState = AssistantClient.Attachment(name, "application/pdf", null, text)
+                    }
+                    return@execute
+                }
+
+                // 3. Spreadsheets (.xlsx, HTML/SpreadsheetML .xls, .csv, .tsv)
+                val extractedTable = SpreadsheetExtractor.extract(bytes, name)?.trim()
+                if (!extractedTable.isNullOrEmpty()) {
+                    if (extractedTable.length <= 18_000) {
+                        val attachment = AssistantClient.Attachment(
+                            name,
+                            resolveMimeType(mime, ext, "text/plain"),
+                            null,
+                            extractedTable,
+                            emptyList(),
+                            emptyList(),
+                            emptyList(),
+                            allowFallback,
+                            if (allowFallback) "已无损提取表格行列内容" else null
+                        )
+                        postToUi {
+                            if (allowFallback) {
+                                deliverDirectlyToAi(attachment)
+                            } else {
+                                clearPendingAttachment()
+                                pendingAttachmentState = attachment
+                            }
+                        }
+                        return@execute
+                    }
+                    if (allowFallback) {
+                        val rawFile = AssistantClient.ChatFile(
+                            name,
+                            resolveMimeType(mime, ext, "application/octet-stream"),
+                            Base64.encodeToString(bytes, Base64.NO_WRAP)
+                        )
+                        val attachment = AssistantClient.Attachment(
+                            name,
+                            rawFile.effectiveMimeType(),
+                            null,
+                            extractedTable.take(12_000),
+                            emptyList(),
+                            listOf(rawFile),
+                            emptyList(),
+                            true,
+                            "表格内容较长，直接附原文件交由 AI 完整识别"
+                        )
+                        postToUi { deliverDirectlyToAi(attachment) }
+                        return@execute
+                    }
+                    throw IOException("课表内容较长，请按页或分批导入，或在 AI 配置中开启“本地识别失败时直接交由 AI”")
+                }
+
+                // 4. Generic text (UTF-8 / UTF-16 / GB18030)
+                val decodedText = SpreadsheetExtractor.decodeText(bytes)?.trim()
+                if (!decodedText.isNullOrEmpty()) {
+                    if (decodedText.length <= 18_000) {
+                        postToUi {
+                            clearPendingAttachment()
+                            pendingAttachmentState = AssistantClient.Attachment(
+                                name,
+                                resolveMimeType(mime, ext, "text/plain"),
+                                null,
+                                decodedText
+                            )
+                        }
+                        return@execute
+                    }
+                    if (allowFallback) {
+                        val rawFile = AssistantClient.ChatFile(
+                            name,
+                            resolveMimeType(mime, ext, "text/plain"),
+                            Base64.encodeToString(bytes, Base64.NO_WRAP)
+                        )
+                        val attachment = AssistantClient.Attachment(
+                            name,
+                            rawFile.effectiveMimeType(),
+                            null,
+                            decodedText.take(12_000),
+                            emptyList(),
+                            listOf(rawFile),
+                            emptyList(),
+                            true,
+                            "文件内容超过本地文本上限，直接附原文件交由 AI 识别"
+                        )
+                        postToUi { deliverDirectlyToAi(attachment) }
+                        return@execute
+                    }
+                    throw IOException("课表内容较长，请按页或分批导入，避免截断漏课。")
+                }
+
+                // 5. Binary / unsupported local formats (legacy binary OLE2 .xls, .numbers, .docx)
+                if (allowFallback) {
+                    val rawFile = AssistantClient.ChatFile(
+                        name,
+                        resolveMimeType(mime, ext, "application/octet-stream"),
+                        Base64.encodeToString(bytes, Base64.NO_WRAP)
+                    )
+                    val attachment = AssistantClient.Attachment(
+                        name,
+                        rawFile.effectiveMimeType(),
+                        null,
+                        null,
+                        emptyList(),
+                        listOf(rawFile),
+                        emptyList(),
+                        true,
+                        "本地暂不支持直接解析此文件格式"
+                    )
+                    postToUi { deliverDirectlyToAi(attachment) }
+                    return@execute
+                }
+                throw IOException("无法读取文件内容，请使用表格（.xlsx/.csv）、PDF、图片或文本，或在 AI 配置中开启“本地识别失败时直接交由 AI”。")
             } catch (e: Exception) {
                 runOnUiThread { errorMessageState = e.message ?: "读取文件失败" }
             } catch (_: OutOfMemoryError) {
                 runOnUiThread { errorMessageState = "文件内容过大，无法读取" }
             }
+        }
+    }
+
+    private fun deliverDirectlyToAi(attachment: AssistantClient.Attachment) {
+        clearPendingAttachment()
+        pendingAttachmentState = attachment
+        val modifyingCurrent = itemsState.isNotEmpty() && !looksLikeFullTimetable(attachment.name())
+        val prompt = AssistantClient.buildDirectFileRecognitionPrompt(
+            attachment.name(),
+            modifyingCurrent,
+            attachment.hasImages(),
+            attachment.hasFiles()
+        )
+        val actionDesc = if (modifyingCurrent) "交给 AI 识别并生成课表调整方案" else "交给 AI 识别并生成标准课表格式"
+        val reason = attachment.fallbackReason()
+        val display = if (!reason.isNullOrEmpty()) {
+            "$reason，已将「${attachment.name()}」直接$actionDesc。"
+        } else {
+            "已将「${attachment.name()}」直接$actionDesc。"
+        }
+        sendAssistantPrompt(prompt, displayOverride = display)
+    }
+
+    private fun looksLikeFullTimetable(filename: String?): Boolean {
+        if (filename.isNullOrBlank()) return false
+        val lower = filename.lowercase(Locale.ROOT)
+        val ext = lower.substringAfterLast('.', "")
+        if (ext in setOf("xlsx", "xls", "csv", "tsv", "numbers")) return true
+        return lower.contains("课表") || lower.contains("课程表") ||
+            lower.contains("timetable") || lower.contains("schedule")
+    }
+
+    private fun isPdfFile(bytes: ByteArray, mime: String?, ext: String): Boolean {
+        if (mime != null && mime.contains("pdf", ignoreCase = true)) return true
+        if (ext == "pdf") return true
+        return bytes.size >= 5 &&
+            bytes[0] == '%'.code.toByte() &&
+            bytes[1] == 'P'.code.toByte() &&
+            bytes[2] == 'D'.code.toByte() &&
+            bytes[3] == 'F'.code.toByte() &&
+            bytes[4] == '-'.code.toByte()
+    }
+
+    private fun isLikelyJsonFile(mime: String?, ext: String, bytes: ByteArray): Boolean {
+        if ((mime != null && mime.contains("json", ignoreCase = true)) || ext == "json") return true
+        for (i in 0 until minOf(bytes.size, 32)) {
+            val b = bytes[i].toInt() and 0xFF
+            if (b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D) continue
+            return b == '{'.code
+        }
+        return false
+    }
+
+    private fun resolveMimeType(mime: String?, ext: String, fallback: String): String {
+        if (!mime.isNullOrBlank() && mime != "application/octet-stream") return mime
+        return when (ext) {
+            "pdf" -> "application/pdf"
+            "xlsx" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            "xls" -> "application/vnd.ms-excel"
+            "csv" -> "text/csv"
+            "tsv" -> "text/tab-separated-values"
+            "json" -> "application/json"
+            "html", "htm" -> "text/html"
+            "xml" -> "application/xml"
+            "txt" -> "text/plain"
+            "png" -> "image/png"
+            "jpg", "jpeg" -> "image/jpeg"
+            "webp" -> "image/webp"
+            else -> fallback
         }
     }
 

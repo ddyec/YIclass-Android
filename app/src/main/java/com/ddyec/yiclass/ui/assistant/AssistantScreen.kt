@@ -595,9 +595,18 @@ private fun AssistantComposerBar(
                         )
                     }
                     Spacer(Modifier.width(8.dp))
-                    val lbl = if (pendingAttachment.base64Image() != null) {
-                        "已附截图 · ${pendingAttachment.name()}"
-                    } else pendingAttachment.name()
+                    val lbl = when {
+                        pendingAttachment.hasFiles() -> {
+                            val count = pendingAttachment.files().size
+                            if (count > 1) "已附 ${count} 个文件 · ${pendingAttachment.name()}"
+                            else "已附文件 · ${pendingAttachment.name()}"
+                        }
+                        pendingAttachment.effectiveImages().size > 1 ->
+                            "已附 ${pendingAttachment.effectiveImages().size} 页图像 · ${pendingAttachment.name()}"
+                        pendingAttachment.hasImages() ->
+                            "已附截图 · ${pendingAttachment.name()}"
+                        else -> pendingAttachment.name()
+                    }
                     Text(
                         text = lbl,
                         fontSize = 12.5.sp,
@@ -725,7 +734,7 @@ private fun AssistantEmptyStage(
         )
         Spacer(Modifier.height(6.dp))
         Text(
-            text = "自然语言查课调课，或附带课表截图 / PDF 智能整理",
+            text = "自然语言查课调课，或上传表格（.xlsx/.xls/.csv）/ PDF / 截图智能整理",
             fontSize = 13.sp,
             color = cs.onSurfaceVariant,
             textAlign = TextAlign.Center

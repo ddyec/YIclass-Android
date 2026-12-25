@@ -580,6 +580,8 @@ class AccessibleFormAndToggleTest {
     @Test
     fun aiConfigDeepThinkingRowExposesSingleMergedSwitchNode() {
         var savedThinking = false
+        var savedFallback = true
+        var savedPreferRaw = false
         composeRule.setContent {
             YIClassTheme(themeMode = 1, dynamicColor = false, accentPresetId = 0) {
                 Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
@@ -589,26 +591,54 @@ class AccessibleFormAndToggleTest {
                         hasSavedKey = false,
                         onSave = { _, thinking, _ -> savedThinking = thinking },
                         onClearKey = {},
-                        onCancel = {}
+                        onCancel = {},
+                        currentFallbackToAi = true,
+                        currentPreferRawFile = false,
+                        onSaveImportPrefs = { fb, raw ->
+                            savedFallback = fb
+                            savedPreferRaw = raw
+                        }
                     )
                 }
             }
         }
         composeRule.waitForIdle()
 
-        // Exactly one Role.Switch node in AiConfigSheetContent with merged title & subtitle
-        composeRule.onAllNodes(hasRole(Role.Switch)).assertCountEquals(1)
+        // 3 accessible merged Role.Switch rows when fallbackToAi is ON
+        composeRule.onAllNodes(hasRole(Role.Switch)).assertCountEquals(3)
         val thinkingRow = composeRule.onNode(hasRole(Role.Switch) and hasText("深度思考"))
         thinkingRow.assertExists()
         thinkingRow.assert(hasText("开启更深入的冲突检测与排课规划"))
         thinkingRow.assertIsOff()
 
+        val fallbackRow = composeRule.onNode(hasRole(Role.Switch) and hasText("本地识别失败时直接交由 AI"))
+        fallbackRow.assertExists()
+        fallbackRow.assertIsOn()
+
+        val rawFileRow = composeRule.onNode(hasRole(Role.Switch) and hasText("PDF 优先直传原始文件"))
+        rawFileRow.assertExists()
+        rawFileRow.assertIsOff()
+
         thinkingRow.performClick()
+        rawFileRow.performClick()
         composeRule.waitForIdle()
         thinkingRow.assertIsOn()
+        rawFileRow.assertIsOn()
+
+        // Disabling fallbackToAi hides the dependent preferRawFile toggle
+        fallbackRow.performClick()
+        composeRule.waitForIdle()
+        composeRule.onAllNodes(hasRole(Role.Switch)).assertCountEquals(2)
+
+        // Re-enable fallbackToAi before saving
+        fallbackRow.performClick()
+        composeRule.waitForIdle()
+        composeRule.onAllNodes(hasRole(Role.Switch)).assertCountEquals(3)
 
         composeRule.onNodeWithText("保存配置").performClick()
         composeRule.waitForIdle()
         assertTrue(savedThinking)
+        assertTrue(savedFallback)
+        assertTrue(savedPreferRaw)
     }
 }

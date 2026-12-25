@@ -157,7 +157,25 @@ public final class PdfTableParser {
 
   public static String cleanSymbols(String text) {
     if (text == null || text.isEmpty()) return "";
-    return SYMBOLS.matcher(text).replaceAll("");
+    int len = text.length();
+    for (int i = 0; i < len; i++) {
+      if (isDisallowedSymbol(text.charAt(i))) {
+        return SYMBOLS.matcher(text).replaceAll("");
+      }
+    }
+    return text;
+  }
+
+  static boolean isDisallowedSymbol(char c) {
+    if (c >= 0x20 && c < 0x7F) return false;
+    if (c > 0x2BFF && c < 0xE000) return false;
+    return c <= 0x001F
+        || (c >= 0x007F && c <= 0x009F)
+        || (c >= 0x25A0 && c <= 0x27BF)
+        || (c >= 0x2B00 && c <= 0x2BFF)
+        || (c >= 0xE000 && c <= 0xF8FF)
+        || c == 0xFEFF
+        || c == 0xFFFD;
   }
 
   public static String normalize(String text) {
