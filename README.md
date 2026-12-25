@@ -29,7 +29,8 @@
 - **AI 课表助手**：
   - 采用与 iOS 版一致的极简全屏对话界面，内置 **DeepSeek V4.1 Flash / V4 Pro** 两档模型切换与**深度思考**开关；AI 请求运行在独立可取消执行器中，不阻塞本地导入与备份。
   - 自动注入本校真实作息节次表、当前教学周与 14 天日历对照，支持多轮上下文与附件摘要记忆、局部更新自动保留原有课程字段以及 JSON 校验自愈重试。
-  - 支持自然语言查询冲突、增删课程、单次调课、安排日程，以及附加**截图**或 **PDF / 文本文件**（带不可信附件防注入隔离）；所有 AI 课表修改均先经二次确认弹窗并自动保存恢复点，支持对话内一键撤销与历史版本回滚。
+  - 支持自然语言查询冲突、增删课程、单次调课、安排日程，以及直接上传 **表格（`.xlsx` / `.xls` / `.csv` / `.tsv`）**、**PDF**、**截图**或**文本文件**（带 `<untrusted_schedule>` / `<untrusted_attachment>` 双重防注入隔离）；本地识别失败时自动转高清页图或原文件直交 AI 生成标准课表（接口不支持 `file` 类型时自动回退为高清页图）。
+  - 所有 AI 课表修改均先经全字段二次确认弹窗（支持一键导出标准 JSON 课表文件）并自动保存恢复点，支持对话内一键撤销与按需懒加载历史版本回滚。
 - **本地 PDF 导入与备份**：
   - 本地按真实星期表头与文字坐标解析教务 PDF（支持旋转页面、多页续表与单双周），逐项勾选核对并去重后导入；应用内 PDF 预览支持**图片预览 / 结构化文本**双模式与后台异步渲染。
   - 支持课表、学期首周、时区与作息时间的 JSON 导出与恢复；备份文件不包含 API Key。
@@ -45,8 +46,8 @@
 
 | 版本 | 安装包 | 说明 |
 | --- | --- | --- |
-| **v2.0.2** | [YIClass-v2.0.2.apk](https://github.com/ddyec/YIclass-Android/releases/download/v2.0.2/YIClass-v2.0.2.apk) | 推荐下载，已开启 R8 优化与体积精简（`v1.2.3`/`v1.2.4`/`v2.0.0`/`v2.0.1` 可直接覆盖升级） |
-| **v2.0.2** | [YIClass-v2.0.2-debug.apk](https://github.com/ddyec/YIclass-Android/releases/download/v2.0.2/YIClass-v2.0.2-debug.apk) | 调试版本 |
+| **v2.0.3** | [YIClass-v2.0.3.apk](https://github.com/ddyec/YIclass-Android/releases/download/v2.0.3/YIClass-v2.0.3.apk) | 推荐下载，已开启 R8 优化与体积精简（`v1.2.3`/`v1.2.4`/`v2.0.0`/`v2.0.1`/`v2.0.2` 可直接覆盖升级） |
+| **v2.0.3** | [YIClass-v2.0.3-debug.apk](https://github.com/ddyec/YIclass-Android/releases/download/v2.0.3/YIClass-v2.0.3-debug.apk) | 调试版本 |
 
 也可在 [Actions 页面](https://github.com/ddyec/YIclass-Android/actions) 获取每次提交自动构建的产物。
 
@@ -72,7 +73,7 @@ YICLASS_KEY_PASSWORD=*** \
 通过 ADB 安装到真机：
 
 ```bash
-adb install -r app/build/outputs/apk/release/YIClass-v2.0.2.apk
+adb install -r app/build/outputs/apk/release/YIClass-v2.0.3.apk
 ```
 
 如需使用本地私有教务 PDF 文件运行真实文档回归测试（包含 0°/90°/180°/270° 旋转页面校验）：
