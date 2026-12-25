@@ -15,8 +15,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -38,9 +40,12 @@ class AssistantHistoryCacheAndIsolationTest {
     private lateinit var context: Context
 
     private fun drainHistoryExecutor() {
-        val latch = CountDownLatch(1)
-        YIApplication.historyExecutor(context).execute { latch.countDown() }
-        assertTrue("historyExecutor timed out", latch.await(5, TimeUnit.SECONDS))
+        val historyLatch = CountDownLatch(1)
+        YIApplication.historyExecutor(context).execute { historyLatch.countDown() }
+        assertTrue("historyExecutor timed out", historyLatch.await(5, TimeUnit.SECONDS))
+        val flushLatch = CountDownLatch(1)
+        YIApplication.historyFlushExecutor(context).execute { flushLatch.countDown() }
+        assertTrue("historyFlushExecutor timed out", flushLatch.await(5, TimeUnit.SECONDS))
     }
 
     @Before
@@ -118,6 +123,11 @@ class AssistantHistoryCacheAndIsolationTest {
             }
             assertTrue("storageExecutor timed out", storageLatch.await(5, TimeUnit.SECONDS))
             assertTrue("historyExecutor timed out", historyLatch.await(5, TimeUnit.SECONDS))
+            val historyFlushLatch = CountDownLatch(1)
+            scenario.onActivity { a ->
+                a.historyFlushExecutor.execute { historyFlushLatch.countDown() }
+            }
+            assertTrue("historyFlushExecutor timed out", historyFlushLatch.await(5, TimeUnit.SECONDS))
             assertTrue("worker timed out", workerLatch.await(5, TimeUnit.SECONDS))
             assertTrue("aiExecutor timed out", aiLatch.await(5, TimeUnit.SECONDS))
             Shadows.shadowOf(Looper.getMainLooper()).idle()
@@ -204,6 +214,77 @@ class AssistantHistoryCacheAndIsolationTest {
     }
 
     @Test
+    fun summaryMethodsAndTargetedLookupsAvoidCopyArchiveAndPreserveIsolation() {
+        val store = AssistantHistoryStore(context)
+        val copyCount = AtomicInteger(0)
+        StoreTestHooks.setOnHistoryCopyArchive { copyCount.incrementAndGet() }
+
+        val initial = store.loadSummary()
+        assertEquals(0, initial.conversations.size)
+        assertEquals(0, initial.revisions.size)
+
+        val conv = buildConversation(1)
+        val afterSave = store.saveConversationSummary(conv)
+        assertEquals(1, afterSave.conversations.size)
+        assertEquals("conv-1", afterSave.conversations[0].id)
+        assertEquals("课表调整对话 1", afterSave.conversations[0].title)
+
+        val items = buildItems(7)
+        val afterRev = store.recordRevisionSummary("备份点", items)
+        assertEquals(1, afterRev.revisions.size)
+        val revSummary = afterRev.revisions[0]
+        assertEquals("备份点", revSummary.title)
+        assertEquals(7, revSummary.itemCount)
+
+        try {
+            (afterRev.conversations as MutableList).clear()
+            fail("ArchiveSummary.conversations must be unmodifiable")
+        } catch (_: UnsupportedOperationException) {
+        }
+        try {
+            (afterRev.revisions as MutableList).clear()
+            fail("ArchiveSummary.revisions must be unmodifiable")
+        } catch (_: UnsupportedOperationException) {
+        }
+
+        val fetchedConv = store.getConversation("conv-1")
+        assertNotNull(fetchedConv)
+        assertEquals(6, fetchedConv!!.messages.size)
+        assertEquals(6, fetchedConv.modelHistory.size)
+        fetchedConv.messages.clear()
+        fetchedConv.modelHistory.clear()
+        val fetchedConvAgain = store.getConversation("conv-1")
+        assertEquals(6, fetchedConvAgain!!.messages.size)
+        assertEquals(6, fetchedConvAgain.modelHistory.size)
+        assertNull(store.getConversation("nonexistent"))
+        assertNull(store.getConversation(null))
+
+        val fetchedItems = store.getRevisionItems(revSummary.id)
+        assertNotNull(fetchedItems)
+        assertEquals(7, fetchedItems!!.size)
+        assertEquals("高等数学 0", fetchedItems[0].title)
+        fetchedItems[0].title = "外部篡改"
+        fetchedItems[0].excludedDates.clear()
+        fetchedItems.clear()
+        val fetchedItemsAgain = store.getRevisionItems(revSummary.id)
+        assertEquals(7, fetchedItemsAgain!!.size)
+        assertEquals("高等数学 0", fetchedItemsAgain[0].title)
+        assertEquals(2, fetchedItemsAgain[0].excludedDates.size)
+        assertNull(store.getRevisionItems("nonexistent"))
+        assertNull(store.getRevisionItems(null))
+
+        val afterDelete = store.deleteConversationSummary("conv-1")
+        assertEquals(0, afterDelete.conversations.size)
+        assertNull(store.getConversation("conv-1"))
+
+        assertEquals(
+            "Summary methods and targeted lookups must perform 0 copyArchive() calls",
+            0,
+            copyCount.get()
+        )
+    }
+
+    @Test
     fun mainActivityAssistantWorkflowsAvoidRedundantLoadsAndIsolateHistoryExecutor() {
         val settings = Settings(context)
         settings.put("term", "2026-08-31")
@@ -231,15 +312,18 @@ class AssistantHistoryCacheAndIsolationTest {
 
         val loadCount = AtomicInteger(0)
         val writeCount = AtomicInteger(0)
-        val historyIoThreads = CopyOnWriteArrayList<String>()
+        val copyCount = AtomicInteger(0)
+        val historyLoadThreads = CopyOnWriteArrayList<String>()
+        val historyWriteThreads = CopyOnWriteArrayList<String>()
         StoreTestHooks.setOnHistoryLoad {
             loadCount.incrementAndGet()
-            historyIoThreads.add(Thread.currentThread().name)
+            historyLoadThreads.add(Thread.currentThread().name)
         }
         StoreTestHooks.setOnHistoryWrite {
             writeCount.incrementAndGet()
-            historyIoThreads.add(Thread.currentThread().name)
+            historyWriteThreads.add(Thread.currentThread().name)
         }
+        StoreTestHooks.setOnHistoryCopyArchive { copyCount.incrementAndGet() }
 
         val addPlanBody = """
             {"choices":[{"message":{"content":"{\"message\":\"已为您新增课程。\",\"operations\":[{\"action\":\"add\",\"id\":\"\",\"scopeDate\":\"\",\"item\":{\"title\":\"线性代数\",\"type\":\"COURSE\",\"day\":2,\"start\":510,\"end\":610,\"weeks\":\"1-16\",\"date\":\"\",\"location\":\"博远楼_301\",\"teacher\":\"孙老师\",\"notes\":\"\",\"reminder\":15,\"color\":2}}]}"}}]}
@@ -248,15 +332,26 @@ class AssistantHistoryCacheAndIsolationTest {
         LocalDelayedHttpServer { _ -> addPlanBody }.use { server ->
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 drainActivity(scenario)
-                assertEquals("Cold start must perform exactly 1 initial history load", 1, loadCount.get())
+                assertEquals("Cold start must perform 0 history disk loads", 0, loadCount.get())
+                assertEquals("Cold start must perform 0 copyArchive() calls", 0, copyCount.get())
 
-                // 1. Opening assistant with unchanged stamp triggers 0 disk loads
+                // 1. First openAssistant() lazily loads history once; second open with unchanged stamp triggers 0 disk loads
+                scenario.onActivity { a -> a.openAssistant() }
+                drainActivity(scenario)
+                assertEquals("First openAssistant() must perform exactly 1 disk load", 1, loadCount.get())
+                assertEquals("openAssistant() must perform 0 copyArchive() calls", 0, copyCount.get())
+                scenario.onActivity { a ->
+                    assertEquals(2, a.archiveState.conversations.size)
+                    assertEquals(1, a.archiveState.revisions.size)
+                    assertEquals(10, a.archiveState.revisions[0].itemCount)
+                }
+
                 loadCount.set(0)
                 scenario.onActivity { a -> a.openAssistant() }
                 drainActivity(scenario)
-                assertEquals("openAssistant() with matching stamp must trigger 0 disk loads", 0, loadCount.get())
+                assertEquals("Repeated openAssistant() with matching stamp must trigger 0 disk loads", 0, loadCount.get())
 
-                // 2. Saving a conversation triggers 0 post-write disk loads
+                // 2. Saving a conversation triggers 0 post-write disk loads and 0 copyArchive() calls
                 loadCount.set(0)
                 writeCount.set(0)
                 scenario.onActivity { a ->
@@ -267,12 +362,29 @@ class AssistantHistoryCacheAndIsolationTest {
                 drainActivity(scenario)
                 assertEquals("persistAssistantConversation() must trigger 0 disk loads", 0, loadCount.get())
                 assertEquals("persistAssistantConversation() + flush must trigger 1 disk write", 1, writeCount.get())
+                assertEquals("persistAssistantConversation() must perform 0 copyArchive() calls", 0, copyCount.get())
                 scenario.onActivity { a ->
                     assertEquals(3, a.archiveState.conversations.size)
                     assertEquals("conv-3", a.archiveState.conversations[0].id)
                 }
 
-                // 3. Deleting a conversation triggers 0 post-write disk loads
+                // 2b. Opening a historical conversation fetches only that entry on historyExecutor
+                loadCount.set(0)
+                writeCount.set(0)
+                scenario.onActivity { a ->
+                    a.conversationState = AssistantHistoryStore.Conversation()
+                    a.openAssistantConversation("conv-3")
+                }
+                drainActivity(scenario)
+                assertEquals("openAssistantConversation() must trigger 0 disk loads", 0, loadCount.get())
+                assertEquals("openAssistantConversation() must perform 0 copyArchive() calls", 0, copyCount.get())
+                scenario.onActivity { a ->
+                    assertEquals("conv-3", a.conversationState.id)
+                    assertEquals(6, a.conversationState.messages.size)
+                    assertEquals(6, a.conversationState.modelHistory.size)
+                }
+
+                // 3. Deleting a conversation triggers 0 post-write disk loads and 0 copyArchive() calls
                 loadCount.set(0)
                 writeCount.set(0)
                 scenario.onActivity { a ->
@@ -282,28 +394,32 @@ class AssistantHistoryCacheAndIsolationTest {
                 drainActivity(scenario)
                 assertEquals("deleteAssistantConversation() must trigger 0 disk loads", 0, loadCount.get())
                 assertEquals("deleteAssistantConversation() + flush must trigger 1 disk write", 1, writeCount.get())
+                assertEquals("deleteAssistantConversation() must perform 0 copyArchive() calls", 0, copyCount.get())
                 scenario.onActivity { a ->
                     assertEquals(2, a.archiveState.conversations.size)
                 }
 
-                // 4. Restoring a revision triggers 0 post-write disk loads
+                // 4. Restoring a revision fetches only that revision's items and triggers 0 disk loads / 0 copyArchive() calls
                 loadCount.set(0)
                 writeCount.set(0)
                 scenario.onActivity { a ->
                     val rev = a.archiveState.revisions[0]
-                    a.restoreAssistantRevision(rev)
+                    a.restoreAssistantRevision(rev.id)
                 }
                 drainActivity(scenario)
                 scenario.onActivity { a -> a.flushHistoryAsync() }
                 drainActivity(scenario)
                 assertEquals("restoreAssistantRevision() must trigger 0 disk loads", 0, loadCount.get())
                 assertEquals("restoreAssistantRevision() + flush must trigger 1 disk write", 1, writeCount.get())
+                assertEquals("restoreAssistantRevision() must perform 0 copyArchive() calls", 0, copyCount.get())
                 scenario.onActivity { a ->
                     assertEquals(2, a.archiveState.revisions.size)
                     assertEquals("恢复前备份", a.archiveState.revisions[0].title)
+                    assertEquals(10, a.archiveState.revisions[0].itemCount)
+                    assertEquals(10, a.itemsState.size)
                 }
 
-                // 5. Applying an AI review + closing assistant coalesces burst writes into 1 disk write
+                // 5. Applying an AI review + closing assistant coalesces burst writes into 1 disk write with 0 copyArchive() calls
                 loadCount.set(0)
                 writeCount.set(0)
                 scenario.onActivity { a ->
@@ -321,6 +437,10 @@ class AssistantHistoryCacheAndIsolationTest {
                     if (ready) break
                     Thread.sleep(20)
                 }
+                scenario.onActivity { a -> a.flushHistoryAsync() }
+                drainActivity(scenario)
+                assertEquals("AI prompt must trigger 0 disk loads", 0, loadCount.get())
+                writeCount.set(0)
                 scenario.onActivity { a ->
                     val prompt = a.reviewPromptState
                     assertNotNull("Expected AI review prompt (error=${a.errorMessageState})", prompt)
@@ -336,6 +456,7 @@ class AssistantHistoryCacheAndIsolationTest {
                     1,
                     writeCount.get()
                 )
+                assertEquals("AI review apply + close must perform 0 copyArchive() calls", 0, copyCount.get())
                 scenario.onActivity { a ->
                     assertEquals(3, a.archiveState.revisions.size)
                 }
@@ -368,10 +489,15 @@ class AssistantHistoryCacheAndIsolationTest {
             }
         }
 
-        assertTrue("Expected history I/O operations to have executed", historyIoThreads.isNotEmpty())
+        assertTrue("Expected history load operations to have executed", historyLoadThreads.isNotEmpty())
         assertTrue(
-            "All AssistantHistoryStore I/O must run on yiclass-history, never yiclass-storage; saw: $historyIoThreads",
-            historyIoThreads.all { it == "yiclass-history" }
+            "All AssistantHistoryStore reads must run on yiclass-history, never yiclass-storage; saw: $historyLoadThreads",
+            historyLoadThreads.all { it == "yiclass-history" }
+        )
+        assertTrue("Expected history write operations to have executed", historyWriteThreads.isNotEmpty())
+        assertTrue(
+            "All AssistantHistoryStore writes must run on yiclass-history-flush, never yiclass-history or yiclass-storage; saw: $historyWriteThreads",
+            historyWriteThreads.all { it == "yiclass-history-flush" }
         )
 
         StoreTestHooks.reset()
@@ -392,11 +518,13 @@ class AssistantHistoryCacheAndIsolationTest {
         Store(context).use { it.replace(0, buildItems(5)) }
 
         var capturedHistoryExecutor: java.util.concurrent.ExecutorService? = null
+        var capturedHistoryFlushExecutor: java.util.concurrent.ExecutorService? = null
         val slowTaskStarted = CountDownLatch(1)
         val scenario = ActivityScenario.launch(MainActivity::class.java)
         drainActivity(scenario)
         scenario.onActivity { a ->
             capturedHistoryExecutor = a.historyExecutor
+            capturedHistoryFlushExecutor = a.historyFlushExecutor
             // Enqueue a simulated 500ms disk task followed by a conversation save right before activity destruction
             a.historyExecutor.execute {
                 slowTaskStarted.countDown()
@@ -417,13 +545,18 @@ class AssistantHistoryCacheAndIsolationTest {
         )
 
         val exec = capturedHistoryExecutor!!
+        val flushExec = capturedHistoryFlushExecutor!!
         assertFalse("App-scoped historyExecutor must stay alive after onDestroy", exec.isShutdown)
         assertFalse("App-scoped historyExecutor must not terminate after onDestroy", exec.isTerminated)
+        assertFalse("App-scoped historyFlushExecutor must stay alive after onDestroy", flushExec.isShutdown)
+        assertFalse("App-scoped historyFlushExecutor must not terminate after onDestroy", flushExec.isTerminated)
 
-        // Drain the app-scoped executor and verify the queued save was flushed to disk
         val drained = CountDownLatch(1)
         exec.execute { drained.countDown() }
         assertTrue("App-scoped historyExecutor did not drain", drained.await(5, TimeUnit.SECONDS))
+        val flushDrained = CountDownLatch(1)
+        flushExec.execute { flushDrained.countDown() }
+        assertTrue("App-scoped historyFlushExecutor did not drain", flushDrained.await(5, TimeUnit.SECONDS))
 
         val persisted = AssistantHistoryStore(context).load()
         assertTrue(
@@ -444,7 +577,7 @@ class AssistantHistoryCacheAndIsolationTest {
             writeThreads.add(Thread.currentThread().name)
         }
 
-        val exec = YIApplication.historyExecutor(context)
+        val exec = YIApplication.historyFlushExecutor(context)
         val debouncedStore = AssistantHistoryStore(context, exec, 200L)
         debouncedStore.saveConversation(buildConversation(10))
         debouncedStore.recordRevision("批量修订", buildItems(4))
@@ -452,15 +585,16 @@ class AssistantHistoryCacheAndIsolationTest {
             messages.add(AssistantHistoryStore.Message("assistant", "补充回复"))
         })
 
-        // No disk write should have occurred synchronously during the burst
         assertEquals("Burst mutations must not write synchronously before debounce", 0, writeCount.get())
 
-        // Wait for debounce timer to fire on yiclass-history
         Thread.sleep(320)
         drainHistoryExecutor()
 
         assertEquals("Burst mutations must coalesce into 1 debounced disk write", 1, writeCount.get())
-        assertTrue(writeThreads.all { it == "yiclass-history" })
+        assertTrue(
+            "Debounced writes must run on yiclass-history-flush; saw: $writeThreads",
+            writeThreads.all { it == "yiclass-history-flush" }
+        )
 
         val fromDisk = AssistantHistoryStore(context).load()
         assertEquals(1, fromDisk.conversations.size)
@@ -469,7 +603,6 @@ class AssistantHistoryCacheAndIsolationTest {
         assertEquals(1, fromDisk.revisions.size)
         assertEquals("批量修订", fromDisk.revisions[0].title)
 
-        // Part B: MainActivity dirty tracking skips redundant saves on close, switch, and reset
         writeCount.set(0)
         val copyCount = AtomicInteger(0)
         StoreTestHooks.setOnHistoryCopyArchive { copyCount.incrementAndGet() }
@@ -479,7 +612,6 @@ class AssistantHistoryCacheAndIsolationTest {
             writeCount.set(0)
             copyCount.set(0)
 
-            // Save once and flush
             scenario.onActivity { a ->
                 a.conversationState = buildConversation(20)
                 a.persistAssistantConversation()
@@ -487,14 +619,13 @@ class AssistantHistoryCacheAndIsolationTest {
             }
             drainActivity(scenario)
             assertEquals(1, writeCount.get())
-            assertEquals(1, copyCount.get())
+            assertEquals(0, copyCount.get())
 
-            // Closing, opening an existing conversation, resetting, and closing again without edits must skip saves
             writeCount.set(0)
             copyCount.set(0)
             scenario.onActivity { a ->
                 a.closeAssistant()
-                a.openAssistantConversation(a.archiveState.conversations[0])
+                a.openAssistantConversation(a.archiveState.conversations[0].id)
                 a.resetAssistantConversation()
                 a.closeAssistant()
                 a.flushHistoryAsync()
@@ -512,147 +643,155 @@ class AssistantHistoryCacheAndIsolationTest {
         seeder.saveConversation(buildConversation(1))
         seeder.recordRevision("初始修订", buildItems(5))
 
+        val loadCount = AtomicInteger(0)
         val copyCount = AtomicInteger(0)
+        StoreTestHooks.setOnHistoryLoad { loadCount.incrementAndGet() }
         StoreTestHooks.setOnHistoryCopyArchive { copyCount.incrementAndGet() }
 
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             drainActivity(scenario)
-            assertEquals("Cold start must perform exactly 1 copyArchive()", 1, copyCount.get())
+            assertEquals("Cold start must perform 0 history disk loads", 0, loadCount.get())
+            assertEquals("Cold start must perform 0 copyArchive() calls", 0, copyCount.get())
 
-            var archiveBefore: AssistantHistoryStore.Archive? = null
+            scenario.onActivity { a -> a.openAssistant() }
+            drainActivity(scenario)
+            assertEquals("First openAssistant() must perform 1 disk load", 1, loadCount.get())
+            assertEquals("First openAssistant() must perform 0 copyArchive() calls", 0, copyCount.get())
+
+            var archiveBefore: AssistantHistoryStore.ArchiveSummary? = null
             scenario.onActivity { a -> archiveBefore = a.archiveState }
 
-            // Repeated openAssistant / refreshHistoryArchive with unchanged stamp must do 0 copies and skip UI reassignment
+            loadCount.set(0)
             copyCount.set(0)
             scenario.onActivity { a ->
                 a.openAssistant()
                 a.refreshHistoryArchive()
             }
             drainActivity(scenario)
+            assertEquals("Unchanged stamp refresh must perform 0 disk loads", 0, loadCount.get())
             assertEquals("Unchanged stamp refresh must perform 0 copyArchive() calls", 0, copyCount.get())
             scenario.onActivity { a ->
                 assertSame("archiveState must not be reassigned when stamp is unchanged", archiveBefore, a.archiveState)
             }
 
-            // persistAssistantConversation -> 1 copyArchive() (from store only, no second copy in MainActivity)
             copyCount.set(0)
             scenario.onActivity { a ->
                 a.conversationState = buildConversation(2)
                 a.persistAssistantConversation()
             }
             drainActivity(scenario)
-            assertEquals("persistAssistantConversation() must perform exactly 1 copyArchive()", 1, copyCount.get())
+            assertEquals("persistAssistantConversation() must perform 0 copyArchive() calls", 0, copyCount.get())
 
-            // deleteAssistantConversation -> 1 copyArchive()
             copyCount.set(0)
             scenario.onActivity { a -> a.deleteAssistantConversation("conv-2") }
             drainActivity(scenario)
-            assertEquals("deleteAssistantConversation() must perform exactly 1 copyArchive()", 1, copyCount.get())
+            assertEquals("deleteAssistantConversation() must perform 0 copyArchive() calls", 0, copyCount.get())
 
-            // restoreAssistantRevision -> 1 copyArchive()
             copyCount.set(0)
-            scenario.onActivity { a -> a.restoreAssistantRevision(a.archiveState.revisions[0]) }
+            scenario.onActivity { a -> a.restoreAssistantRevision(a.archiveState.revisions[0].id) }
             drainActivity(scenario)
-            assertEquals("restoreAssistantRevision() must perform exactly 1 copyArchive()", 1, copyCount.get())
+            assertEquals("restoreAssistantRevision() must perform 0 copyArchive() calls", 0, copyCount.get())
 
-            // After flushing asynchronously, stamp remains stable so refreshHistoryArchive() still performs 0 copies
             scenario.onActivity { a -> a.flushHistoryAsync() }
             drainActivity(scenario)
+            loadCount.set(0)
             copyCount.set(0)
             scenario.onActivity { a -> a.refreshHistoryArchive() }
             drainActivity(scenario)
+            assertEquals("Refresh after background flush must perform 0 disk loads", 0, loadCount.get())
             assertEquals("Refresh after background flush must still perform 0 copyArchive() calls", 0, copyCount.get())
         }
     }
 
     @Test
+    fun concurrentLoadAndSaveDoNotBlockDuringStalledFlushAndMidFlushMutationPersists() {
+        val flushExec = YIApplication.historyFlushExecutor(context)
+        val store = AssistantHistoryStore(context, flushExec, 5000L)
+        store.saveConversation(buildConversation(1))
+
+        val writeCalls = AtomicInteger(0)
+        val firstWriteStarted = CountDownLatch(1)
+        val releaseFirstWrite = CountDownLatch(1)
+        StoreTestHooks.setOnHistoryWrite {
+            if (writeCalls.incrementAndGet() == 1) {
+                firstWriteStarted.countDown()
+                releaseFirstWrite.await(5, TimeUnit.SECONDS)
+            }
+        }
+
+        val flushFinished = CountDownLatch(1)
+        flushExec.execute {
+            store.flush()
+            flushFinished.countDown()
+        }
+        assertTrue("Stalled flush did not reach writeSnapshot()", firstWriteStarted.await(5, TimeUnit.SECONDS))
+
+        val loadStartNs = System.nanoTime()
+        val loadedDuringFlush = store.load()
+        val loadMs = (System.nanoTime() - loadStartNs) / 1_000_000.0
+        assertEquals(1, loadedDuringFlush.conversations.size)
+        assertEquals("conv-1", loadedDuringFlush.conversations[0].id)
+        assertTrue("Concurrent load() must not block during stalled flush, took ${loadMs}ms", loadMs < 100.0)
+
+        val saveStartNs = System.nanoTime()
+        val savedDuringFlush = store.saveConversationSummary(buildConversation(2))
+        val saveMs = (System.nanoTime() - saveStartNs) / 1_000_000.0
+        assertEquals(2, savedDuringFlush.conversations.size)
+        assertEquals("conv-2", savedDuringFlush.conversations[0].id)
+        assertTrue("Concurrent saveConversationSummary() must not block during stalled flush, took ${saveMs}ms", saveMs < 100.0)
+
+        releaseFirstWrite.countDown()
+        assertTrue("flush() did not complete after release", flushFinished.await(5, TimeUnit.SECONDS))
+        assertEquals("Explicit flush() must write initial snapshot and then loop for mid-flush mutation", 2, writeCalls.get())
+
+        val persistedAfterExplicit = AssistantHistoryStore(context).load()
+        assertEquals(2, persistedAfterExplicit.conversations.size)
+        assertEquals("conv-2", persistedAfterExplicit.conversations[0].id)
+        assertEquals("conv-1", persistedAfterExplicit.conversations[1].id)
+    }
+
+    @Test
     fun benchmarkPopulatedArchiveOperationsAfterCaching() {
-        // Seed populated archive: 30 conversations and 20 revisions of 40 items
         val seeder = AssistantHistoryStore(context)
         val items = buildItems(40)
         repeat(30) { seeder.saveConversation(buildConversation(it)) }
         repeat(20) { seeder.recordRevision("修订 $it", items) }
 
-        val store = AssistantHistoryStore(context)
-        val loadCount = AtomicInteger(0)
-        StoreTestHooks.setOnHistoryLoad { loadCount.incrementAndGet() }
-
-        // Cold initial load (1 disk read)
-        val initial = store.load()
-        assertEquals(30, initial.conversations.size)
-        assertEquals(20, initial.revisions.size)
-        assertEquals(1, loadCount.get())
-
+        val exec = YIApplication.historyFlushExecutor(context)
         val iterations = 10
 
-        // 1. Open (cached load / stamp check)
-        loadCount.set(0)
-        val openStart = System.nanoTime()
-        repeat(iterations) {
-            store.load()
-        }
-        val openMs = (System.nanoTime() - openStart) / 1_000_000.0 / iterations
-        val openLoads = loadCount.get()
-        assertEquals("Cached open must trigger 0 disk loads", 0, openLoads)
-
-        // 2. Save (returns Archive directly, 0 disk loads)
-        loadCount.set(0)
-        val saveStart = System.nanoTime()
-        repeat(iterations) { i ->
-            val updated = store.saveConversation(buildConversation(100 + i))
-            assertEquals(30, updated.conversations.size)
-        }
-        val saveMs = (System.nanoTime() - saveStart) / 1_000_000.0 / iterations
-        val saveLoads = loadCount.get()
-        assertEquals("Cached saveConversation must trigger 0 disk loads", 0, saveLoads)
-
-        // 3. Delete (returns Archive directly, 0 disk loads)
-        loadCount.set(0)
-        val delStart = System.nanoTime()
-        repeat(iterations) { i ->
-            store.deleteConversation("conv-${100 + i}")
-        }
-        val delMs = (System.nanoTime() - delStart) / 1_000_000.0 / iterations
-        val delLoads = loadCount.get()
-        assertEquals("Cached deleteConversation must trigger 0 disk loads", 0, delLoads)
-
-        // 4. Revision (direct Item.copy(), returns Archive directly, 0 disk loads)
-        loadCount.set(0)
-        val revStart = System.nanoTime()
-        repeat(iterations) { i ->
-            val updated = store.recordRevision("优化后修订 $i", items)
-            assertEquals(20, updated.revisions.size)
-            assertEquals(40, updated.revisions[0].items.size)
-        }
-        val revMs = (System.nanoTime() - revStart) / 1_000_000.0 / iterations
-        val revLoads = loadCount.get()
-        assertEquals("Cached recordRevision must trigger 0 disk loads", 0, revLoads)
-
-        // 5. Coalesced burst (10 saves + 10 revisions -> 1 fsync flush, 1 copy per mutation)
+        val loadCount = AtomicInteger(0)
         val writeCount = AtomicInteger(0)
         val copyCount = AtomicInteger(0)
+        StoreTestHooks.setOnHistoryLoad { loadCount.incrementAndGet() }
         StoreTestHooks.setOnHistoryWrite { writeCount.incrementAndGet() }
         StoreTestHooks.setOnHistoryCopyArchive { copyCount.incrementAndGet() }
-        val debounced = AssistantHistoryStore(context, YIApplication.historyExecutor(context), 350L)
-        val burstStart = System.nanoTime()
-        repeat(iterations) { i ->
-            debounced.saveConversation(buildConversation(200 + i))
-            debounced.recordRevision("合并修订 $i", items)
-        }
-        debounced.flush()
-        val burstMs = (System.nanoTime() - burstStart) / 1_000_000.0
-        assertEquals("Coalesced burst + flush must perform 1 disk write", 1, writeCount.get())
-        assertEquals("Coalesced burst must perform 1 copyArchive() per mutation", iterations * 2, copyCount.get())
 
-        println(
-            String.format(
-                "POST_FIX_BENCHMARK (30 convs, 20 revs x 40 items, %d iters): " +
-                    "open=%.2fms (loads=%d), save=%.2fms (loads=%d), " +
-                    "delete=%.2fms (loads=%d), revision=%.2fms (loads=%d), " +
-                    "coalescedBurst20Ops=%.2fms (writes=%d, copies=%d)",
-                iterations, openMs, openLoads, saveMs, saveLoads, delMs, delLoads, revMs, revLoads,
-                burstMs, writeCount.get(), copyCount.get()
-            )
-        )
+        val summaryStore = AssistantHistoryStore(context, exec, 350L)
+        val initialSummary = summaryStore.loadSummary()
+        assertEquals(30, initialSummary.conversations.size)
+        assertEquals(20, initialSummary.revisions.size)
+        loadCount.set(0)
+        writeCount.set(0)
+        copyCount.set(0)
+        repeat(iterations) { i ->
+            val sum = summaryStore.loadSummary()
+            assertTrue(sum.conversations.size >= 29)
+            val saved = summaryStore.saveConversationSummary(buildConversation(200 + i))
+            assertEquals(30, saved.conversations.size)
+            val rev = summaryStore.recordRevisionSummary("新修订 $i", items)
+            assertEquals(20, rev.revisions.size)
+            assertEquals(40, rev.revisions[0].itemCount)
+            val opened = summaryStore.getConversation("conv-${200 + i}")
+            assertNotNull(opened)
+            val restored = summaryStore.getRevisionItems(rev.revisions[0].id)
+            assertEquals(40, restored!!.size)
+            summaryStore.deleteConversationSummary("conv-${200 + i}")
+        }
+        summaryStore.flush()
+
+        assertEquals("Summary path must trigger 0 disk loads after cache warm", 0, loadCount.get())
+        assertEquals("Summary path must perform 0 copyArchive() calls", 0, copyCount.get())
+        assertEquals("Coalesced summary burst + flush must perform 1 disk write", 1, writeCount.get())
     }
 }

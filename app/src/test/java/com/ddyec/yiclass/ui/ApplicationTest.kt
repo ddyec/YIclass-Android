@@ -285,21 +285,10 @@ class ApplicationTest {
         val streamClosed = AtomicBoolean(false)
         val rawBytes = ByteArrayOutputStream()
         val trackingStream = object : OutputStream() {
-            override fun write(b: Int) {
-                rawBytes.write(b)
-            }
-
-            override fun write(b: ByteArray, off: Int, len: Int) {
-                rawBytes.write(b, off, len)
-            }
-
-            override fun flush() {
-                rawBytes.flush()
-            }
-
-            override fun close() {
-                streamClosed.set(true)
-            }
+            override fun write(b: Int) { rawBytes.write(b) }
+            override fun write(b: ByteArray, off: Int, len: Int) { rawBytes.write(b, off, len) }
+            override fun flush() { rawBytes.flush() }
+            override fun close() { streamClosed.set(true) }
         }
         Backup.export(snapshot, settings, trackingStream)
         assertFalse("OutputStream overload must flush without closing caller stream", streamClosed.get())
@@ -308,17 +297,9 @@ class ApplicationTest {
         val writerClosed = AtomicBoolean(false)
         val rawWriter = StringWriter()
         val trackingWriter = object : Writer() {
-            override fun write(cbuf: CharArray, off: Int, len: Int) {
-                rawWriter.write(cbuf, off, len)
-            }
-
-            override fun flush() {
-                rawWriter.flush()
-            }
-
-            override fun close() {
-                writerClosed.set(true)
-            }
+            override fun write(cbuf: CharArray, off: Int, len: Int) { rawWriter.write(cbuf, off, len) }
+            override fun flush() { rawWriter.flush() }
+            override fun close() { writerClosed.set(true) }
         }
         Backup.export(snapshot, settings, trackingWriter)
         assertFalse("Writer overload must flush without closing caller writer", writerClosed.get())
@@ -332,7 +313,6 @@ class ApplicationTest {
         assertTrue(decoded.items()[0].excludedDates.contains("2026-11-04"))
         assertEquals(eventItem.title, decoded.items()[1].title)
 
-        // Null items must emit "items":null
         val nullItemsSnapshot = Store.Snapshot(8, null)
         val nullItemsOut = ByteArrayOutputStream()
         Backup.export(nullItemsSnapshot, settings, nullItemsOut)
@@ -340,7 +320,6 @@ class ApplicationTest {
         assertTrue("Null snapshot items must write \"items\":null", nullItemsJson.contains("\"items\":null"))
         assertEquals(nullItemsJson, Backup.export(nullItemsSnapshot, settings))
 
-        // Empty items list must match legacy byte-for-byte
         val emptySnapshot = Store.Snapshot(9, emptyList())
         val emptyOut = ByteArrayOutputStream()
         Backup.export(emptySnapshot, settings, emptyOut)
@@ -385,7 +364,6 @@ class ApplicationTest {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             lateinit var activity: MainActivity
             scenario.onActivity { a -> activity = a }
-            // Wait for initial storage load to complete
             activity.storageExecutor.submit {}.get(5, TimeUnit.SECONDS)
             Shadows.shadowOf(Looper.getMainLooper()).idle()
 
@@ -394,7 +372,6 @@ class ApplicationTest {
             assertNotEquals("Backup streaming must not run on storageExecutor", "yiclass-storage", writeThreadName.get())
             assertNotEquals("Backup streaming must not run on main thread", Looper.getMainLooper().thread.name, writeThreadName.get())
 
-            // storageExecutor must remain responsive while worker is blocked writing backup JSON
             val storageResponsive = CountDownLatch(1)
             activity.storageExecutor.execute { storageResponsive.countDown() }
             assertTrue(
@@ -414,7 +391,6 @@ class ApplicationTest {
                 "snackbarMessageState\$delegate"
             )
             assertEquals("备份已导出，不包含 API Key", snackbarDelegate.value)
-
             // Verify null-stream IOException handling is preserved on UI thread
             val nullStreamAuthority = "com.ddyec.yiclass.test.nullbackup"
             val nullStreamProvider = object : ContentProvider() {

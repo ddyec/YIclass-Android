@@ -287,7 +287,7 @@ class TouchTargetAndConflictSheetTest {
                     pendingThumbnail = null,
                     lastUndoMessageIndex = -1,
                     canUndo = false,
-                    archive = AssistantHistoryStore.Archive(),
+                    archive = AssistantHistoryStore.ArchiveSummary(),
                     zone = zone,
                     onClose = {},
                     onOpenModelConfig = {},

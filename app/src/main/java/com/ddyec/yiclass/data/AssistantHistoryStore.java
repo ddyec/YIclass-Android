@@ -53,6 +53,53 @@ public final class AssistantHistoryStore {
     public List<Revision> revisions = new ArrayList<>();
   }
 
+  public static final class ConversationSummary {
+    public final String id;
+    public final String title;
+    public final long updatedAt;
+
+    public ConversationSummary(String id, String title, long updatedAt) {
+      this.id = id == null ? "" : id;
+      this.title = title == null ? "" : title;
+      this.updatedAt = updatedAt;
+    }
+  }
+
+  public static final class RevisionSummary {
+    public final String id;
+    public final String title;
+    public final long createdAt;
+    public final int itemCount;
+
+    public RevisionSummary(String id, String title, long createdAt, int itemCount) {
+      this.id = id == null ? "" : id;
+      this.title = title == null ? "" : title;
+      this.createdAt = createdAt;
+      this.itemCount = Math.max(0, itemCount);
+    }
+  }
+
+  public static final class ArchiveSummary {
+    public final List<ConversationSummary> conversations;
+    public final List<RevisionSummary> revisions;
+
+    public ArchiveSummary() {
+      this(Collections.emptyList(), Collections.emptyList());
+    }
+
+    public ArchiveSummary(
+        List<ConversationSummary> conversations, List<RevisionSummary> revisions) {
+      this.conversations =
+          conversations == null
+              ? Collections.emptyList()
+              : Collections.unmodifiableList(new ArrayList<>(conversations));
+      this.revisions =
+          revisions == null
+              ? Collections.emptyList()
+              : Collections.unmodifiableList(new ArrayList<>(revisions));
+    }
+  }
+
   static volatile Runnable onLoadForTest;
   static volatile Runnable onWriteForTest;
   static volatile Runnable onCopyArchiveForTest;
@@ -60,6 +107,7 @@ public final class AssistantHistoryStore {
   private final Context appContext;
   private final ScheduledExecutorService flushScheduler;
   private final long flushDebounceMs;
+  private final Object ioLock = new Object();
   private File file;
   private Archive cachedArchive;
   private boolean cachedFileExists = false;
@@ -164,54 +212,111 @@ public final class AssistantHistoryStore {
     return (writeGeneration << 32) ^ (diskHash & 0xFFFFFFFFL) ^ 0x9E3779B97F4A7C15L;
   }
 
-  public synchronized void flush() {
-    flushLocked(true);
+  public void flush() {
+    flushInternal(true, true);
   }
 
-  private synchronized void flushFromTimer() {
-    flushLocked(false);
+  private void flushFromTimer() {
+    flushInternal(false, false);
   }
 
-  private void flushLocked(boolean cancelPending) {
-    ScheduledFuture<?> scheduled = pendingFlush;
-    pendingFlush = null;
-    if (cancelPending && scheduled != null && !scheduled.isDone()) {
-      scheduled.cancel(false);
+  private void flushInternal(boolean cancelPending, boolean loopUntilClean) {
+    synchronized (ioLock) {
+      while (true) {
+        File target;
+        Archive snapshot;
+        long generation;
+        synchronized (this) {
+          ScheduledFuture<?> scheduled = pendingFlush;
+          pendingFlush = null;
+          if (cancelPending && scheduled != null && !scheduled.isDone()) {
+            scheduled.cancel(false);
+          }
+          if (!dirty || cachedArchive == null) {
+            return;
+          }
+          target = historyFile();
+          snapshot = shallowCopyArchive(cachedArchive);
+          generation = writeGeneration;
+        }
+
+        boolean wroteOk = writeSnapshot(target, snapshot);
+
+        synchronized (this) {
+          if (wroteOk) {
+            if (writeGeneration == generation) {
+              dirty = false;
+              updateCacheMeta(target, cachedArchive);
+              return;
+            }
+            if (loopUntilClean) {
+              continue;
+            }
+            if (dirty && (pendingFlush == null || pendingFlush.isDone())) {
+              if (!scheduleFollowUpFlushLocked()) {
+                continue;
+              }
+            }
+            return;
+          } else {
+            if (writeGeneration == generation) {
+              invalidateCache();
+              return;
+            }
+            if (loopUntilClean) {
+              continue;
+            }
+            if (dirty && (pendingFlush == null || pendingFlush.isDone())) {
+              if (!scheduleFollowUpFlushLocked()) {
+                continue;
+              }
+            }
+            return;
+          }
+        }
+      }
     }
-    if (!dirty || cachedArchive == null) {
-      return;
-    }
-    write(cachedArchive);
   }
 
-  private void markDirtyAndScheduleFlush(Archive archive) {
-    this.cachedArchive = archive;
-    this.dirty = true;
-    this.writeGeneration++;
+  private boolean scheduleFollowUpFlushLocked() {
     if (flushScheduler == null || flushDebounceMs <= 0L) {
-      flushLocked(true);
-      return;
-    }
-    if (pendingFlush != null && !pendingFlush.isDone()) {
-      pendingFlush.cancel(false);
+      return false;
     }
     try {
       pendingFlush =
           flushScheduler.schedule(this::flushFromTimer, flushDebounceMs, TimeUnit.MILLISECONDS);
+      return true;
     } catch (RejectedExecutionException ignored) {
       pendingFlush = null;
-      flushLocked(false);
+      return false;
     }
+  }
+
+  private boolean markDirtyAndScheduleFlush(Archive archive) {
+    this.cachedArchive = archive;
+    this.dirty = true;
+    this.writeGeneration++;
+    if (flushScheduler == null || flushDebounceMs <= 0L) {
+      return true;
+    }
+    if (pendingFlush != null && !pendingFlush.isDone()) {
+      pendingFlush.cancel(false);
+    }
+    return !scheduleFollowUpFlushLocked();
   }
 
   public synchronized Archive load() {
     return copyArchive(ensureLoaded());
   }
 
-  public synchronized Archive saveConversation(Conversation conversation) {
+  public synchronized ArchiveSummary loadSummary() {
+    return summarizeArchive(ensureLoaded());
+  }
+
+  private boolean saveConversationLocked(Conversation conversation) {
     Archive archive = ensureLoaded();
     if (conversation == null || conversation.messages == null || conversation.messages.isEmpty()) {
-      return copyArchive(archive);
+      return false;
     }
     conversation.updatedAt = System.currentTimeMillis();
     if (conversation.title == null || conversation.title.trim().isEmpty()) {
@@ -232,19 +337,70 @@ public final class AssistantHistoryStore {
       archive.conversations =
           new ArrayList<>(archive.conversations.subList(0, MAX_CONVERSATIONS));
     }
-    markDirtyAndScheduleFlush(archive);
-    return copyArchive(archive);
+    return markDirtyAndScheduleFlush(archive);
   }
 
-  public synchronized Archive deleteConversation(String id) {
+  public Archive saveConversation(Conversation conversation) {
+    Archive result;
+    boolean needsSyncFlush;
+    synchronized (this) {
+      needsSyncFlush = saveConversationLocked(conversation);
+      result = copyArchive(ensureLoaded());
+    }
+    if (needsSyncFlush) {
+      flush();
+    }
+    return result;
+  }
+
+  public ArchiveSummary saveConversationSummary(Conversation conversation) {
+    ArchiveSummary result;
+    boolean needsSyncFlush;
+    synchronized (this) {
+      needsSyncFlush = saveConversationLocked(conversation);
+      result = summarizeArchive(ensureLoaded());
+    }
+    if (needsSyncFlush) {
+      flush();
+    }
+    return result;
+  }
+
+  private boolean deleteConversationLocked(String id) {
     Archive archive = ensureLoaded();
     if (archive.conversations.removeIf(c -> c != null && Objects.equals(c.id, id))) {
-      markDirtyAndScheduleFlush(archive);
+      return markDirtyAndScheduleFlush(archive);
     }
-    return copyArchive(archive);
+    return false;
   }
 
-  public synchronized Archive recordRevision(String title, List<Item> beforeItems) {
+  public Archive deleteConversation(String id) {
+    Archive result;
+    boolean needsSyncFlush;
+    synchronized (this) {
+      needsSyncFlush = deleteConversationLocked(id);
+      result = copyArchive(ensureLoaded());
+    }
+    if (needsSyncFlush) {
+      flush();
+    }
+    return result;
+  }
+
+  public ArchiveSummary deleteConversationSummary(String id) {
+    ArchiveSummary result;
+    boolean needsSyncFlush;
+    synchronized (this) {
+      needsSyncFlush = deleteConversationLocked(id);
+      result = summarizeArchive(ensureLoaded());
+    }
+    if (needsSyncFlush) {
+      flush();
+    }
+    return result;
+  }
+
+  private boolean recordRevisionLocked(String title, List<Item> beforeItems) {
     Archive archive = ensureLoaded();
     Revision rev = new Revision();
     rev.id = UUID.randomUUID().toString();
@@ -263,8 +419,98 @@ public final class AssistantHistoryStore {
     if (archive.revisions.size() > MAX_REVISIONS) {
       archive.revisions = new ArrayList<>(archive.revisions.subList(0, MAX_REVISIONS));
     }
-    markDirtyAndScheduleFlush(archive);
-    return copyArchive(archive);
+    return markDirtyAndScheduleFlush(archive);
+  }
+
+  public Archive recordRevision(String title, List<Item> beforeItems) {
+    Archive result;
+    boolean needsSyncFlush;
+    synchronized (this) {
+      needsSyncFlush = recordRevisionLocked(title, beforeItems);
+      result = copyArchive(ensureLoaded());
+    }
+    if (needsSyncFlush) {
+      flush();
+    }
+    return result;
+  }
+
+  public ArchiveSummary recordRevisionSummary(String title, List<Item> beforeItems) {
+    ArchiveSummary result;
+    boolean needsSyncFlush;
+    synchronized (this) {
+      needsSyncFlush = recordRevisionLocked(title, beforeItems);
+      result = summarizeArchive(ensureLoaded());
+    }
+    if (needsSyncFlush) {
+      flush();
+    }
+    return result;
+  }
+
+  public synchronized Conversation getConversation(String id) {
+    if (id == null) return null;
+    Archive archive = ensureLoaded();
+    if (archive.conversations == null) return null;
+    for (Conversation c : archive.conversations) {
+      if (c != null && Objects.equals(c.id, id)) {
+        return copyConversation(c);
+      }
+    }
+    return null;
+  }
+
+  public synchronized List<Item> getRevisionItems(String id) {
+    if (id == null) return null;
+    Archive archive = ensureLoaded();
+    if (archive.revisions == null) return null;
+    for (Revision r : archive.revisions) {
+      if (r != null && Objects.equals(r.id, id)) {
+        List<Item> out = new ArrayList<>(r.items == null ? 0 : r.items.size());
+        if (r.items != null) {
+          for (Item item : r.items) {
+            if (item != null) out.add(item.copy());
+          }
+        }
+        return out;
+      }
+    }
+    return null;
+  }
+
+  public static ArchiveSummary summarizeArchive(Archive src) {
+    if (src == null) return new ArchiveSummary();
+    List<ConversationSummary> convs =
+        src.conversations == null
+            ? Collections.emptyList()
+            : new ArrayList<>(src.conversations.size());
+    if (src.conversations != null) {
+      for (Conversation c : src.conversations) {
+        if (c != null) {
+          convs.add(new ConversationSummary(c.id, c.title, c.updatedAt));
+        }
+      }
+    }
+    List<RevisionSummary> revs =
+        src.revisions == null ? Collections.emptyList() : new ArrayList<>(src.revisions.size());
+    if (src.revisions != null) {
+      for (Revision r : src.revisions) {
+        if (r != null) {
+          int count = r.items == null ? 0 : r.items.size();
+          revs.add(new RevisionSummary(r.id, r.title, r.createdAt, count));
+        }
+      }
+    }
+    return new ArchiveSummary(convs, revs);
+  }
+
+  private static Archive shallowCopyArchive(Archive src) {
+    Archive out = new Archive();
+    if (src == null) return out;
+    out.conversations =
+        src.conversations == null ? new ArrayList<>() : new ArrayList<>(src.conversations);
+    out.revisions = src.revisions == null ? new ArrayList<>() : new ArrayList<>(src.revisions);
+    return out;
   }
 
   public static Archive copyArchive(Archive src) {
@@ -341,27 +587,29 @@ public final class AssistantHistoryStore {
     return "新对话";
   }
 
-  private void write(Archive archive) {
+  private boolean writeSnapshot(File target, Archive snapshot) {
     Runnable hook = onWriteForTest;
     if (hook != null) hook.run();
     try {
-      File target = historyFile();
-      byte[] payload = JSON.toJson(archive).getBytes(StandardCharsets.UTF_8);
       File tmp = new File(target.getParentFile(), target.getName() + ".tmp");
-      try (FileOutputStream out = new FileOutputStream(tmp)) {
-        out.write(payload);
-        out.getFD().sync();
-      }
+      writeJsonToFile(tmp, snapshot);
       if (!tmp.renameTo(target)) {
-        try (FileOutputStream out = new FileOutputStream(target)) {
-          out.write(payload);
-        }
+        writeJsonToFile(target, snapshot);
         tmp.delete();
       }
-      dirty = false;
-      updateCacheMeta(target, archive);
+      return true;
     } catch (Exception ignored) {
-      invalidateCache();
+      return false;
+    }
+  }
+
+  private static void writeJsonToFile(File destination, Archive snapshot) throws IOException {
+    try (FileOutputStream out = new FileOutputStream(destination);
+        BufferedWriter writer =
+            new BufferedWriter(new OutputStreamWriter(out, StandardCharsets.UTF_8))) {
+      JSON.toJson(snapshot, writer);
+      writer.flush();
+      out.getFD().sync();
     }
   }
 
