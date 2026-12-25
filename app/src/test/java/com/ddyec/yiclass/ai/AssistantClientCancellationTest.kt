@@ -27,6 +27,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 internal fun createLocalAssistantClient(port: Int): AssistantClient {
@@ -281,5 +282,143 @@ class AssistantClientCancellationTest {
             assertEquals("高等数学", result.previewItems()[1].title)
             assertEquals("教学楼101", result.previewItems()[1].location)
         }
+    }
+
+    @Test
+    fun proposeDoesNotFollowHttp307Redirect() {
+        val originHits = AtomicInteger(0)
+        val targetHits = AtomicInteger(0)
+        val validBody = """{"choices":[{"message":{"content":"{\"message\":\"redirected\",\"operations\":[]}"}}]}"""
+
+        LocalDelayedHttpServer { _ ->
+            targetHits.incrementAndGet()
+            validBody
+        }.use { targetServer ->
+            val redirectLocation = "http://127.0.0.1:${targetServer.port}/chat/completions"
+            val redirectResponse = buildString {
+                append("HTTP/1.1 307 Temporary Redirect\r\n")
+                append("Location: ").append(redirectLocation).append("\r\n")
+                append("Content-Length: 0\r\n")
+                append("Connection: close\r\n")
+                append("\r\n")
+            }.toByteArray(StandardCharsets.US_ASCII)
+
+            LocalRawHttpServer {
+                originHits.incrementAndGet()
+                redirectResponse
+            }.use { originServer ->
+                val settings = Settings(RuntimeEnvironment.getApplication())
+                settings.put("endpoint", "https://api.deepseek.com")
+                settings.put("term", "2026-08-31")
+
+                val existing = Item().apply {
+                    id = "existing-1"
+                    title = "线性代数"
+                    weeks = "1-16"
+                    day = 2
+                    start = 510
+                    end = 555
+                }
+                val client = createLocalAssistantClient(originServer.port)
+                var thrown: Exception? = null
+                try {
+                    client.propose(
+                        "查看课表",
+                        Store.Snapshot(1, listOf(existing)),
+                        settings,
+                        "sk-test",
+                        emptyList()
+                    )
+                } catch (e: Exception) {
+                    thrown = e
+                }
+
+                assertEquals("Origin server should receive the initial request", 1, originHits.get())
+                assertEquals("Redirect target server must not receive any request", 0, targetHits.get())
+                assertNotNull("Expected IOException on HTTP 307 redirect", thrown)
+                assertTrue("Expected IOException, got ${thrown?.javaClass?.name}", thrown is IOException)
+                assertTrue(
+                    "Expected error message to contain HTTP 307, got: ${thrown?.message}",
+                    thrown?.message?.contains("307") == true
+                )
+            }
+        }
+    }
+}
+
+private class LocalRawHttpServer(
+    private val onRequest: () -> ByteArray
+) : Closeable {
+    private val serverSocket = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+    private val acceptExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "local-raw-http-accept").apply { isDaemon = true }
+    }
+    private val handlerExecutor = Executors.newCachedThreadPool { r ->
+        Thread(r, "local-raw-http-handler").apply { isDaemon = true }
+    }
+    private val running = AtomicBoolean(true)
+    val port: Int get() = serverSocket.localPort
+
+    init {
+        acceptExecutor.execute {
+            while (running.get()) {
+                val socket = try {
+                    serverSocket.accept()
+                } catch (_: IOException) {
+                    break
+                }
+                handlerExecutor.execute { handle(socket) }
+            }
+        }
+    }
+
+    private fun handle(socket: Socket) {
+        socket.use { s ->
+            try {
+                val input = BufferedInputStream(s.getInputStream())
+                val headerBytes = ByteArrayOutputStream()
+                var prev3 = -1
+                var prev2 = -1
+                var prev1 = -1
+                while (true) {
+                    val b = input.read()
+                    if (b == -1) break
+                    headerBytes.write(b)
+                    if (prev3 == '\r'.code && prev2 == '\n'.code && prev1 == '\r'.code && b == '\n'.code) {
+                        break
+                    }
+                    prev3 = prev2
+                    prev2 = prev1
+                    prev1 = b
+                }
+                val headerText = headerBytes.toString(StandardCharsets.US_ASCII.name())
+                val contentLength = headerText.lineSequence()
+                    .firstOrNull { it.lowercase().startsWith("content-length:") }
+                    ?.substringAfter(':')
+                    ?.trim()
+                    ?.toIntOrNull() ?: 0
+                if (contentLength > 0) {
+                    val buf = ByteArray(minOf(contentLength, 4096))
+                    var remaining = contentLength
+                    while (remaining > 0) {
+                        val read = input.read(buf, 0, minOf(buf.size, remaining))
+                        if (read <= 0) break
+                        remaining -= read
+                    }
+                }
+
+                val out = s.getOutputStream()
+                out.write(onRequest())
+                out.flush()
+            } catch (_: IOException) {
+            }
+        }
+    }
+
+    override fun close() {
+        running.set(false)
+        runCatching { serverSocket.close() }
+        acceptExecutor.shutdownNow()
+        handlerExecutor.shutdownNow()
     }
 }
