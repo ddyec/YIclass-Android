@@ -155,4 +155,61 @@ public class PdfTableParserTest {
         "高等数学 101",
         PdfTableParser.cleanSymbols("\uFEFF◆高等数学\uFFFD 101◇★■●\u0007"));
   }
+
+  @Test
+  public void cleanSymbolsFastPathReturnsOriginalReferenceForCleanText() {
+    String[] cleanInputs = {
+      "高等数学(上)",
+      "致明楼_201",
+      "赵老师",
+      "Room A-101 / Building 3",
+      "携带着色笔记 1234567890 !@#$%^&*()-_=+[]{}|;:',.<>?/`~",
+      "中文标点：（）《》、。，！？"
+    };
+    for (String input : cleanInputs) {
+      assertSame(
+          "Expected fast path to return same String reference for clean input: " + input,
+          input,
+          PdfTableParser.cleanSymbols(input));
+    }
+  }
+
+  @Test
+  public void cleanSymbolsFastPathMatchesSymbolsPatternAcrossAllBmpCharacters() {
+    java.util.regex.Pattern expected =
+        java.util.regex.Pattern.compile(
+            "[\\u0000-\\u001F\\u007F-\\u009F\\uFFFD\\uFEFF\\uE000-\\uF8FF\\u25A0-\\u25FF\\u2600-\\u26FF\\u2700-\\u27BF\\u2B00-\\u2BFF◊◆◇◈❖♦♢★☆■□●○▲△▼▽]");
+    for (int cp = 0; cp <= 0xFFFF; cp++) {
+      char c = (char) cp;
+      boolean regexMatches = expected.matcher(String.valueOf(c)).matches();
+      assertEquals(
+          String.format("Mismatch at U+%04X", cp),
+          regexMatches,
+          PdfTableParser.isDisallowedSymbol(c));
+    }
+
+    char[] disallowedBoundaries = {
+      0x0000, 0x001F, 0x007F, 0x009F, 0x25A0, 0x25FF, 0x2600, 0x26FF, 0x2700, 0x27BF, 0x2B00,
+      0x2BFF, 0xE000, 0xF8FF, 0xFEFF, 0xFFFD, '◊', '◆', '◇', '◈', '❖', '♦', '♢', '★', '☆', '■', '□',
+      '●', '○', '▲', '△', '▼', '▽'
+    };
+    for (char c : disallowedBoundaries) {
+      assertEquals(
+          String.format("Expected U+%04X to be stripped", (int) c),
+          "ab",
+          PdfTableParser.cleanSymbols("a" + c + "b"));
+    }
+
+    char[] allowedNeighbors = {
+      0x0020, 0x007E, 0x00A0, 0x259F, 0x27C0, 0x2AFF, 0x2C00, 0xDFFF, 0xF900, 0xFEFE, 0xFF00,
+      0xFFFC, 0xFFFE
+    };
+    for (char c : allowedNeighbors) {
+      String s = "a" + c + "b";
+      assertSame(
+          String.format("Expected U+%04X to take fast path", (int) c),
+          s,
+          PdfTableParser.cleanSymbols(s));
+    }
+  }
 }

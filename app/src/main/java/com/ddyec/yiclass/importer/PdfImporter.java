@@ -1,7 +1,13 @@
 package com.ddyec.yiclass.importer;
 
 import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.Color;
+import android.graphics.pdf.PdfRenderer;
 import android.net.Uri;
+import android.os.ParcelFileDescriptor;
+import android.util.Base64;
+import com.ddyec.yiclass.ai.AssistantClient;
 import com.ddyec.yiclass.core.Item;
 import com.ddyec.yiclass.core.PdfTableParser;
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader;
@@ -16,6 +22,8 @@ import java.util.function.BooleanSupplier;
 public final class PdfImporter {
   private static final int MAX_EXTRACT_GLYPHS = 300_000;
   private static final int MIN_EXTRACT_GLYPHS = 16_384;
+  private static final int MAX_DIRECT_PDF_PAGES = 10;
+  private static final int MAX_DIRECT_PDF_IMAGE_TOTAL_BYTES = 18_000_000;
   private static final Object PDFBOX_LOCK = new Object();
   private static volatile boolean pdfBoxInitialized = false;
   private int lastStructuredPageScanCount = 0;
@@ -48,6 +56,12 @@ public final class PdfImporter {
       data = out.toByteArray();
     }
     if (data.length > 20 * 1024 * 1024) throw new IOException("PDF 超过20MB，请精简后重试");
+    return readBytes(context, data);
+  }
+
+  public PdfTableParser.Result readBytes(Context context, byte[] data) throws IOException {
+    if (data == null || data.length == 0) throw new IOException("无法打开文件");
+    if (data.length > 20 * 1024 * 1024) throw new IOException("PDF 超过20MB，请精简后重试");
     List<PdfTableParser.Glyph> glyphs = new ArrayList<>();
     ensurePdfBoxInitialized(context);
     try (PDDocument document = PDDocument.load(data)) {
@@ -69,6 +83,106 @@ public final class PdfImporter {
       }.getText(document);
     }
     return new PdfTableParser().parse(glyphs);
+  }
+
+  public String extractTextFromBytes(Context context, byte[] data, int maxChars)
+      throws IOException {
+    if (maxChars <= 0 || data == null || data.length == 0) return "";
+    if (data.length > 20 * 1024 * 1024) throw new IOException("PDF 超过20MB");
+    int maxGlyphs =
+        (int) Math.min(MAX_EXTRACT_GLYPHS, Math.max((long) maxChars * 4L, MIN_EXTRACT_GLYPHS));
+    BoundedTrimWriter writer = new BoundedTrimWriter(maxChars);
+    ensurePdfBoxInitialized(context);
+    try (PDDocument document = PDDocument.load(data)) {
+      if (document.getNumberOfPages() > 40) throw new IOException("最多支持40页 PDF");
+      BoundedPdfTextStripper stripper = new BoundedPdfTextStripper(maxGlyphs, writer);
+      try {
+        stripper.writeText(document, writer);
+      } catch (ExtractionLimitReachedException ignored) {
+      }
+      String text = writer.getTrimmedText();
+      if (text.isEmpty() && stripper.isGlyphLimitReached()) {
+        throw new IOException("PDF 文字过多，请精简后重试");
+      }
+      return text;
+    }
+  }
+
+  /**
+   * Renders up to {@value #MAX_DIRECT_PDF_PAGES} PDF pages into crisp JPEG {@link
+   * AssistantClient.ChatImage} payloads for direct-to-AI recognition when local structured parsing
+   * cannot decode the layout.
+   */
+  public List<AssistantClient.ChatImage> renderPagesToImages(Context context, byte[] data) {
+    if (context == null || data == null || data.length == 0) return Collections.emptyList();
+    File temp = null;
+    ParcelFileDescriptor fd = null;
+    PdfRenderer renderer = null;
+    try {
+      temp = File.createTempFile("ai-pdf-", ".pdf", context.getCacheDir());
+      try (FileOutputStream out = new FileOutputStream(temp)) {
+        out.write(data);
+      }
+      fd = ParcelFileDescriptor.open(temp, ParcelFileDescriptor.MODE_READ_ONLY);
+      renderer = new PdfRenderer(fd);
+      int totalPages = renderer.getPageCount();
+      if (totalPages <= 0) return Collections.emptyList();
+      int pageCount = Math.min(totalPages, MAX_DIRECT_PDF_PAGES);
+      float maxLongEdge = pageCount <= 4 ? 2200f : 1700f;
+      int quality = pageCount <= 4 ? 88 : 78;
+
+      List<AssistantClient.ChatImage> images = new ArrayList<>(pageCount);
+      int totalBytes = 0;
+      for (int i = 0; i < pageCount; i++) {
+        if (Thread.currentThread().isInterrupted()) break;
+        Bitmap bmp = null;
+        try (PdfRenderer.Page page = renderer.openPage(i)) {
+          float w = Math.max(page.getWidth(), 1);
+          float h = Math.max(page.getHeight(), 1);
+          float scale = maxLongEdge / Math.max(w, h);
+          int targetW = Math.max(1, Math.round(w * scale));
+          int targetH = Math.max(1, Math.round(h * scale));
+          bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888);
+          bmp.eraseColor(Color.WHITE);
+          page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
+          ByteArrayOutputStream jpegOut = new ByteArrayOutputStream();
+          if (!bmp.compress(Bitmap.CompressFormat.JPEG, quality, jpegOut)) {
+            jpegOut.reset();
+            bmp.compress(Bitmap.CompressFormat.JPEG, 70, jpegOut);
+          }
+          byte[] bytes = jpegOut.toByteArray();
+          if (bytes.length == 0) continue;
+          if (totalBytes + bytes.length > MAX_DIRECT_PDF_IMAGE_TOTAL_BYTES) break;
+          totalBytes += bytes.length;
+          String b64 = Base64.encodeToString(bytes, Base64.NO_WRAP);
+          images.add(new AssistantClient.ChatImage("image/jpeg", b64));
+        } finally {
+          if (bmp != null && !bmp.isRecycled()) {
+            bmp.recycle();
+          }
+        }
+      }
+      return images;
+    } catch (Exception ignored) {
+      return Collections.emptyList();
+    } finally {
+      if (renderer != null) {
+        try {
+          renderer.close();
+        } catch (Exception ignored) {
+        }
+      }
+      if (fd != null) {
+        try {
+          fd.close();
+        } catch (Exception ignored) {
+        }
+      }
+      if (temp != null) {
+        //noinspection ResultOfMethodCallIgnored
+        temp.delete();
+      }
+    }
   }
 
   public String extractText(Context context, Uri uri, int maxChars) throws IOException {

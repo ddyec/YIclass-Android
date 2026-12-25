@@ -84,6 +84,9 @@ internal object WeekGridRecompositionProbe {
 
     @Volatile
     var onGridCourseCardComposed: ((String) -> Unit)? = null
+
+    @Volatile
+    var onStackedConflictCardComposed: ((String) -> Unit)? = null
 }
 
 private val WeekSheetShape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)
@@ -119,6 +122,21 @@ internal data class GridCourseCardModel(
     val hasLocation: Boolean,
     val timeRange: String,
     val periodLabel: String
+)
+
+@Immutable
+internal data class StackedConflictCardModel(
+    val primaryId: String,
+    val primaryTitle: String,
+    val primaryColor: Int,
+    val secondaryColor: Int,
+    val groupSize: Int,
+    val extraCount: Int,
+    val minStart: Int,
+    val maxEnd: Int,
+    val timeRange: String,
+    val cleanLocation: String,
+    val hasLocation: Boolean
 )
 
 @Composable
@@ -845,15 +863,14 @@ internal fun WeekGridStage(
                                                 onClick = onCardClick
                                             )
                                         } else {
-                                            val gStart = group.minOf { it.start }
-                                            val gEnd = group.maxOf { it.end }
+                                            val displayModel = rememberStackedConflictCardModel(group)
                                             val currentOrder = orderIdx++
                                             val anyLive = date == today && group.any {
                                                 !it.done && it.start <= nowMin && nowMin < it.end
                                             }
                                             val conflictHeightTierState = remember(
-                                                gStart,
-                                                gEnd,
+                                                displayModel.minStart,
+                                                displayModel.maxEnd,
                                                 starts,
                                                 ends,
                                                 count,
@@ -863,8 +880,8 @@ internal fun WeekGridStage(
                                                 derivedStateOf {
                                                     GridCardHeightTier.fromHeight(
                                                         cardHeightDp(
-                                                            startMin = gStart,
-                                                            endMin = gEnd,
+                                                            startMin = displayModel.minStart,
+                                                            endMin = displayModel.maxEnd,
                                                             starts = starts,
                                                             ends = ends,
                                                             count = count,
@@ -874,17 +891,18 @@ internal fun WeekGridStage(
                                                     )
                                                 }
                                             }
+                                            val onConflictClick = remember(group, date) {
+                                                { conflictSheetGroup = group to date }
+                                            }
                                             StackedConflictCourseCardSlot(
-                                                group = group,
+                                                displayModel = displayModel,
                                                 dayLabel = dayTitle,
-                                                starts = starts,
-                                                ends = ends,
                                                 live = anyLive,
                                                 heightTierState = conflictHeightTierState,
                                                 modifier = Modifier
                                                     .scheduleCardSlotLayout(
-                                                        startMin = gStart,
-                                                        endMin = gEnd,
+                                                        startMin = displayModel.minStart,
+                                                        endMin = displayModel.maxEnd,
                                                         starts = starts,
                                                         ends = ends,
                                                         count = count,
@@ -894,7 +912,7 @@ internal fun WeekGridStage(
                                                     .fillMaxWidth()
                                                     .padding(horizontal = 2.dp)
                                                     .semantics { traversalIndex = currentOrder.toFloat() },
-                                                onClick = { conflictSheetGroup = group to date }
+                                                onClick = onConflictClick
                                             )
                                         }
                                     }
@@ -1013,29 +1031,43 @@ internal fun WeekGridStage(
 }
 
 @Composable
+private fun rememberStackedConflictCardModel(
+    group: List<Item>
+): StackedConflictCardModel = remember(group) {
+    val primary = group.first()
+    val secondary = group.getOrNull(1)
+    val minStart = group.minOf { it.start }
+    val maxEnd = group.maxOf { it.end }
+    val loc = YIFormat.cleanLocation(primary.location)
+    StackedConflictCardModel(
+        primaryId = primary.id,
+        primaryTitle = primary.title,
+        primaryColor = primary.color,
+        secondaryColor = secondary?.color ?: primary.color,
+        groupSize = group.size,
+        extraCount = (group.size - 1).coerceAtLeast(1),
+        minStart = minStart,
+        maxEnd = maxEnd,
+        timeRange = "${Schedule.time(minStart)}-${Schedule.time(maxEnd)}",
+        cleanLocation = loc,
+        hasLocation = loc.isNotEmpty() && loc != "未排地点"
+    )
+}
+
+@Composable
 private fun StackedConflictCourseCardSlot(
-    group: List<Item>,
+    displayModel: StackedConflictCardModel,
     dayLabel: String,
-    starts: IntArray,
-    ends: IntArray,
     live: Boolean,
     heightTierState: State<GridCardHeightTier>,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
-    val approxHeight = when (heightTierState.value) {
-        GridCardHeightTier.COMPACT -> 48.dp
-        GridCardHeightTier.STANDARD -> 72.dp
-        GridCardHeightTier.MEDIUM -> 108.dp
-        GridCardHeightTier.TALL -> 140.dp
-    }
     StackedConflictCourseCard(
-        group = group,
+        displayModel = displayModel,
         dayLabel = dayLabel,
-        starts = starts,
-        ends = ends,
         live = live,
-        cardHeight = approxHeight,
+        heightTier = heightTierState.value,
         modifier = modifier,
         onClick = onClick
     )
@@ -1043,42 +1075,48 @@ private fun StackedConflictCourseCardSlot(
 
 @Composable
 private fun StackedConflictCourseCard(
-    group: List<Item>,
+    displayModel: StackedConflictCardModel,
     dayLabel: String,
-    starts: IntArray,
-    ends: IntArray,
     live: Boolean,
-    cardHeight: Dp,
+    heightTier: GridCardHeightTier,
     modifier: Modifier,
     onClick: () -> Unit
 ) {
+    WeekGridRecompositionProbe.onStackedConflictCardComposed?.invoke(displayModel.primaryId)
     val cs = MaterialTheme.colorScheme
     val ext = LocalYIColors.current
-    val primary = group.first()
-    val secondary = group.getOrNull(1)
-    val tone = ext.course(primary.color)
-    val backTone = ext.course(secondary?.color ?: primary.color)
-    val extraCount = (group.size - 1).coerceAtLeast(1)
-    val gStart = group.minOf { it.start }
-    val gEnd = group.maxOf { it.end }
-    val timeRange = "${Schedule.time(gStart)}-${Schedule.time(gEnd)}"
-    val shape = RoundedCornerShape(11.dp)
-    val compact = cardHeight < 58.dp
-    val loc = YIFormat.cleanLocation(primary.location)
-    val hasLoc = loc.isNotEmpty() && loc != "未排地点"
+    val tone = ext.course(displayModel.primaryColor)
+    val backTone = ext.course(displayModel.secondaryColor)
+    val shape = GridCardShape
+    val compact = heightTier.isCompact
+    val medium = heightTier.isMedium
 
-    val stateDesc = buildList {
-        if (live) add("正在上课")
-        add("时间冲突，共 ${group.size} 门课程")
-    }.joinToString("，")
+    val stateDesc = remember(live, displayModel.groupSize) {
+        buildList {
+            if (live) add("正在上课")
+            add("时间冲突，共 ${displayModel.groupSize} 门课程")
+        }.joinToString("，")
+    }
 
-    val mergedDescription = buildList {
-        if (dayLabel.isNotBlank()) add(dayLabel)
-        add(timeRange)
-        add(primary.title)
-        add("另有 $extraCount 门冲突课程")
-        add("点击查看全部 ${group.size} 门冲突课程")
-    }.joinToString("，")
+    val mergedDescription = remember(
+        dayLabel,
+        displayModel.timeRange,
+        displayModel.primaryTitle,
+        displayModel.extraCount,
+        displayModel.groupSize
+    ) {
+        buildList {
+            if (dayLabel.isNotBlank()) add(dayLabel)
+            add(displayModel.timeRange)
+            add(displayModel.primaryTitle)
+            add("另有 ${displayModel.extraCount} 门冲突课程")
+            add("点击查看全部 ${displayModel.groupSize} 门冲突课程")
+        }.joinToString("，")
+    }
+
+    val backgroundBrush = remember(tone.fillTop, tone.fillBottom) {
+        Brush.verticalGradient(listOf(tone.fillTop, tone.fillBottom))
+    }
 
     Box(
         modifier = modifier
@@ -1112,7 +1150,7 @@ private fun StackedConflictCourseCard(
                     else m
                 }
                 .clip(shape)
-                .background(Brush.verticalGradient(listOf(tone.fillTop, tone.fillBottom)))
+                .background(backgroundBrush)
                 .border(
                     width = if (live) 1.4.dp else 0.9.dp,
                     color = if (live) tone.accent else cs.error.copy(alpha = 0.65f),
@@ -1137,7 +1175,7 @@ private fun StackedConflictCourseCard(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     CompactGridStatusChip(
-                        label = "+$extraCount",
+                        label = "+${displayModel.extraCount}",
                         containerColor = cs.error,
                         contentColor = cs.onError,
                         narrow = false
@@ -1161,7 +1199,7 @@ private fun StackedConflictCourseCard(
                 Spacer(Modifier.height(if (compact) 1.5.dp else 2.5.dp))
 
                 Text(
-                    text = primary.title,
+                    text = displayModel.primaryTitle,
                     fontSize = if (compact) 9.sp else 10.sp,
                     lineHeight = if (compact) 10.8.sp else 12.2.sp,
                     fontWeight = FontWeight.Bold,
@@ -1170,10 +1208,10 @@ private fun StackedConflictCourseCard(
                     overflow = TextOverflow.Ellipsis
                 )
 
-                if (!compact && hasLoc && cardHeight >= 86.dp) {
+                if (!compact && displayModel.hasLocation && medium) {
                     Spacer(Modifier.height(3.dp))
                     Text(
-                        text = loc,
+                        text = displayModel.cleanLocation,
                         fontSize = 8.2.sp,
                         lineHeight = 10.sp,
                         fontWeight = FontWeight.Medium,

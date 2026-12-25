@@ -11,13 +11,17 @@ import java.util.concurrent.ScheduledExecutorService;
 
 public class YIApplication extends Application {
   private static volatile ScheduledExecutorService fallbackHistoryExecutor;
+  private static volatile ScheduledExecutorService fallbackHistoryFlushExecutor;
 
-  private final ScheduledExecutorService historyExecutor = createHistoryExecutor();
+  private final ScheduledExecutorService historyExecutor =
+      createSingleThreadDaemonScheduler("yiclass-history");
+  private final ScheduledExecutorService historyFlushExecutor =
+      createSingleThreadDaemonScheduler("yiclass-history-flush");
 
-  private static ScheduledExecutorService createHistoryExecutor() {
+  private static ScheduledExecutorService createSingleThreadDaemonScheduler(String threadName) {
     return Executors.newSingleThreadScheduledExecutor(
         r -> {
-          Thread t = new Thread(r, "yiclass-history");
+          Thread t = new Thread(r, threadName);
           t.setDaemon(true);
           return t;
         });
@@ -25,6 +29,10 @@ public class YIApplication extends Application {
 
   public ScheduledExecutorService historyExecutor() {
     return historyExecutor;
+  }
+
+  public ScheduledExecutorService historyFlushExecutor() {
+    return historyFlushExecutor;
   }
 
   public static ScheduledExecutorService historyExecutor(Context context) {
@@ -39,8 +47,28 @@ public class YIApplication extends Application {
       synchronized (YIApplication.class) {
         exec = fallbackHistoryExecutor;
         if (exec == null) {
-          exec = createHistoryExecutor();
+          exec = createSingleThreadDaemonScheduler("yiclass-history");
           fallbackHistoryExecutor = exec;
+        }
+      }
+    }
+    return exec;
+  }
+
+  public static ScheduledExecutorService historyFlushExecutor(Context context) {
+    if (context != null) {
+      Context app = context.getApplicationContext();
+      if (app instanceof YIApplication) {
+        return ((YIApplication) app).historyFlushExecutor();
+      }
+    }
+    ScheduledExecutorService exec = fallbackHistoryFlushExecutor;
+    if (exec == null) {
+      synchronized (YIApplication.class) {
+        exec = fallbackHistoryFlushExecutor;
+        if (exec == null) {
+          exec = createSingleThreadDaemonScheduler("yiclass-history-flush");
+          fallbackHistoryFlushExecutor = exec;
         }
       }
     }
