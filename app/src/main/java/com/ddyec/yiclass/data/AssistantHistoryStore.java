@@ -53,6 +53,53 @@ public final class AssistantHistoryStore {
     public List<Revision> revisions = new ArrayList<>();
   }
 
+  public static final class ConversationSummary {
+    public final String id;
+    public final String title;
+    public final long updatedAt;
+
+    public ConversationSummary(String id, String title, long updatedAt) {
+      this.id = id == null ? "" : id;
+      this.title = title == null ? "" : title;
+      this.updatedAt = updatedAt;
+    }
+  }
+
+  public static final class RevisionSummary {
+    public final String id;
+    public final String title;
+    public final long createdAt;
+    public final int itemCount;
+
+    public RevisionSummary(String id, String title, long createdAt, int itemCount) {
+      this.id = id == null ? "" : id;
+      this.title = title == null ? "" : title;
+      this.createdAt = createdAt;
+      this.itemCount = Math.max(0, itemCount);
+    }
+  }
+
+  public static final class ArchiveSummary {
+    public final List<ConversationSummary> conversations;
+    public final List<RevisionSummary> revisions;
+
+    public ArchiveSummary() {
+      this(Collections.emptyList(), Collections.emptyList());
+    }
+
+    public ArchiveSummary(
+        List<ConversationSummary> conversations, List<RevisionSummary> revisions) {
+      this.conversations =
+          conversations == null
+              ? Collections.emptyList()
+              : Collections.unmodifiableList(new ArrayList<>(conversations));
+      this.revisions =
+          revisions == null
+              ? Collections.emptyList()
+              : Collections.unmodifiableList(new ArrayList<>(revisions));
+    }
+  }
+
   static volatile Runnable onLoadForTest;
   static volatile Runnable onWriteForTest;
   static volatile Runnable onCopyArchiveForTest;
@@ -262,35 +309,43 @@ public final class AssistantHistoryStore {
     return copyArchive(ensureLoaded());
   }
 
+  public synchronized ArchiveSummary loadSummary() {
+    return summarizeArchive(ensureLoaded());
+  }
+
+  private boolean saveConversationLocked(Conversation conversation) {
+    Archive archive = ensureLoaded();
+    if (conversation == null || conversation.messages == null || conversation.messages.isEmpty()) {
+      return false;
+    }
+    conversation.updatedAt = System.currentTimeMillis();
+    if (conversation.title == null || conversation.title.trim().isEmpty()) {
+      conversation.title = deriveTitle(conversation.messages);
+    }
+    Conversation stored = copyConversation(conversation);
+    for (Message m : stored.messages) {
+      if (m != null
+          && m.conflicts != null
+          && m.conflicts.size() > com.ddyec.yiclass.core.Schedule.MAX_CONFLICTS) {
+        m.conflicts =
+            new ArrayList<>(m.conflicts.subList(0, com.ddyec.yiclass.core.Schedule.MAX_CONFLICTS));
+      }
+    }
+    archive.conversations.removeIf(c -> c == null || Objects.equals(c.id, stored.id));
+    archive.conversations.add(0, stored);
+    if (archive.conversations.size() > MAX_CONVERSATIONS) {
+      archive.conversations =
+          new ArrayList<>(archive.conversations.subList(0, MAX_CONVERSATIONS));
+    }
+    return markDirtyAndScheduleFlush(archive);
+  }
+
   public Archive saveConversation(Conversation conversation) {
     Archive result;
     boolean needsSyncFlush;
     synchronized (this) {
-      Archive archive = ensureLoaded();
-      if (conversation == null || conversation.messages == null || conversation.messages.isEmpty()) {
-        return copyArchive(archive);
-      }
-      conversation.updatedAt = System.currentTimeMillis();
-      if (conversation.title == null || conversation.title.trim().isEmpty()) {
-        conversation.title = deriveTitle(conversation.messages);
-      }
-      Conversation stored = copyConversation(conversation);
-      for (Message m : stored.messages) {
-        if (m != null
-            && m.conflicts != null
-            && m.conflicts.size() > com.ddyec.yiclass.core.Schedule.MAX_CONFLICTS) {
-          m.conflicts =
-              new ArrayList<>(m.conflicts.subList(0, com.ddyec.yiclass.core.Schedule.MAX_CONFLICTS));
-        }
-      }
-      archive.conversations.removeIf(c -> c == null || Objects.equals(c.id, stored.id));
-      archive.conversations.add(0, stored);
-      if (archive.conversations.size() > MAX_CONVERSATIONS) {
-        archive.conversations =
-            new ArrayList<>(archive.conversations.subList(0, MAX_CONVERSATIONS));
-      }
-      needsSyncFlush = markDirtyAndScheduleFlush(archive);
-      result = copyArchive(archive);
+      needsSyncFlush = saveConversationLocked(conversation);
+      result = copyArchive(ensureLoaded());
     }
     if (needsSyncFlush) {
       flush();
@@ -298,51 +353,155 @@ public final class AssistantHistoryStore {
     return result;
   }
 
-  public Archive deleteConversation(String id) {
-    Archive result;
-    boolean needsSyncFlush = false;
+  public ArchiveSummary saveConversationSummary(Conversation conversation) {
+    ArchiveSummary result;
+    boolean needsSyncFlush;
     synchronized (this) {
-      Archive archive = ensureLoaded();
-      if (archive.conversations.removeIf(c -> c != null && Objects.equals(c.id, id))) {
-        needsSyncFlush = markDirtyAndScheduleFlush(archive);
-      }
-      result = copyArchive(archive);
+      needsSyncFlush = saveConversationLocked(conversation);
+      result = summarizeArchive(ensureLoaded());
     }
     if (needsSyncFlush) {
       flush();
     }
     return result;
+  }
+
+  private boolean deleteConversationLocked(String id) {
+    Archive archive = ensureLoaded();
+    if (archive.conversations.removeIf(c -> c != null && Objects.equals(c.id, id))) {
+      return markDirtyAndScheduleFlush(archive);
+    }
+    return false;
+  }
+
+  public Archive deleteConversation(String id) {
+    Archive result;
+    boolean needsSyncFlush;
+    synchronized (this) {
+      needsSyncFlush = deleteConversationLocked(id);
+      result = copyArchive(ensureLoaded());
+    }
+    if (needsSyncFlush) {
+      flush();
+    }
+    return result;
+  }
+
+  public ArchiveSummary deleteConversationSummary(String id) {
+    ArchiveSummary result;
+    boolean needsSyncFlush;
+    synchronized (this) {
+      needsSyncFlush = deleteConversationLocked(id);
+      result = summarizeArchive(ensureLoaded());
+    }
+    if (needsSyncFlush) {
+      flush();
+    }
+    return result;
+  }
+
+  private boolean recordRevisionLocked(String title, List<Item> beforeItems) {
+    Archive archive = ensureLoaded();
+    Revision rev = new Revision();
+    rev.id = UUID.randomUUID().toString();
+    rev.title = title == null || title.trim().isEmpty() ? "课表修改" : title.trim();
+    rev.createdAt = System.currentTimeMillis();
+    int count = beforeItems == null ? 0 : beforeItems.size();
+    rev.items = new ArrayList<>(count);
+    if (beforeItems != null) {
+      for (Item item : beforeItems) {
+        if (item != null) {
+          rev.items.add(item.copy());
+        }
+      }
+    }
+    archive.revisions.add(0, rev);
+    if (archive.revisions.size() > MAX_REVISIONS) {
+      archive.revisions = new ArrayList<>(archive.revisions.subList(0, MAX_REVISIONS));
+    }
+    return markDirtyAndScheduleFlush(archive);
   }
 
   public Archive recordRevision(String title, List<Item> beforeItems) {
     Archive result;
     boolean needsSyncFlush;
     synchronized (this) {
-      Archive archive = ensureLoaded();
-      Revision rev = new Revision();
-      rev.id = UUID.randomUUID().toString();
-      rev.title = title == null || title.trim().isEmpty() ? "课表修改" : title.trim();
-      rev.createdAt = System.currentTimeMillis();
-      int count = beforeItems == null ? 0 : beforeItems.size();
-      rev.items = new ArrayList<>(count);
-      if (beforeItems != null) {
-        for (Item item : beforeItems) {
-          if (item != null) {
-            rev.items.add(item.copy());
-          }
-        }
-      }
-      archive.revisions.add(0, rev);
-      if (archive.revisions.size() > MAX_REVISIONS) {
-        archive.revisions = new ArrayList<>(archive.revisions.subList(0, MAX_REVISIONS));
-      }
-      needsSyncFlush = markDirtyAndScheduleFlush(archive);
-      result = copyArchive(archive);
+      needsSyncFlush = recordRevisionLocked(title, beforeItems);
+      result = copyArchive(ensureLoaded());
     }
     if (needsSyncFlush) {
       flush();
     }
     return result;
+  }
+
+  public ArchiveSummary recordRevisionSummary(String title, List<Item> beforeItems) {
+    ArchiveSummary result;
+    boolean needsSyncFlush;
+    synchronized (this) {
+      needsSyncFlush = recordRevisionLocked(title, beforeItems);
+      result = summarizeArchive(ensureLoaded());
+    }
+    if (needsSyncFlush) {
+      flush();
+    }
+    return result;
+  }
+
+  public synchronized Conversation getConversation(String id) {
+    if (id == null) return null;
+    Archive archive = ensureLoaded();
+    if (archive.conversations == null) return null;
+    for (Conversation c : archive.conversations) {
+      if (c != null && Objects.equals(c.id, id)) {
+        return copyConversation(c);
+      }
+    }
+    return null;
+  }
+
+  public synchronized List<Item> getRevisionItems(String id) {
+    if (id == null) return null;
+    Archive archive = ensureLoaded();
+    if (archive.revisions == null) return null;
+    for (Revision r : archive.revisions) {
+      if (r != null && Objects.equals(r.id, id)) {
+        List<Item> out = new ArrayList<>(r.items == null ? 0 : r.items.size());
+        if (r.items != null) {
+          for (Item item : r.items) {
+            if (item != null) out.add(item.copy());
+          }
+        }
+        return out;
+      }
+    }
+    return null;
+  }
+
+  public static ArchiveSummary summarizeArchive(Archive src) {
+    if (src == null) return new ArchiveSummary();
+    List<ConversationSummary> convs =
+        src.conversations == null
+            ? Collections.emptyList()
+            : new ArrayList<>(src.conversations.size());
+    if (src.conversations != null) {
+      for (Conversation c : src.conversations) {
+        if (c != null) {
+          convs.add(new ConversationSummary(c.id, c.title, c.updatedAt));
+        }
+      }
+    }
+    List<RevisionSummary> revs =
+        src.revisions == null ? Collections.emptyList() : new ArrayList<>(src.revisions.size());
+    if (src.revisions != null) {
+      for (Revision r : src.revisions) {
+        if (r != null) {
+          int count = r.items == null ? 0 : r.items.size();
+          revs.add(new RevisionSummary(r.id, r.title, r.createdAt, count));
+        }
+      }
+    }
+    return new ArchiveSummary(convs, revs);
   }
 
   private static Archive shallowCopyArchive(Archive src) {

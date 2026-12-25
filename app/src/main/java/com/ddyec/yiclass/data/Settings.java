@@ -59,6 +59,14 @@ public final class Settings {
     return "1".equals(get("thinking", "0"));
   }
 
+  public boolean fallbackToAi() {
+    return !"0".equals(get("ai_fallback_to_ai", "1"));
+  }
+
+  public boolean preferRawFile() {
+    return "1".equals(get("ai_prefer_raw_file", "0"));
+  }
+
   public boolean widgetDebugTomorrow() {
     return "1".equals(get("widget_debug_tomorrow", "0"));
   }

@@ -45,6 +45,7 @@ import com.ddyec.yiclass.data.Store
 import com.ddyec.yiclass.importer.PdfImporter
 import com.ddyec.yiclass.reminder.Reminders
 import com.ddyec.yiclass.widget.AgendaWidget
+import com.google.gson.JsonObject
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
@@ -67,10 +68,15 @@ import org.robolectric.annotation.RealObject
 import org.robolectric.shadow.api.Shadow
 import org.robolectric.shadows.ShadowContentResolver
 import org.robolectric.util.ReflectionHelpers
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.OutputStream
+import java.io.StringWriter
+import java.io.Writer
+import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.time.DayOfWeek
@@ -79,9 +85,12 @@ import java.time.LocalDateTime
 import java.time.ZonedDateTime
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "zh-rCN-w412dp-h915dp-mdpi")
@@ -226,6 +235,163 @@ class ApplicationTest {
         assertEquals("2026-08-31", decoded.term())
         assertTrue(decoded.items()[0].excludedDates.contains("2026-11-04"))
         assertFalse(json.contains("API"))
+    }
+
+    private fun legacyBackupExport(snapshot: Store.Snapshot, settings: Settings): String {
+        val root = JsonObject()
+        root.addProperty("format", "yiclass-native")
+        root.addProperty("version", 1)
+        root.addProperty("term", settings.term().toString())
+        root.addProperty("zone", settings.zone().id)
+        root.addProperty("starts", settings.get("starts", ""))
+        root.addProperty("ends", settings.get("ends", ""))
+        root.add("items", Store.JSON.toJsonTree(snapshot.items()))
+        return Store.JSON.toJson(root)
+    }
+
+    @Test
+    fun backupExportStreamingMatchesLegacyAndRoundTrips() {
+        val settings = Settings(context)
+        settings.put("term", "2026-08-31")
+        settings.put("zone", "Asia/Shanghai")
+        settings.put("starts", "480,535,600,655,840,895,960,1015,1140,1195")
+        settings.put("ends", "525,580,645,700,885,940,1005,1060,1185,1240")
+
+        val htmlItem = course().apply {
+            id = "course-html-1"
+            title = "数据结构 <A&B> = 'C'"
+            location = "博知楼_101 & 102"
+            teacher = "张<老师>"
+            notes = "line1\nline2 \"quoted\" & <tag>"
+            excludedDates.add("2026-11-04")
+        }
+        val eventItem = Item().apply {
+            id = "event-1"
+            type = "EVENT"
+            title = "提交实验报告"
+            date = "2026-11-10"
+            start = 1140
+            end = 1200
+            done = true
+            color = 2
+        }
+        val snapshot = Store.Snapshot(7, listOf(htmlItem, eventItem))
+
+        val legacyJson = legacyBackupExport(snapshot, settings)
+        val legacyBytes = legacyJson.toByteArray(StandardCharsets.UTF_8)
+        val stringJson = Backup.export(snapshot, settings)
+        assertArrayEquals(legacyBytes, stringJson.toByteArray(StandardCharsets.UTF_8))
+
+        val streamClosed = AtomicBoolean(false)
+        val rawBytes = ByteArrayOutputStream()
+        val trackingStream = object : OutputStream() {
+            override fun write(b: Int) { rawBytes.write(b) }
+            override fun write(b: ByteArray, off: Int, len: Int) { rawBytes.write(b, off, len) }
+            override fun flush() { rawBytes.flush() }
+            override fun close() { streamClosed.set(true) }
+        }
+        Backup.export(snapshot, settings, trackingStream)
+        assertFalse("OutputStream overload must flush without closing caller stream", streamClosed.get())
+        assertArrayEquals(legacyBytes, rawBytes.toByteArray())
+
+        val writerClosed = AtomicBoolean(false)
+        val rawWriter = StringWriter()
+        val trackingWriter = object : Writer() {
+            override fun write(cbuf: CharArray, off: Int, len: Int) { rawWriter.write(cbuf, off, len) }
+            override fun flush() { rawWriter.flush() }
+            override fun close() { writerClosed.set(true) }
+        }
+        Backup.export(snapshot, settings, trackingWriter)
+        assertFalse("Writer overload must flush without closing caller writer", writerClosed.get())
+        assertEquals(legacyJson, rawWriter.toString())
+
+        val decoded = Backup.decode(rawBytes.toString(StandardCharsets.UTF_8))
+        assertEquals("2026-08-31", decoded.term())
+        assertEquals("Asia/Shanghai", decoded.zone())
+        assertEquals(2, decoded.items().size)
+        assertEquals(htmlItem.title, decoded.items()[0].title)
+        assertTrue(decoded.items()[0].excludedDates.contains("2026-11-04"))
+        assertEquals(eventItem.title, decoded.items()[1].title)
+
+        val nullItemsSnapshot = Store.Snapshot(8, null)
+        val nullItemsOut = ByteArrayOutputStream()
+        Backup.export(nullItemsSnapshot, settings, nullItemsOut)
+        val nullItemsJson = nullItemsOut.toString(StandardCharsets.UTF_8)
+        assertTrue("Null snapshot items must write \"items\":null", nullItemsJson.contains("\"items\":null"))
+        assertEquals(nullItemsJson, Backup.export(nullItemsSnapshot, settings))
+
+        val emptySnapshot = Store.Snapshot(9, emptyList())
+        val emptyOut = ByteArrayOutputStream()
+        Backup.export(emptySnapshot, settings, emptyOut)
+        assertArrayEquals(
+            legacyBackupExport(emptySnapshot, settings).toByteArray(StandardCharsets.UTF_8),
+            emptyOut.toByteArray()
+        )
+    }
+
+    @Test
+    fun exportBackupStreamsOnWorkerWithoutBlockingStorageExecutor() {
+        val settings = Settings(context)
+        settings.put("term", "2026-08-31")
+        val items = sampleSchedule()
+        Store(context).use { db -> db.replace(0, items) }
+
+        val exportUri = Uri.parse("content://com.ddyec.yiclass.test.backup/export.json")
+        val writeStarted = CountDownLatch(1)
+        val allowWriteToFinish = CountDownLatch(1)
+        val writeThreadName = AtomicReference<String>()
+        val capturedBytes = ByteArrayOutputStream()
+        val blockingOut = object : OutputStream() {
+            override fun write(b: Int) {
+                onFirstWrite()
+                capturedBytes.write(b)
+            }
+
+            override fun write(b: ByteArray, off: Int, len: Int) {
+                onFirstWrite()
+                capturedBytes.write(b, off, len)
+            }
+
+            private fun onFirstWrite() {
+                if (writeThreadName.compareAndSet(null, Thread.currentThread().name)) {
+                    writeStarted.countDown()
+                    assertTrue("Timed out waiting to resume worker write", allowWriteToFinish.await(5, TimeUnit.SECONDS))
+                }
+            }
+        }
+        Shadows.shadowOf(context.contentResolver).registerOutputStream(exportUri, blockingOut)
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            lateinit var activity: MainActivity
+            scenario.onActivity { a -> activity = a }
+            activity.storageExecutor.submit {}.get(5, TimeUnit.SECONDS)
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+            activity.exportBackup(exportUri)
+            assertTrue("Expected worker to start streaming backup output", writeStarted.await(5, TimeUnit.SECONDS))
+            assertNotEquals("Backup streaming must not run on storageExecutor", "yiclass-storage", writeThreadName.get())
+            assertNotEquals("Backup streaming must not run on main thread", Looper.getMainLooper().thread.name, writeThreadName.get())
+
+            val storageResponsive = CountDownLatch(1)
+            activity.storageExecutor.execute { storageResponsive.countDown() }
+            assertTrue(
+                "storageExecutor must not be blocked while worker streams backup JSON",
+                storageResponsive.await(2, TimeUnit.SECONDS)
+            )
+
+            allowWriteToFinish.countDown()
+            activity.worker.submit {}.get(5, TimeUnit.SECONDS)
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+            val decoded = Backup.decode(capturedBytes.toString(StandardCharsets.UTF_8))
+            assertEquals(items.size, decoded.items().size)
+            assertNull("Expected no error message on successful export", activity.errorMessageState)
+            val snackbarDelegate = ReflectionHelpers.getField<androidx.compose.runtime.State<String?>>(
+                activity,
+                "snackbarMessageState\$delegate"
+            )
+            assertEquals("备份已导出，不包含 API Key", snackbarDelegate.value)
+        }
     }
 
     @Test

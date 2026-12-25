@@ -779,4 +779,149 @@ public class ScheduleTest {
         "Expected Weeks cache size <= " + Weeks.MAX_CACHE_SIZE + ", was " + Weeks.cacheSize(),
         Weeks.cacheSize() <= Weeks.MAX_CACHE_SIZE);
   }
+
+  @Test
+  public void fullPlanSummarizeDisclosesAllNonFingerprintMutations() {
+    Item existing = item("1-16", 510, 610);
+    existing.id = "course-math-1";
+    existing.title = "高等数学";
+    existing.location = "致明楼_201";
+    existing.teacher = "赵老师";
+    existing.notes = "期末占70%，带教材和习题集以及计算器以便随堂练习使用";
+    existing.reminder = 15;
+    existing.done = false;
+    existing.color = 0;
+
+    Item mutated = existing.copy();
+    mutated.reminder = -1;
+    mutated.done = true;
+    mutated.notes = "";
+    mutated.color = 2;
+    mutated.excludedDates = new HashSet<>(List.of("2026-12-21"));
+
+    Item visibleEvent = item("1-16", 720, 780);
+    visibleEvent.id = "event-1";
+    visibleEvent.type = "EVENT";
+    visibleEvent.title = "班会";
+    visibleEvent.date = "2026-09-10";
+
+    Plan plan = new Plan();
+    plan.operations = new ArrayList<>();
+    plan.items = new ArrayList<>(List.of(mutated, visibleEvent));
+
+    List<Item> after = plan.preview(List.of(existing), LocalDate.of(2026, 9, 7), true);
+    List<String> summaryLines = plan.summarize(List.of(existing), after);
+
+    assertEquals(2, summaryLines.size());
+    String modLine = summaryLines.get(0);
+    assertTrue("Expected modification prefix, got: " + modLine, modLine.startsWith("✎ 修改：高等数学"));
+    assertTrue("Expected reminder diff, got: " + modLine, modLine.contains("提醒：提前15分钟 → 关闭"));
+    assertTrue("Expected done diff, got: " + modLine, modLine.contains("状态：未完成 → 已完成"));
+    assertTrue("Expected truncated notes diff, got: " + modLine, modLine.contains("备注：") && modLine.contains("… → 无"));
+    assertFalse("Overly long notes should be truncated, got: " + modLine, modLine.contains("随堂练习使用"));
+    assertTrue("Expected color diff, got: " + modLine, modLine.contains("颜色：0 → 2"));
+    assertTrue("Expected excludedDates diff, got: " + modLine, modLine.contains("例外日期：新增 2026-12-21"));
+
+    String addLine = summaryLines.get(1);
+    assertTrue("Expected visible event addition, got: " + addLine, addLine.startsWith("＋ 写入：班会"));
+  }
+
+  @Test
+  public void fullPlanSummarizeDetectsEachIndividualNonFingerprintFieldMutation() {
+    Item base = item("1-16", 510, 555);
+    base.id = "course-1";
+    base.title = "线性代数";
+    base.notes = "原备注";
+    base.reminder = 15;
+    base.done = false;
+    base.color = 1;
+
+    Item rem = base.copy();
+    rem.reminder = 0;
+    Plan pRem = new Plan();
+    pRem.items = List.of(rem);
+    List<String> remLines = pRem.summarize(List.of(base), pRem.preview(List.of(base), term, true));
+    assertEquals(1, remLines.size());
+    assertTrue(remLines.get(0).contains("线性代数") && remLines.get(0).contains("提醒：提前15分钟 → 准时"));
+
+    Item done = base.copy();
+    done.done = true;
+    Plan pDone = new Plan();
+    pDone.items = List.of(done);
+    List<String> doneLines = pDone.summarize(List.of(base), pDone.preview(List.of(base), term, true));
+    assertEquals(1, doneLines.size());
+    assertTrue(doneLines.get(0).contains("线性代数") && doneLines.get(0).contains("状态：未完成 → 已完成"));
+
+    Item longBase = base.copy();
+    longBase.notes = "12345678901234567890-old-tail";
+    Item longMut = longBase.copy();
+    longMut.notes = "12345678901234567890-new-tail";
+    Plan pNotes = new Plan();
+    pNotes.items = List.of(longMut);
+    List<String> notesLines = pNotes.summarize(List.of(longBase), pNotes.preview(List.of(longBase), term, true));
+    assertEquals(1, notesLines.size());
+    assertTrue(notesLines.get(0).contains("线性代数") && notesLines.get(0).contains("备注：已修改"));
+
+    Item color = base.copy();
+    color.color = 5;
+    Plan pColor = new Plan();
+    pColor.items = List.of(color);
+    List<String> colorLines = pColor.summarize(List.of(base), pColor.preview(List.of(base), term, true));
+    assertEquals(1, colorLines.size());
+    assertTrue(colorLines.get(0).contains("线性代数") && colorLines.get(0).contains("颜色：1 → 5"));
+
+    Item excl = base.copy();
+    excl.excludedDates.add("2026-09-07");
+    Plan pExcl = new Plan();
+    pExcl.items = List.of(excl);
+    List<String> exclLines = pExcl.summarize(List.of(base), pExcl.preview(List.of(base), term, true));
+    assertEquals(1, exclLines.size());
+    assertTrue(exclLines.get(0).contains("线性代数") && exclLines.get(0).contains("2026-09-07"));
+
+    Plan pSame = new Plan();
+    pSame.items = List.of(base.copy());
+    assertTrue(pSame.summarize(List.of(base), pSame.preview(List.of(base), term, true)).isEmpty());
+  }
+
+  @Test
+  public void fullPlanSummarizeHandlesDuplicateFingerprintsAndOmittedIds() {
+    Item a1 = item("1-16", 510, 555);
+    a1.id = "dup-a1";
+    a1.title = "大学物理";
+
+    Item a2 = a1.copy();
+    a2.id = "dup-a2";
+    Plan addDup = new Plan();
+    addDup.items = List.of(a1.copy(), a2);
+    List<Item> afterAdd = addDup.preview(List.of(a1), term, true);
+    List<String> addLines = addDup.summarize(List.of(a1), afterAdd);
+    assertEquals(1, addLines.size());
+    assertTrue("Expected duplicate addition to be reported, got: " + addLines, addLines.get(0).startsWith("＋ 写入：大学物理"));
+
+    Plan removeDup = new Plan();
+    removeDup.items = List.of(a1.copy());
+    List<Item> afterRemove = removeDup.preview(List.of(a1, a2), term, true);
+    List<String> removeLines = removeDup.summarize(List.of(a1, a2), afterRemove);
+    assertEquals(1, removeLines.size());
+    assertTrue("Expected duplicate removal to be reported, got: " + removeLines, removeLines.get(0).startsWith("－ 移除：大学物理"));
+
+    Item omittedSame = a1.copy();
+    omittedSame.id = "";
+    Plan sameOmitted = new Plan();
+    sameOmitted.items = List.of(omittedSame);
+    List<Item> afterSameOmitted = sameOmitted.preview(List.of(a1), term, true);
+    assertNotEquals(a1.id, afterSameOmitted.get(0).id);
+    assertTrue(sameOmitted.summarize(List.of(a1), afterSameOmitted).isEmpty());
+
+    Item omittedMutated = a1.copy();
+    omittedMutated.id = "";
+    omittedMutated.reminder = -1;
+    Plan mutOmitted = new Plan();
+    mutOmitted.items = List.of(omittedMutated);
+    List<Item> afterMutOmitted = mutOmitted.preview(List.of(a1), term, true);
+    List<String> mutOmittedLines = mutOmitted.summarize(List.of(a1), afterMutOmitted);
+    assertEquals(2, mutOmittedLines.size());
+    assertTrue(mutOmittedLines.get(0).startsWith("＋ 写入：大学物理"));
+    assertTrue(mutOmittedLines.get(1).startsWith("－ 移除：大学物理"));
+  }
 }
