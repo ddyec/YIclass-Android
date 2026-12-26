@@ -120,9 +120,21 @@ class MainActivity : AppCompatActivity() {
     internal lateinit var historyFlushExecutor: ScheduledExecutorService
     internal lateinit var reminderExecutor: ScheduledExecutorService
     internal var assistantClientFactory: () -> AssistantClient = { AssistantClient() }
-    internal var pdfReader: (android.content.Context, Uri) -> PdfTableParser.Result = { ctx, uri ->
+    private val defaultPdfReader: (android.content.Context, Uri) -> PdfTableParser.Result = { ctx, uri ->
         PdfImporter().read(ctx, uri)
     }
+    internal var pdfReader: (android.content.Context, Uri) -> PdfTableParser.Result = defaultPdfReader
+    internal var pdfPageRenderer: (android.content.Context, ByteArray) -> List<AssistantClient.ChatImage> = { ctx, data ->
+        PdfImporter().renderPagesToImages(ctx, data)
+    }
+    internal var pdfBase64Encoder: (ByteArray) -> String = { data ->
+        Base64.encodeToString(data, Base64.NO_WRAP)
+    }
+
+    internal class PreloadedPdfPayload(
+        val bytes: ByteArray,
+        val fallbackText: String
+    )
     internal lateinit var store: Store
     internal lateinit var settings: Settings
     internal lateinit var historyStore: AssistantHistoryStore
@@ -1422,9 +1434,33 @@ class MainActivity : AppCompatActivity() {
 
     internal fun importPdf(uri: Uri) {
         loadingMessageState = "识别课程、星期、节次和单双周…"
+        val customReader = pdfReader.takeIf { it !== defaultPdfReader }
+        val allowFallback = settings.fallbackToAi()
         worker.execute {
+            var loadedBytes: ByteArray? = null
+            var extractedFallbackText = ""
             try {
-                val result = pdfReader(this, uri)
+                val result = if (customReader != null) {
+                    customReader(this, uri)
+                } else {
+                    val bytes = readUriBytes(uri, 20 * 1024 * 1024)
+                    loadedBytes = bytes
+                    val extraction = PdfImporter().extractFromBytes(
+                        this,
+                        bytes,
+                        if (allowFallback) 12_000 else 0
+                    )
+                    extractedFallbackText = extraction.fallbackText()
+                    val parsed = extraction.parsedResult()
+                    if (parsed == null || parsed.items().isEmpty()) {
+                        throw IllegalArgumentException(
+                            extraction.parseFailureReason() ?: "本地规则未能完整解析此 PDF"
+                        )
+                    }
+                    parsed
+                }
+                loadedBytes = null
+                extractedFallbackText = ""
                 val s = settings.starts()
                 val e = settings.ends()
                 for (item in result.items()) {
@@ -1459,6 +1495,8 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             } catch (ex: Exception) {
+                var cachedBytes: ByteArray? = loadedBytes
+                var cachedText: String? = extractedFallbackText
                 postToUi {
                     loadingMessageState = null
                     if (settings.fallbackToAi()) {
@@ -1468,11 +1506,28 @@ class MainActivity : AppCompatActivity() {
                             message = "$reason\n\n是否改由 AI 助手直接识别（自动转高清页图或原文件）并生成标准课表？",
                             confirmLabel = "直接交给 AI 识别",
                             onConfirm = {
+                                val handoffBytes = cachedBytes
+                                val handoffText = cachedText.orEmpty()
+                                cachedBytes = null
+                                cachedText = null
                                 openAssistant()
-                                handleAssistantFile(uri)
+                                if (handoffBytes != null) {
+                                    handleAssistantFile(
+                                        uri,
+                                        PreloadedPdfPayload(handoffBytes, handoffText)
+                                    )
+                                } else {
+                                    handleAssistantFile(uri)
+                                }
+                            },
+                            onDismiss = {
+                                cachedBytes = null
+                                cachedText = null
                             }
                         )
                     } else {
+                        cachedBytes = null
+                        cachedText = null
                         errorMessageState = ex.message ?: "读取 PDF 失败"
                     }
                 }
@@ -1969,9 +2024,9 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    internal fun handleAssistantFile(uri: Uri) {
-        val mime = contentResolver.getType(uri)
-        if (mime != null && mime.startsWith("image/")) {
+    internal fun handleAssistantFile(uri: Uri, preloadedPdf: PreloadedPdfPayload? = null) {
+        val mime = if (preloadedPdf == null) contentResolver.getType(uri) else "application/pdf"
+        if (preloadedPdf == null && mime != null && mime.startsWith("image/")) {
             handleAssistantImage(uri)
             return
         }
@@ -1980,6 +2035,17 @@ class MainActivity : AppCompatActivity() {
         worker.execute {
             try {
                 val name = resolveDisplayName(uri, "课表文件")
+                if (preloadedPdf != null) {
+                    deliverAssistantPdfFallback(
+                        name = name,
+                        bytes = preloadedPdf.bytes,
+                        embeddedText = preloadedPdf.fallbackText,
+                        glyphLimitReached = false,
+                        allowFallback = allowFallback,
+                        preferRawFile = preferRawFile
+                    )
+                    return@execute
+                }
                 val bytes = readUriBytes(uri, 20 * 1024 * 1024)
                 val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
                 if (ext in setOf("png", "jpg", "jpeg", "webp", "gif", "bmp", "heic")) {
@@ -2034,7 +2100,13 @@ class MainActivity : AppCompatActivity() {
                 // 2. PDF documents
                 if (isPdfFile(bytes, mime, ext)) {
                     val importer = PdfImporter()
-                    val parsedResult = runCatching { importer.readBytes(this, bytes) }.getOrNull()
+                    val maxFallbackChars = if (allowFallback) 12_000 else 18_000
+                    val extraction = if (allowFallback) {
+                        runCatching { importer.extractFromBytes(this, bytes, maxFallbackChars) }.getOrNull()
+                    } else {
+                        importer.extractFromBytes(this, bytes, maxFallbackChars)
+                    }
+                    val parsedResult = extraction?.parsedResult()
                     if (parsedResult != null && parsedResult.items().isNotEmpty()) {
                         val s = settings.starts()
                         val e = settings.ends()
@@ -2064,63 +2136,14 @@ class MainActivity : AppCompatActivity() {
                         return@execute
                     }
 
-                    if (allowFallback) {
-                        val embeddedText = runCatching {
-                            importer.extractTextFromBytes(this, bytes, 12_000)
-                        }.getOrDefault("")
-                        val pageImages = importer.renderPagesToImages(this, bytes)
-                        val pdfFile = AssistantClient.ChatFile(
-                            if (name.lowercase(Locale.ROOT).endsWith(".pdf")) name else "$name.pdf",
-                            "application/pdf",
-                            Base64.encodeToString(bytes, Base64.NO_WRAP)
-                        )
-                        val attachment = when {
-                            preferRawFile -> AssistantClient.Attachment(
-                                name,
-                                "application/pdf",
-                                null,
-                                embeddedText.ifEmpty { null },
-                                emptyList(),
-                                listOf(pdfFile),
-                                pageImages,
-                                true,
-                                "本地规则未能完整解析此 PDF 课表格式"
-                            )
-                            pageImages.isNotEmpty() -> AssistantClient.Attachment(
-                                name,
-                                "image/jpeg",
-                                null,
-                                embeddedText.ifEmpty { null },
-                                pageImages,
-                                emptyList(),
-                                emptyList(),
-                                true,
-                                "本地规则未能完整解析此 PDF 课表格式"
-                            )
-                            else -> AssistantClient.Attachment(
-                                name,
-                                "application/pdf",
-                                null,
-                                embeddedText.ifEmpty { null },
-                                emptyList(),
-                                listOf(pdfFile),
-                                emptyList(),
-                                true,
-                                "本地规则未能完整解析此 PDF 课表格式"
-                            )
-                        }
-                        postToUi { deliverDirectlyToAi(attachment) }
-                        return@execute
-                    }
-
-                    val text = importer.extractTextFromBytes(this, bytes, 18_000)
-                    if (text.isEmpty()) {
-                        throw IOException("未能从 PDF 读取到文字，请在 AI 配置中开启“本地识别失败时直接交由 AI”")
-                    }
-                    postToUi {
-                        clearPendingAttachment()
-                        pendingAttachmentState = AssistantClient.Attachment(name, "application/pdf", null, text)
-                    }
+                    deliverAssistantPdfFallback(
+                        name = name,
+                        bytes = bytes,
+                        embeddedText = extraction?.fallbackText().orEmpty(),
+                        glyphLimitReached = extraction?.glyphLimitReached() == true,
+                        allowFallback = allowFallback,
+                        preferRawFile = preferRawFile
+                    )
                     return@execute
                 }
 
@@ -2237,6 +2260,87 @@ class MainActivity : AppCompatActivity() {
             } catch (_: OutOfMemoryError) {
                 runOnUiThread { errorMessageState = "文件内容过大，无法读取" }
             }
+        }
+    }
+
+    private fun deliverAssistantPdfFallback(
+        name: String,
+        bytes: ByteArray,
+        embeddedText: String,
+        glyphLimitReached: Boolean,
+        allowFallback: Boolean,
+        preferRawFile: Boolean
+    ) {
+        if (allowFallback) {
+            val appCtx = applicationContext
+            val pdfFileName = if (name.lowercase(Locale.ROOT).endsWith(".pdf")) name else "$name.pdf"
+            val attachment = if (preferRawFile) {
+                val pdfFile = AssistantClient.ChatFile(
+                    pdfFileName,
+                    "application/pdf",
+                    pdfBase64Encoder(bytes)
+                )
+                val lazyFallbackImages = java.util.function.Supplier<List<AssistantClient.ChatImage>> {
+                    pdfPageRenderer(appCtx, bytes)
+                }
+                AssistantClient.Attachment(
+                    name,
+                    "application/pdf",
+                    null,
+                    embeddedText.ifEmpty { null },
+                    emptyList(),
+                    listOf(pdfFile),
+                    emptyList(),
+                    true,
+                    "本地规则未能完整解析此 PDF 课表格式",
+                    lazyFallbackImages
+                )
+            } else {
+                val pageImages = pdfPageRenderer(appCtx, bytes)
+                if (pageImages.isNotEmpty()) {
+                    AssistantClient.Attachment(
+                        name,
+                        "image/jpeg",
+                        null,
+                        embeddedText.ifEmpty { null },
+                        pageImages,
+                        emptyList(),
+                        emptyList(),
+                        true,
+                        "本地规则未能完整解析此 PDF 课表格式"
+                    )
+                } else {
+                    val pdfFile = AssistantClient.ChatFile(
+                        pdfFileName,
+                        "application/pdf",
+                        pdfBase64Encoder(bytes)
+                    )
+                    AssistantClient.Attachment(
+                        name,
+                        "application/pdf",
+                        null,
+                        embeddedText.ifEmpty { null },
+                        emptyList(),
+                        listOf(pdfFile),
+                        emptyList(),
+                        true,
+                        "本地规则未能完整解析此 PDF 课表格式"
+                    )
+                }
+            }
+            postToUi { deliverDirectlyToAi(attachment) }
+            return
+        }
+
+        if (embeddedText.isEmpty() && glyphLimitReached) {
+            throw IOException("PDF 文字过多，请精简后重试")
+        }
+        if (embeddedText.isEmpty()) {
+            throw IOException("未能从 PDF 读取到文字，请在 AI 配置中开启“本地识别失败时直接交由 AI”")
+        }
+        postToUi {
+            clearPendingAttachment()
+            pendingAttachmentState = AssistantClient.Attachment(name, "application/pdf", null, embeddedText)
         }
     }
 
