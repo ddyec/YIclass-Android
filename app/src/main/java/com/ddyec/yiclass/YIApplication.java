@@ -12,11 +12,14 @@ import java.util.concurrent.ScheduledExecutorService;
 public class YIApplication extends Application {
   private static volatile ScheduledExecutorService fallbackHistoryExecutor;
   private static volatile ScheduledExecutorService fallbackHistoryFlushExecutor;
+  private static volatile ScheduledExecutorService fallbackReminderExecutor;
 
   private final ScheduledExecutorService historyExecutor =
       createSingleThreadDaemonScheduler("yiclass-history");
   private final ScheduledExecutorService historyFlushExecutor =
       createSingleThreadDaemonScheduler("yiclass-history-flush");
+  private final ScheduledExecutorService reminderExecutor =
+      createSingleThreadDaemonScheduler("yiclass-reminder");
 
   private static ScheduledExecutorService createSingleThreadDaemonScheduler(String threadName) {
     return Executors.newSingleThreadScheduledExecutor(
@@ -33,6 +36,10 @@ public class YIApplication extends Application {
 
   public ScheduledExecutorService historyFlushExecutor() {
     return historyFlushExecutor;
+  }
+
+  public ScheduledExecutorService reminderExecutor() {
+    return reminderExecutor;
   }
 
   public static ScheduledExecutorService historyExecutor(Context context) {
@@ -69,6 +76,26 @@ public class YIApplication extends Application {
         if (exec == null) {
           exec = createSingleThreadDaemonScheduler("yiclass-history-flush");
           fallbackHistoryFlushExecutor = exec;
+        }
+      }
+    }
+    return exec;
+  }
+
+  public static ScheduledExecutorService reminderExecutor(Context context) {
+    if (context != null) {
+      Context app = context.getApplicationContext();
+      if (app instanceof YIApplication) {
+        return ((YIApplication) app).reminderExecutor();
+      }
+    }
+    ScheduledExecutorService exec = fallbackReminderExecutor;
+    if (exec == null) {
+      synchronized (YIApplication.class) {
+        exec = fallbackReminderExecutor;
+        if (exec == null) {
+          exec = createSingleThreadDaemonScheduler("yiclass-reminder");
+          fallbackReminderExecutor = exec;
         }
       }
     }

@@ -1,9 +1,7 @@
 package com.ddyec.yiclass.reminder;
 
 import android.content.*;
-import com.ddyec.yiclass.core.Item;
 import com.ddyec.yiclass.data.Store;
-import java.util.List;
 
 public class ReminderReceiver extends BroadcastReceiver {
   @Override
@@ -13,12 +11,12 @@ public class ReminderReceiver extends BroadcastReceiver {
     new Thread(
             () -> {
               try {
-                List<Item> items;
+                Store.Snapshot snapshot;
                 try (Store store = new Store(c)) {
-                  items = store.snapshot().items();
+                  snapshot = store.snapshot();
                 }
-                Reminders.deliver(c, scheduledAt, items);
-                Reminders.refresh(c, items);
+                Reminders.deliver(c, scheduledAt, snapshot.items());
+                Reminders.forceRefresh(c, snapshot.revision(), snapshot.items());
               } finally {
                 if (pending != null) {
                   pending.finish();

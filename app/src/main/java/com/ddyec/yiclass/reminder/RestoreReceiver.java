@@ -5,7 +5,7 @@ import android.content.*;
 public class RestoreReceiver extends BroadcastReceiver {
   @Override
   public void onReceive(Context c, Intent intent) {
-    String action = intent.getAction();
+    String action = intent != null ? intent.getAction() : null;
     if (action == null
         || !java.util.Set.of(
                 Intent.ACTION_BOOT_COMPLETED,
@@ -18,9 +18,11 @@ public class RestoreReceiver extends BroadcastReceiver {
     new Thread(
             () -> {
               try {
-                Reminders.refresh(c);
+                Reminders.forceRefresh(c);
               } finally {
-                pending.finish();
+                if (pending != null) {
+                  pending.finish();
+                }
               }
             },
             "restore-reminders")
