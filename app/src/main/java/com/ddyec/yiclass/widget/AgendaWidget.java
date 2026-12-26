@@ -27,10 +27,12 @@ public class AgendaWidget extends AppWidgetProvider {
           });
   static volatile Executor widgetExecutor = DEFAULT_EXECUTOR;
   static volatile Runnable onAsyncFinallyForTest;
+  static volatile Runnable onRefreshAllForTest;
 
   static void resetExecutorForTest() {
     widgetExecutor = DEFAULT_EXECUTOR;
     onAsyncFinallyForTest = null;
+    onRefreshAllForTest = null;
   }
 
   public static void awaitIdleForTest() {
@@ -124,6 +126,8 @@ public class AgendaWidget extends AppWidgetProvider {
   };
 
   public static void refreshAll(Context c) {
+    Runnable hook = onRefreshAllForTest;
+    if (hook != null) hook.run();
     AppWidgetManager manager = AppWidgetManager.getInstance(c);
     Class<?>[] providers = {
       AgendaWidget.class, AgendaMediumWidget.class, AgendaLargeWidget.class
@@ -151,6 +155,8 @@ public class AgendaWidget extends AppWidgetProvider {
   }
 
   public static void refreshAll(Context c, List<Item> items) {
+    Runnable hook = onRefreshAllForTest;
+    if (hook != null) hook.run();
     AppWidgetManager manager = AppWidgetManager.getInstance(c);
     Class<?>[] providers = {
       AgendaWidget.class, AgendaMediumWidget.class, AgendaLargeWidget.class
@@ -179,6 +185,8 @@ public class AgendaWidget extends AppWidgetProvider {
       ZonedDateTime now,
       List<Item> todayItems,
       List<Item> tomorrowItems) {
+    Runnable hook = onRefreshAllForTest;
+    if (hook != null) hook.run();
     AppWidgetManager manager = AppWidgetManager.getInstance(c);
     Class<?>[] providers = {
       AgendaWidget.class, AgendaMediumWidget.class, AgendaLargeWidget.class

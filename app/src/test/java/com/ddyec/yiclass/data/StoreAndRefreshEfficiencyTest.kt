@@ -19,12 +19,14 @@ import com.ddyec.yiclass.core.Item
 import com.ddyec.yiclass.core.PdfTableParser
 import com.ddyec.yiclass.core.Schedule
 import com.ddyec.yiclass.reminder.ReminderReceiver
+import com.ddyec.yiclass.reminder.ReminderTestHooks
 import com.ddyec.yiclass.reminder.Reminders
 import com.ddyec.yiclass.ui.ActiveSheet
 import com.ddyec.yiclass.ui.MainActivity
 import com.ddyec.yiclass.widget.AgendaLargeWidget
 import com.ddyec.yiclass.widget.AgendaMediumWidget
 import com.ddyec.yiclass.widget.AgendaWidget
+import com.ddyec.yiclass.widget.WidgetTestHooks
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -42,9 +44,12 @@ import org.robolectric.annotation.Config
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.charset.StandardCharsets
+import java.time.Clock
 import java.time.DayOfWeek
+import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
+import java.time.ZoneId
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -63,6 +68,8 @@ class StoreAndRefreshEfficiencyTest {
     fun setup() {
         context = RuntimeEnvironment.getApplication()
         StoreTestHooks.reset()
+        ReminderTestHooks.reset()
+        WidgetTestHooks.reset()
         context.deleteDatabase("yiclass.db")
         context.getSharedPreferences("preferences", 0).edit().clear().commit()
         context.getSharedPreferences("delivered", 0).edit().clear().commit()
@@ -74,6 +81,8 @@ class StoreAndRefreshEfficiencyTest {
     @After
     fun tearDown() {
         StoreTestHooks.reset()
+        ReminderTestHooks.reset()
+        WidgetTestHooks.reset()
         val method = SecretStore::class.java.declaredMethods.firstOrNull { it.name == "setKeyLoaderForTest" }
         method?.isAccessible = true
         method?.invoke(null, null)
@@ -129,6 +138,12 @@ class StoreAndRefreshEfficiencyTest {
         val snapshotCalls = AtomicInteger(0)
         val historyLoadCalls = AtomicInteger(0)
         val historyCopyCalls = AtomicInteger(0)
+        val reminderSyncCalls = AtomicInteger(0)
+        val widgetRefreshCalls = AtomicInteger(0)
+        // Pin clock outside an active class so minute boundaries cannot flake CI runs
+        ReminderTestHooks.setClock(Clock.fixed(Instant.parse("2026-09-07T00:00:00Z"), ZoneId.of("Asia/Shanghai")))
+        ReminderTestHooks.setOnSyncExecuted { reminderSyncCalls.incrementAndGet() }
+        WidgetTestHooks.setOnRefreshAll { widgetRefreshCalls.incrementAndGet() }
         StoreTestHooks.setOnSnapshot { snapshotCalls.incrementAndGet() }
         StoreTestHooks.setOnHistoryLoad { historyLoadCalls.incrementAndGet() }
         StoreTestHooks.setOnHistoryCopyArchive { historyCopyCalls.incrementAndGet() }
@@ -137,12 +152,17 @@ class StoreAndRefreshEfficiencyTest {
             fun drainExecutors() {
                 val storageLatch = CountDownLatch(1)
                 val historyLatch = CountDownLatch(1)
+                val reminderLatch = CountDownLatch(1)
                 scenario.onActivity { a ->
                     a.storageExecutor.execute { storageLatch.countDown() }
                     a.historyExecutor.execute { historyLatch.countDown() }
                 }
                 assertTrue("storageExecutor timed out", storageLatch.await(5, TimeUnit.SECONDS))
                 assertTrue("historyExecutor timed out", historyLatch.await(5, TimeUnit.SECONDS))
+                scenario.onActivity { a ->
+                    a.reminderExecutor.execute { reminderLatch.countDown() }
+                }
+                assertTrue("reminderExecutor timed out", reminderLatch.await(5, TimeUnit.SECONDS))
                 Shadows.shadowOf(Looper.getMainLooper()).idle()
             }
 
@@ -163,12 +183,22 @@ class StoreAndRefreshEfficiencyTest {
                 0,
                 historyCopyCalls.get()
             )
+            assertEquals(
+                "Cold start must run exactly 1 reminder sync",
+                1,
+                reminderSyncCalls.get()
+            )
+            assertEquals(
+                "Cold start must run exactly 1 AgendaWidget.refreshAll",
+                1,
+                widgetRefreshCalls.get()
+            )
 
             scenario.onActivity { a ->
                 assertEquals(15, a.itemsState.size)
             }
 
-            // Warm resume when storage has not changed should not re-read snapshot or history
+            // Warm resume when storage has not changed should not re-read snapshot, history, or re-sync reminders/widgets
             scenario.moveToState(Lifecycle.State.STARTED)
             scenario.moveToState(Lifecycle.State.RESUMED)
             drainExecutors()
@@ -187,6 +217,16 @@ class StoreAndRefreshEfficiencyTest {
                 "Warm resume without opening assistant must run 0 copyArchive() calls",
                 0,
                 historyCopyCalls.get()
+            )
+            assertEquals(
+                "Warm resume with unchanged state must trigger 0 Reminders.refresh Binder syncs",
+                1,
+                reminderSyncCalls.get()
+            )
+            assertEquals(
+                "Warm resume with unchanged state must trigger 0 AgendaWidget.refreshAll updates",
+                1,
+                widgetRefreshCalls.get()
             )
 
             // Opening the assistant lazily loads assistant-history.json once without copyArchive()

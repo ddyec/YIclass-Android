@@ -80,6 +80,7 @@ import java.util.concurrent.Future
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.atomic.AtomicReference
+import java.util.function.Consumer
 
 sealed interface ActiveSheet {
     data object None : ActiveSheet
@@ -117,6 +118,7 @@ class MainActivity : AppCompatActivity() {
     }
     internal lateinit var historyExecutor: ScheduledExecutorService
     internal lateinit var historyFlushExecutor: ScheduledExecutorService
+    internal lateinit var reminderExecutor: ScheduledExecutorService
     internal var assistantClientFactory: () -> AssistantClient = { AssistantClient() }
     internal var pdfReader: (android.content.Context, Uri) -> PdfTableParser.Result = { ctx, uri ->
         PdfImporter().read(ctx, uri)
@@ -242,6 +244,7 @@ class MainActivity : AppCompatActivity() {
         store = Store(this)
         historyExecutor = YIApplication.historyExecutor(this)
         historyFlushExecutor = YIApplication.historyFlushExecutor(this)
+        reminderExecutor = YIApplication.reminderExecutor(this)
         historyStore = AssistantHistoryStore(this, historyFlushExecutor)
 
         val today = LocalDate.now(settings.zone())
@@ -461,12 +464,19 @@ class MainActivity : AppCompatActivity() {
         exactAlarmEnabledState = state.exactAlarmEnabled
     }
 
-    private fun refreshRemindersOnStorage(items: List<Item>) {
-        try {
-            Reminders.refresh(applicationContext, items)
-        } catch (e: Exception) {
-            postToUi { showToast("提醒更新失败：${e.message}") }
-        }
+    private fun scheduleReminderSync(
+        snapshot: Store.Snapshot,
+        onSuccess: (() -> Unit)? = null
+    ) {
+        if (!::reminderExecutor.isInitialized || reminderExecutor.isShutdown) return
+        Reminders.enqueueRefresh(
+            applicationContext,
+            reminderExecutor,
+            snapshot.revision(),
+            snapshot.items(),
+            onSuccess?.let { Runnable { it() } },
+            Consumer { e -> postToUi { showToast("提醒更新失败：${e.message}") } }
+        )
     }
 
     internal fun syncFromStorage() {
@@ -480,7 +490,7 @@ class MainActivity : AppCompatActivity() {
         runOnStorage {
             val state = readStorageState()
             postToUi { applyStorageState(state) }
-            refreshRemindersOnStorage(state.snapshot.items())
+            scheduleReminderSync(state.snapshot)
         }
     }
 
@@ -501,7 +511,7 @@ class MainActivity : AppCompatActivity() {
             onSuccess?.invoke()
             showToast(toastMessage)
         }
-        refreshRemindersOnStorage(state.snapshot.items())
+        scheduleReminderSync(state.snapshot)
     }
 
     internal fun toggleItemDone(targetId: String) {
@@ -897,29 +907,19 @@ class MainActivity : AppCompatActivity() {
                                     widgetDebugTomorrowState = on
                                     runOnStorage {
                                         settings.put("widget_debug_tomorrow", if (on) "1" else "0")
-                                        val items = cachedSnapshot?.items()
-                                        if (items != null) {
-                                            AgendaWidget.refreshAll(applicationContext, items)
-                                        } else {
-                                            AgendaWidget.refreshAll(applicationContext)
+                                        val snap = currentSnapshotOnStorage()
+                                        scheduleReminderSync(snap) {
+                                            postToUi { showToast(if (on) "已强制展示明日课程" else "已恢复按时间显示") }
                                         }
-                                        postToUi { showToast(if (on) "已强制展示明日课程" else "已恢复按时间显示") }
                                     }
                                 },
                                 onToggleLiveCard = { on ->
                                     liveCardState = on
                                     runOnStorage {
                                         settings.put("live_card", if (on) "1" else "0")
-                                        try {
-                                            val items = cachedSnapshot?.items()
-                                            if (items != null) {
-                                                Reminders.refresh(applicationContext, items)
-                                            } else {
-                                                Reminders.refresh(applicationContext)
-                                            }
+                                        val snap = currentSnapshotOnStorage()
+                                        scheduleReminderSync(snap) {
                                             postToUi { showToast(if (on) "已开启锁屏常驻课表卡片" else "已关闭常驻课表卡片") }
-                                        } catch (e: Exception) {
-                                            postToUi { showToast("提醒更新失败：${e.message}") }
                                         }
                                     }
                                 },
@@ -1542,7 +1542,7 @@ class MainActivity : AppCompatActivity() {
                                             applyStorageState(state)
                                             showToast("备份已恢复")
                                         }
-                                        refreshRemindersOnStorage(state.snapshot.items())
+                                        scheduleReminderSync(state.snapshot)
                                     } catch (e: Exception) {
                                         postToUi { errorMessageState = e.message ?: "恢复失败" }
                                     }
@@ -1593,7 +1593,7 @@ class MainActivity : AppCompatActivity() {
                         applyStorageState(state)
                         showToast("已恢复课表")
                     }
-                    refreshRemindersOnStorage(state.snapshot.items())
+                    scheduleReminderSync(state.snapshot)
                 } catch (e: Exception) {
                     postToUi { errorMessageState = e.message ?: "恢复失败" }
                 }
@@ -1710,7 +1710,7 @@ class MainActivity : AppCompatActivity() {
                     persistAssistantConversation()
                     showToast("已撤销本次修改")
                 }
-                refreshRemindersOnStorage(state.snapshot.items())
+                scheduleReminderSync(state.snapshot)
             } catch (e: Exception) {
                 postToUi { errorMessageState = e.message ?: "撤销失败" }
             }
@@ -1897,7 +1897,7 @@ class MainActivity : AppCompatActivity() {
                                         persistAssistantConversation()
                                         showToast("课表已更新")
                                     }
-                                    refreshRemindersOnStorage(updatedState.snapshot.items())
+                                    scheduleReminderSync(updatedState.snapshot)
                                 }
                             }
                         }
@@ -2017,7 +2017,7 @@ class MainActivity : AppCompatActivity() {
                                                         applyStorageState(state)
                                                         showToast("标准课表已导入")
                                                     }
-                                                    refreshRemindersOnStorage(state.snapshot.items())
+                                                    scheduleReminderSync(state.snapshot)
                                                 } catch (e: Exception) {
                                                     postToUi { errorMessageState = e.message ?: "导入失败" }
                                                 }
