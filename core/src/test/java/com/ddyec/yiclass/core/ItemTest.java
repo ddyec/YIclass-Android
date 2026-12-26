@@ -276,10 +276,9 @@ public class ItemTest {
   @Test
   public void validateIsoDatesHandlesLeapYearsAndRejectsInvalidCalendarDates() {
     String[] validDates = {
-      "0000-02-29",
+      "1970-01-01",
       "2000-02-29",
       "2024-02-29",
-      "2400-02-29",
       "2026-01-01",
       "2026-01-31",
       "2026-02-28",
@@ -293,7 +292,7 @@ public class ItemTest {
       "2026-10-31",
       "2026-11-30",
       "2026-12-31",
-      "9999-12-31"
+      "2100-12-31"
     };
     for (String d : validDates) {
       assertTrue("Expected fast-path valid ISO date: " + d, Item.isFastValidIsoDate(d));
@@ -306,6 +305,37 @@ public class ItemTest {
       Item byExcluded = validCleanItem();
       byExcluded.excludedDates = new HashSet<>(Set.of(d));
       byExcluded.validate();
+    }
+
+    String[] outOfRangeFastIsoDates = {"0000-02-29", "1969-12-31", "2101-01-01", "2400-02-29", "9999-12-31"};
+    for (String d : outOfRangeFastIsoDates) {
+      assertTrue("Expected fast-path valid ISO calendar date: " + d, Item.isFastValidIsoDate(d));
+      LocalDate.parse(d);
+
+      Item byDate = validCleanItem();
+      byDate.date = d;
+      assertThrows(
+          "Expected IllegalArgumentException for out-of-range date=" + d,
+          IllegalArgumentException.class,
+          byDate::validate);
+
+      Item byExcluded = validCleanItem();
+      byExcluded.excludedDates = new HashSet<>(Set.of(d));
+      assertThrows(
+          "Expected IllegalArgumentException for out-of-range excludedDate=" + d,
+          IllegalArgumentException.class,
+          byExcluded::validate);
+    }
+
+    String[] extremeOutOfRangeDates = {"+999999999-12-27", "-999999999-01-01"};
+    for (String d : extremeOutOfRangeDates) {
+      Item byDate = validCleanItem();
+      byDate.date = d;
+      assertThrows(IllegalArgumentException.class, byDate::validate);
+
+      Item byExcluded = validCleanItem();
+      byExcluded.excludedDates = new HashSet<>(Set.of(d));
+      assertThrows(IllegalArgumentException.class, byExcluded::validate);
     }
 
     String[] invalidDates = {

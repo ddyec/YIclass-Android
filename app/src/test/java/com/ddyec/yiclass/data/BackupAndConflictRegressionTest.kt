@@ -229,4 +229,87 @@ class BackupAndConflictRegressionTest {
         assertEquals("delete", plan.operations[0].action)
         assertEquals("c1", plan.operations[0].id)
     }
+
+    private fun buildBackupJsonWithTerm(term: String, items: List<Item>): String {
+        val root = JsonObject()
+        root.addProperty("format", "yiclass-native")
+        root.addProperty("version", 1)
+        root.addProperty("term", term)
+        root.addProperty("zone", "Asia/Shanghai")
+        root.addProperty("starts", "")
+        root.addProperty("ends", "")
+        root.add("items", Store.JSON.toJsonTree(items))
+        return Store.JSON.toJson(root)
+    }
+
+    @Test
+    fun backupDecodeEnforcesSupportedYearBoundsForTermAndItems() {
+        val overlapA = Item().apply {
+            title = "课程A"
+            day = 1
+            start = 510
+            end = 605
+            weeks = "1-16"
+        }
+        val overlapB = Item().apply {
+            title = "课程B"
+            day = 1
+            start = 510
+            end = 605
+            weeks = "2-16"
+        }
+
+        val rejectedYears = listOf("+999999999-12-27", "-999999999-01-01", "1969-12-31", "1970-01-01", "2101-01-01")
+        for (badTerm in rejectedYears) {
+            assertThrows(
+                "Expected IllegalArgumentException for term=$badTerm",
+                IllegalArgumentException::class.java
+            ) {
+                Backup.decode(buildBackupJsonWithTerm(badTerm, listOf(overlapA, overlapB)))
+            }
+        }
+
+        for (badDate in listOf("+999999999-12-27", "-999999999-01-01", "1969-12-31", "2101-01-01")) {
+            val badItemDate = Item().apply {
+                title = "极端日期日程"
+                date = badDate
+            }
+            assertThrows(IllegalArgumentException::class.java) {
+                Backup.decode(buildBackupJson(listOf(badItemDate)))
+            }
+
+            val badExcluded = Item().apply {
+                title = "极端例外日期"
+                excludedDates.add(badDate)
+            }
+            assertThrows(IllegalArgumentException::class.java) {
+                Backup.decode(buildBackupJson(listOf(badExcluded)))
+            }
+        }
+
+        val minBoundary = Backup.decode(buildBackupJsonWithTerm("1970-01-05", listOf(overlapA, overlapB)))
+        assertEquals("1970-01-05", minBoundary.term())
+        assertEquals(1, Schedule.conflicts(minBoundary.items(), LocalDate.parse(minBoundary.term())).size)
+
+        val maxBoundary = Backup.decode(buildBackupJsonWithTerm("2100-12-27", listOf(overlapA, overlapB)))
+        assertEquals("2100-12-27", maxBoundary.term())
+        assertEquals(1, Schedule.conflicts(maxBoundary.items(), LocalDate.parse(maxBoundary.term())).size)
+    }
+
+    @Test
+    fun settingsTermFallsBackOnCorruptedOrOutOfRangePersistedTerm() {
+        val settings = Settings(RuntimeEnvironment.getApplication())
+        val expectedFallback = LocalDate.now().with(java.time.DayOfWeek.MONDAY)
+
+        for (bad in listOf("+999999999-12-27", "-999999999-01-01", "1969-12-31", "2101-01-01", "not-a-date", "")) {
+            settings.put("term", bad)
+            assertEquals("Expected fallback for persisted term=$bad", expectedFallback, settings.term())
+        }
+
+        settings.put("term", "1970-01-05")
+        assertEquals(LocalDate.of(1970, 1, 5), settings.term())
+
+        settings.put("term", "2100-12-27")
+        assertEquals(LocalDate.of(2100, 12, 27), settings.term())
+    }
 }

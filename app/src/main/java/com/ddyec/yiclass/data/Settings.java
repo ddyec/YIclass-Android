@@ -20,8 +20,20 @@ public final class Settings {
   }
 
   public LocalDate term() {
-    return LocalDate.parse(
-        get("term", LocalDate.now().with(java.time.DayOfWeek.MONDAY).toString()));
+    LocalDate fallback = LocalDate.now().with(java.time.DayOfWeek.MONDAY);
+    String raw = get("term", null);
+    if (raw == null || raw.trim().isEmpty()) {
+      return fallback;
+    }
+    try {
+      LocalDate parsed = LocalDate.parse(raw.trim());
+      if (!Schedule.isSupportedYear(parsed.getYear())) {
+        return fallback;
+      }
+      return parsed;
+    } catch (RuntimeException ignored) {
+      return fallback;
+    }
   }
 
   public ZoneId zone() {

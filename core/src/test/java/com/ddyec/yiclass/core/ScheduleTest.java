@@ -924,4 +924,71 @@ public class ScheduleTest {
     assertTrue(mutOmittedLines.get(0).startsWith("＋ 写入：大学物理"));
     assertTrue(mutOmittedLines.get(1).startsWith("－ 移除：大学物理"));
   }
+
+  @Test
+  public void parseTermMondayEnforcesSupportedYearBounds() {
+    assertEquals(LocalDate.of(1970, 1, 5), Schedule.parseTermMonday("1970-01-05", 2026));
+    assertEquals(LocalDate.of(2100, 12, 27), Schedule.parseTermMonday("2100-12-27", 2026));
+    assertEquals(LocalDate.of(2100, 12, 27), Schedule.parseTermMonday("2100-12-31", 2026));
+
+    String[] rejected = {
+      "+999999999-12-27",
+      "-999999999-01-01",
+      "1969-12-31",
+      "1970-01-01", // snaps to 1969-12-29
+      "2101-01-01",
+      "2101-01-02" // input year is 2101 even though Monday is 2100-12-27
+    };
+    for (String raw : rejected) {
+      assertThrows(
+          "Expected IllegalArgumentException for term=" + raw,
+          IllegalArgumentException.class,
+          () -> Schedule.parseTermMonday(raw, 2026));
+    }
+
+    assertThrows(IllegalArgumentException.class, () -> Schedule.parseTermMonday("01-01", 1970));
+    assertThrows(IllegalArgumentException.class, () -> Schedule.parseTermMonday("01-05", 1969));
+    assertThrows(IllegalArgumentException.class, () -> Schedule.parseTermMonday("01-01", 2101));
+  }
+
+  @Test
+  public void weekClampsExtremeDateDifferencesWithoutIntOverflow() {
+    assertEquals(
+        Integer.MIN_VALUE,
+        Schedule.week(LocalDate.of(2026, 9, 7), LocalDate.of(999_999_999, 12, 27)));
+    assertEquals(
+        Integer.MAX_VALUE,
+        Schedule.week(LocalDate.of(999_999_999, 12, 27), LocalDate.of(2026, 9, 7)));
+    assertEquals(
+        Integer.MAX_VALUE,
+        Schedule.week(LocalDate.MAX, LocalDate.MIN));
+    assertEquals(
+        Integer.MIN_VALUE,
+        Schedule.week(LocalDate.MIN, LocalDate.MAX));
+  }
+
+  @Test
+  public void itemValidateEnforcesSupportedYearBoundsForDateAndExcludedDates() {
+    Item minBoundary = item("1-16", 510, 555);
+    minBoundary.date = "1970-01-05";
+    minBoundary.excludedDates.add("2100-12-27");
+    minBoundary.validate();
+
+    String[] rejected = {"+999999999-12-27", "-999999999-01-01", "1969-12-31", "2101-01-01"};
+    for (String badDate : rejected) {
+      Item withBadDate = item("1-16", 510, 555);
+      withBadDate.date = badDate;
+      assertThrows(
+          "Expected IllegalArgumentException for date=" + badDate,
+          IllegalArgumentException.class,
+          withBadDate::validate);
+
+      Item withBadExcluded = item("1-16", 510, 555);
+      withBadExcluded.excludedDates.add(badDate);
+      assertThrows(
+          "Expected IllegalArgumentException for excludedDate=" + badDate,
+          IllegalArgumentException.class,
+          withBadExcluded::validate);
+    }
+  }
 }

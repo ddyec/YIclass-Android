@@ -5,13 +5,22 @@ import java.time.temporal.ChronoUnit;
 import java.util.*;
 
 public final class Schedule {
+  public static final int MIN_SUPPORTED_YEAR = 1970;
+  public static final int MAX_SUPPORTED_YEAR = 2100;
   public static final int[] STARTS = {510, 565, 650, 705, 840, 895, 960, 1015, 1140, 1195};
   public static final int[] ENDS = {555, 610, 695, 750, 885, 940, 1005, 1060, 1185, 1240};
 
   private Schedule() {}
 
+  public static boolean isSupportedYear(int year) {
+    return year >= MIN_SUPPORTED_YEAR && year <= MAX_SUPPORTED_YEAR;
+  }
+
   public static int week(LocalDate date, LocalDate start) {
-    return (int) Math.floorDiv(ChronoUnit.DAYS.between(start, date), 7) + 1;
+    long weeks = Math.floorDiv(ChronoUnit.DAYS.between(start, date), 7) + 1;
+    if (weeks > Integer.MAX_VALUE) return Integer.MAX_VALUE;
+    if (weeks < Integer.MIN_VALUE) return Integer.MIN_VALUE;
+    return (int) weeks;
   }
 
   public static LocalDate parseTermMonday(String raw, int defaultYear) {
@@ -41,7 +50,16 @@ public final class Schedule {
     } else {
       date = LocalDate.parse(s);
     }
-    return date.with(DayOfWeek.MONDAY);
+    if (!isSupportedYear(date.getYear())) {
+      throw new IllegalArgumentException(
+          "首周日期年份需在 " + MIN_SUPPORTED_YEAR + "–" + MAX_SUPPORTED_YEAR + " 年之间");
+    }
+    LocalDate monday = date.with(DayOfWeek.MONDAY);
+    if (!isSupportedYear(monday.getYear())) {
+      throw new IllegalArgumentException(
+          "首周日期年份需在 " + MIN_SUPPORTED_YEAR + "–" + MAX_SUPPORTED_YEAR + " 年之间");
+    }
+    return monday;
   }
 
   public static List<Item> on(Collection<Item> items, LocalDate d, LocalDate start) {
