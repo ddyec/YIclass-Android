@@ -325,8 +325,18 @@ public final class SpreadsheetExtractor {
         if (++entryCount > MAX_ZIP_ENTRIES) {
           return null;
         }
+        long declaredSize = entry.getSize();
+        if (declaredSize >= 0
+            && (declaredSize > MAX_ZIP_ENTRY_BYTES
+                || declaredSize > MAX_TOTAL_UNCOMPRESSED_BYTES - totalBytes)) {
+          return null;
+        }
         String name = entry.getName();
         if (entry.isDirectory() || name == null || name.isEmpty()) {
+          totalBytes = drainBoundedEntry(zis, buffer, totalBytes, null);
+          if (totalBytes < 0) {
+            return null;
+          }
           zis.closeEntry();
           continue;
         }
@@ -337,22 +347,17 @@ public final class SpreadsheetExtractor {
                 || lower.equals("xl/sharedstrings.xml")
                 || (lower.startsWith("xl/worksheets/") && lower.endsWith(".xml"));
         if (!needed) {
-          // Still guard against massive skipped entries? No need to inflate skipped media,
-          // just closeEntry() which skips the compressed stream safely.
+          totalBytes = drainBoundedEntry(zis, buffer, totalBytes, null);
+          if (totalBytes < 0) {
+            return null;
+          }
           zis.closeEntry();
           continue;
         }
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        int n;
-        while ((n = zis.read(buffer)) != -1) {
-          if (out.size() + n > MAX_ZIP_ENTRY_BYTES) {
-            return null;
-          }
-          totalBytes += n;
-          if (totalBytes > MAX_TOTAL_UNCOMPRESSED_BYTES) {
-            return null;
-          }
-          out.write(buffer, 0, n);
+        totalBytes = drainBoundedEntry(zis, buffer, totalBytes, out);
+        if (totalBytes < 0) {
+          return null;
         }
         byte[] content = out.toByteArray();
         entries.put(name, content);
@@ -363,6 +368,27 @@ public final class SpreadsheetExtractor {
       return null;
     }
     return entries;
+  }
+
+  private static long drainBoundedEntry(
+      ZipInputStream zis, byte[] buffer, long totalBytes, ByteArrayOutputStream out)
+      throws IOException {
+    long entryBytes = 0;
+    int n;
+    while ((n = zis.read(buffer)) != -1) {
+      entryBytes += n;
+      if (entryBytes > MAX_ZIP_ENTRY_BYTES) {
+        return -1;
+      }
+      totalBytes += n;
+      if (totalBytes > MAX_TOTAL_UNCOMPRESSED_BYTES) {
+        return -1;
+      }
+      if (out != null) {
+        out.write(buffer, 0, n);
+      }
+    }
+    return totalBytes;
   }
 
   private static List<SheetRef> resolveSheetOrder(Map<String, byte[]> entries) {
