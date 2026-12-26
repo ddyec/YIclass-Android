@@ -26,6 +26,7 @@ import java.util.zip.ZipInputStream;
 import javax.xml.parsers.SAXParser;
 import javax.xml.parsers.SAXParserFactory;
 import org.xml.sax.Attributes;
+import org.xml.sax.SAXException;
 import org.xml.sax.helpers.DefaultHandler;
 
 /**
@@ -38,6 +39,10 @@ public final class SpreadsheetExtractor {
   private static final int MAX_ZIP_ENTRY_BYTES = 8_000_000;
   private static final int MAX_TOTAL_UNCOMPRESSED_BYTES = 16_000_000;
   private static final int MAX_COLUMN_COUNT = 64;
+  private static final int MAX_SHEETS = 32;
+  private static final int MAX_ROWS_PER_SHEET = 15_000;
+  private static final int MAX_CELLS_PER_SHEET = 25_000;
+  private static final int PARSE_CHAR_MARGIN = 4_096;
 
   private static final Pattern NUMERIC_ENTITY_PATTERN =
       Pattern.compile("&#(?:x([0-9a-fA-F]+)|(\\d+));");
@@ -50,6 +55,12 @@ public final class SpreadsheetExtractor {
   private record Row(int rowNumber, List<Cell> cells) {}
 
   private record SheetRef(String name, String path) {}
+
+  private static final class BudgetExceededException extends SAXException {
+    BudgetExceededException() {
+      super("Extraction budget exceeded");
+    }
+  }
 
   /** Decodes UTF-8 (with optional BOM), UTF-16, or GB18030/GBK text. Rejects binary blobs. */
   public static String decodeText(byte[] data) {
@@ -212,42 +223,99 @@ public final class SpreadsheetExtractor {
     return sawLetter ? (index - 1) : -1;
   }
 
-  private static String cleanCellValue(String raw) {
-    if (raw == null || raw.isEmpty()) return "";
-    String normalized = raw.replace("\r\n", "\n").replace('\r', '\n');
-    String[] parts = normalized.split("\n");
+  private static void appendBounded(StringBuilder sb, String text, int maxChars) {
+    int remaining = maxChars - sb.length();
+    if (remaining <= 0 || text == null || text.isEmpty()) return;
+    if (text.length() <= remaining) {
+      sb.append(text);
+    } else {
+      sb.append(text, 0, remaining);
+    }
+  }
+
+  private static String cleanCellValue(String raw, int maxChars) {
+    if (raw == null || raw.isEmpty() || maxChars <= 0) return "";
     StringBuilder sb = new StringBuilder();
-    for (String part : parts) {
-      String trimmed = part.trim();
-      if (trimmed.isEmpty()) continue;
-      if (sb.length() > 0) sb.append(" / ");
-      sb.append(trimmed);
+    int len = raw.length();
+    int lineStart = 0;
+    while (lineStart <= len && sb.length() < maxChars) {
+      int lineEnd = lineStart;
+      while (lineEnd < len) {
+        char c = raw.charAt(lineEnd);
+        if (c == '\n' || c == '\r') break;
+        lineEnd++;
+      }
+      int trimStart = lineStart;
+      int trimEnd = lineEnd;
+      while (trimStart < trimEnd && raw.charAt(trimStart) <= ' ') trimStart++;
+      while (trimEnd > trimStart && raw.charAt(trimEnd - 1) <= ' ') trimEnd--;
+      if (trimStart < trimEnd) {
+        if (sb.length() > 0) {
+          appendBounded(sb, " / ", maxChars);
+          if (sb.length() >= maxChars) break;
+        }
+        int remaining = maxChars - sb.length();
+        int copyLen = Math.min(trimEnd - trimStart, remaining);
+        sb.append(raw, trimStart, trimStart + copyLen);
+      }
+      if (lineEnd >= len) break;
+      if (raw.charAt(lineEnd) == '\r' && lineEnd + 1 < len && raw.charAt(lineEnd + 1) == '\n') {
+        lineStart = lineEnd + 2;
+      } else {
+        lineStart = lineEnd + 1;
+      }
     }
     return sb.toString();
   }
 
-  private static String formatSheet(String name, List<Row> rows) {
-    List<String> lines = new ArrayList<>();
+  private static String formatSheet(String name, List<Row> rows, int maxChars) {
+    if (maxChars <= 0 || rows == null || rows.isEmpty()) return null;
+    StringBuilder out = new StringBuilder();
     boolean hasName = name != null && !name.trim().isEmpty();
-    if (hasName) {
-      lines.add("[工作表: " + name.trim() + "]");
-    }
+    String header = hasName ? "[工作表: " + name.trim() + "]" : null;
+    boolean wroteAnyRow = false;
+
     for (Row row : rows) {
+      if (out.length() >= maxChars) break;
       List<Cell> sorted = new ArrayList<>(row.cells());
       sorted.sort(Comparator.comparingInt(Cell::column));
-      List<String> rendered = new ArrayList<>();
+
+      int prefixOverhead = !wroteAnyRow ? (header != null ? header.length() + 1 : 0) : 1;
+      String rowPrefix = "行" + row.rowNumber() + ": ";
+      boolean wroteCellInRow = false;
+
       for (Cell cell : sorted) {
-        String cleaned = cleanCellValue(cell.value());
-        if (!cleaned.isEmpty()) {
-          rendered.add(columnLabel(cell.column()) + "=" + cleaned);
+        if (out.length() >= maxChars) break;
+        String colLabel = columnLabel(cell.column());
+        int overhead =
+            !wroteCellInRow
+                ? prefixOverhead + rowPrefix.length() + colLabel.length() + 1
+                : 3 + colLabel.length() + 1;
+        int cellMax = Math.max(1, maxChars - out.length() - overhead);
+        String cleaned = cleanCellValue(cell.value(), cellMax);
+        if (cleaned.isEmpty()) continue;
+
+        if (!wroteCellInRow) {
+          if (!wroteAnyRow) {
+            if (header != null) {
+              appendBounded(out, header, maxChars);
+              appendBounded(out, "\n", maxChars);
+            }
+            wroteAnyRow = true;
+          } else {
+            appendBounded(out, "\n", maxChars);
+          }
+          appendBounded(out, rowPrefix, maxChars);
+          wroteCellInRow = true;
+        } else {
+          appendBounded(out, " | ", maxChars);
         }
-      }
-      if (!rendered.isEmpty()) {
-        lines.add("行" + row.rowNumber() + ": " + String.join(" | ", rendered));
+        appendBounded(out, colLabel, maxChars);
+        appendBounded(out, "=", maxChars);
+        appendBounded(out, cleaned, maxChars);
       }
     }
-    if (lines.size() <= (hasName ? 1 : 0)) return null;
-    return String.join("\n", lines);
+    return wroteAnyRow ? out.toString() : null;
   }
 
   private static SAXParser createSecureSaxParser() throws Exception {
@@ -288,18 +356,23 @@ public final class SpreadsheetExtractor {
     List<SheetRef> sheets = resolveSheetOrder(entries);
     if (sheets.isEmpty()) return null;
 
-    List<String> sections = new ArrayList<>();
+    StringBuilder output = new StringBuilder();
     for (SheetRef sheet : sheets) {
+      int separatorLen = output.length() > 0 ? 2 : 0;
+      int remainingBudget = MAX_OUTPUT_CHARACTERS - output.length() - separatorLen;
+      if (remainingBudget <= 0) break;
       byte[] sheetData = getEntry(entries, sheet.path());
       if (sheetData == null) continue;
-      List<Row> rows = parseWorksheet(sheetData, sharedStrings);
-      String formatted = formatSheet(sheet.name(), rows);
+      List<Row> rows = parseWorksheet(sheetData, sharedStrings, remainingBudget);
+      String formatted = formatSheet(sheet.name(), rows, remainingBudget);
       if (formatted != null) {
-        sections.add(formatted);
+        if (output.length() > 0) {
+          output.append("\n\n");
+        }
+        output.append(formatted);
       }
     }
-    if (sections.isEmpty()) return null;
-    return String.join("\n\n", sections);
+    return output.length() == 0 ? null : output.toString();
   }
 
   private static byte[] getEntry(Map<String, byte[]> entries, String name) {
@@ -392,7 +465,9 @@ public final class SpreadsheetExtractor {
       Map<String, String> relMap = parseWorkbookRelationships(relsData);
       List<SheetRef> workbookSheets = parseWorkbookSheets(workbookData);
       List<SheetRef> resolved = new ArrayList<>();
+      Set<String> seenPaths = new HashSet<>();
       for (SheetRef sheet : workbookSheets) {
+        if (resolved.size() >= MAX_SHEETS) break;
         String target = relMap.get(sheet.path());
         if (target == null) continue;
         String normalized;
@@ -403,7 +478,9 @@ public final class SpreadsheetExtractor {
         } else {
           normalized = "xl/" + target;
         }
-        resolved.add(new SheetRef(sheet.name(), normalized));
+        if (seenPaths.add(normalized.toLowerCase(Locale.ROOT))) {
+          resolved.add(new SheetRef(sheet.name(), normalized));
+        }
       }
       if (!resolved.isEmpty()) return resolved;
     }
@@ -421,8 +498,9 @@ public final class SpreadsheetExtractor {
     sheetPaths.sort(
         Comparator.comparingInt(SpreadsheetExtractor::extractLeadingNumber)
             .thenComparing(String::compareToIgnoreCase));
-    List<SheetRef> fallback = new ArrayList<>(sheetPaths.size());
-    for (int i = 0; i < sheetPaths.size(); i++) {
+    int limit = Math.min(sheetPaths.size(), MAX_SHEETS);
+    List<SheetRef> fallback = new ArrayList<>(limit);
+    for (int i = 0; i < limit; i++) {
       fallback.add(new SheetRef("Sheet" + (i + 1), sheetPaths.get(i)));
     }
     return fallback;
@@ -516,8 +594,12 @@ public final class SpreadsheetExtractor {
           new DefaultHandler() {
             @Override
             public void startElement(
-                String uri, String localName, String qName, Attributes attributes) {
+                String uri, String localName, String qName, Attributes attributes)
+                throws SAXException {
               if ("sheet".equals(localName(qName))) {
+                if (sheets.size() >= MAX_SHEETS) {
+                  throw new BudgetExceededException();
+                }
                 String name = attributes.getValue("name");
                 String relId = attributes.getValue("r:id");
                 if (relId == null) relId = attributes.getValue("id");
@@ -527,13 +609,17 @@ public final class SpreadsheetExtractor {
               }
             }
           });
+    } catch (BudgetExceededException ignored) {
     } catch (Exception ignored) {
     }
     return sheets;
   }
 
-  private static List<Row> parseWorksheet(byte[] data, List<String> sharedStrings) {
+  private static List<Row> parseWorksheet(
+      byte[] data, List<String> sharedStrings, int remainingBudget) {
     List<Row> rows = new ArrayList<>();
+    if (remainingBudget <= 0) return rows;
+    final int charCap = remainingBudget + PARSE_CHAR_MARGIN;
     try {
       SAXParser parser = createSecureSaxParser();
       parser.parse(
@@ -547,13 +633,19 @@ public final class SpreadsheetExtractor {
             String cellType = "";
             boolean capturingValue = false;
             final StringBuilder valueBuffer = new StringBuilder();
+            int totalCells = 0;
+            int resolvedChars = 0;
 
             @Override
             public void startElement(
-                String uri, String localName, String qName, Attributes attributes) {
+                String uri, String localName, String qName, Attributes attributes)
+                throws SAXException {
               String local = localName(qName);
               switch (local) {
                 case "row" -> {
+                  if (rows.size() >= MAX_ROWS_PER_SHEET) {
+                    throw new BudgetExceededException();
+                  }
                   String rAttr = attributes.getValue("r");
                   int parsedRow = parseIntOrDefault(rAttr, currentRowNumber + 1);
                   currentRowNumber = parsedRow;
@@ -584,11 +676,15 @@ public final class SpreadsheetExtractor {
 
             @Override
             public void characters(char[] ch, int start, int length) {
-              if (capturingValue) valueBuffer.append(ch, start, length);
+              if (capturingValue && valueBuffer.length() < charCap) {
+                int toAppend = Math.min(length, charCap - valueBuffer.length());
+                valueBuffer.append(ch, start, toAppend);
+              }
             }
 
             @Override
-            public void endElement(String uri, String localName, String qName) {
+            public void endElement(String uri, String localName, String qName)
+                throws SAXException {
               String local = localName(qName);
               switch (local) {
                 case "v", "t" -> capturingValue = false;
@@ -605,20 +701,34 @@ public final class SpreadsheetExtractor {
                   } else {
                     resolved = raw;
                   }
-                  if (!resolved.trim().isEmpty()) {
-                    currentRowCells.add(new Cell(cellColumn, resolved));
-                  }
                   valueBuffer.setLength(0);
+                  if (!resolved.isBlank()) {
+                    currentRowCells.add(new Cell(cellColumn, resolved));
+                    totalCells++;
+                    resolvedChars += Math.min(resolved.length(), charCap);
+                    if (totalCells >= MAX_CELLS_PER_SHEET || resolvedChars >= charCap) {
+                      if (!currentRowCells.isEmpty()) {
+                        rows.add(new Row(currentRowNumber, currentRowCells));
+                        currentRowCells = new ArrayList<>();
+                      }
+                      throw new BudgetExceededException();
+                    }
+                  }
                 }
                 case "row" -> {
                   if (!currentRowCells.isEmpty()) {
                     rows.add(new Row(currentRowNumber, currentRowCells));
+                    currentRowCells = new ArrayList<>();
+                  }
+                  if (rows.size() >= MAX_ROWS_PER_SHEET) {
+                    throw new BudgetExceededException();
                   }
                 }
                 default -> {}
               }
             }
           });
+    } catch (BudgetExceededException ignored) {
     } catch (Exception ignored) {
     }
     return rows;
@@ -627,12 +737,13 @@ public final class SpreadsheetExtractor {
   // MARK: - SpreadsheetML XML (.xls / .xml)
 
   private static String extractSpreadsheetML(byte[] data) {
-    List<String> sections = new ArrayList<>();
+    StringBuilder output = new StringBuilder();
     try {
       SAXParser parser = createSecureSaxParser();
       parser.parse(
           new ByteArrayInputStream(data),
           new DefaultHandler() {
+            int sheetCount = 0;
             String currentSheetName = null;
             List<Row> currentRows = new ArrayList<>();
             int currentRowNumber = 0;
@@ -641,20 +752,56 @@ public final class SpreadsheetExtractor {
             int currentColumn = 0;
             boolean inData = false;
             final StringBuilder buffer = new StringBuilder();
+            int sheetCells = 0;
+            int sheetResolvedChars = 0;
+
+            private int currentSheetBudget() {
+              int separatorLen = output.length() > 0 ? 2 : 0;
+              return MAX_OUTPUT_CHARACTERS - output.length() - separatorLen;
+            }
+
+            private void flushCurrentSheet() {
+              if (!currentRowCells.isEmpty()) {
+                currentRows.add(new Row(currentRowNumber, currentRowCells));
+                currentRowCells = new ArrayList<>();
+              }
+              int sheetBudget = currentSheetBudget();
+              if (sheetBudget > 0 && !currentRows.isEmpty()) {
+                String formatted = formatSheet(currentSheetName, currentRows, sheetBudget);
+                if (formatted != null) {
+                  if (output.length() > 0) {
+                    output.append("\n\n");
+                  }
+                  output.append(formatted);
+                }
+              }
+              currentRows = new ArrayList<>();
+            }
 
             @Override
             public void startElement(
-                String uri, String localName, String qName, Attributes attributes) {
+                String uri, String localName, String qName, Attributes attributes)
+                throws SAXException {
               String local = localName(qName);
               switch (local) {
                 case "Worksheet" -> {
+                  if (sheetCount >= MAX_SHEETS || currentSheetBudget() <= 0) {
+                    throw new BudgetExceededException();
+                  }
+                  sheetCount++;
                   String name = attributes.getValue("ss:Name");
                   if (name == null) name = attributes.getValue("Name");
                   currentSheetName = name;
                   currentRows = new ArrayList<>();
                   currentRowNumber = 0;
+                  sheetCells = 0;
+                  sheetResolvedChars = 0;
                 }
                 case "Row" -> {
+                  if (currentRows.size() >= MAX_ROWS_PER_SHEET) {
+                    flushCurrentSheet();
+                    throw new BudgetExceededException();
+                  }
                   String idxAttr = attributes.getValue("ss:Index");
                   if (idxAttr == null) idxAttr = attributes.getValue("Index");
                   currentRowNumber = parseIntOrDefault(idxAttr, currentRowNumber + 1);
@@ -684,40 +831,54 @@ public final class SpreadsheetExtractor {
 
             @Override
             public void characters(char[] ch, int start, int length) {
-              if (inData) buffer.append(ch, start, length);
+              int charCap = Math.max(0, currentSheetBudget()) + PARSE_CHAR_MARGIN;
+              if (inData && buffer.length() < charCap) {
+                int toAppend = Math.min(length, charCap - buffer.length());
+                buffer.append(ch, start, toAppend);
+              }
             }
 
             @Override
-            public void endElement(String uri, String localName, String qName) {
+            public void endElement(String uri, String localName, String qName)
+                throws SAXException {
               String local = localName(qName);
               switch (local) {
                 case "Data" -> {
                   inData = false;
                   String val = buffer.toString();
-                  if (!val.trim().isEmpty()) {
+                  buffer.setLength(0);
+                  if (!val.isBlank()) {
                     currentRowCells.add(new Cell(currentColumn, val));
+                    sheetCells++;
+                    int charCap = Math.max(0, currentSheetBudget()) + PARSE_CHAR_MARGIN;
+                    sheetResolvedChars += Math.min(val.length(), charCap);
+                    if (sheetCells >= MAX_CELLS_PER_SHEET || sheetResolvedChars >= charCap) {
+                      flushCurrentSheet();
+                      throw new BudgetExceededException();
+                    }
                   }
                 }
                 case "Row" -> {
                   if (!currentRowCells.isEmpty()) {
                     currentRows.add(new Row(currentRowNumber, currentRowCells));
+                    currentRowCells = new ArrayList<>();
                   }
                 }
                 case "Worksheet" -> {
-                  if (!currentRows.isEmpty()) {
-                    String formatted = formatSheet(currentSheetName, currentRows);
-                    if (formatted != null) sections.add(formatted);
+                  flushCurrentSheet();
+                  if (currentSheetBudget() <= 0) {
+                    throw new BudgetExceededException();
                   }
                 }
                 default -> {}
               }
             }
           });
+    } catch (BudgetExceededException ignored) {
     } catch (Exception e) {
       return null;
     }
-    if (sections.isEmpty()) return null;
-    return String.join("\n\n", sections);
+    return output.length() == 0 ? null : output.toString();
   }
 
   // MARK: - HTML Tables (portal-exported .xls / .html)
@@ -845,7 +1006,6 @@ public final class SpreadsheetExtractor {
 
       pos = gt + 1;
     }
-
     if (inRow && output.length() < MAX_OUTPUT_CHARACTERS) {
       if (inCell) {
         appendHtmlCell(html, cellStart, len, colIdx, renderedCells);
@@ -861,7 +1021,7 @@ public final class SpreadsheetExtractor {
     if (start >= end) return 0;
     String raw = stripHtmlTags(html.substring(start, end));
     String decoded = decodeHtmlEntities(raw);
-    String cleaned = cleanCellValue(decoded);
+    String cleaned = cleanCellValue(decoded, MAX_OUTPUT_CHARACTERS);
     if (cleaned.isEmpty()) return 0;
     String entry = columnLabel(colIdx) + "=" + cleaned;
     renderedCells.add(entry);
@@ -986,6 +1146,9 @@ public final class SpreadsheetExtractor {
     StringBuilder currentField = new StringBuilder();
     boolean inQuotes = false;
     int rowNumber = 1;
+    int totalCells = 0;
+    int totalChars = 0;
+    int charCap = MAX_OUTPUT_CHARACTERS + PARSE_CHAR_MARGIN;
 
     int len = text.length();
     for (int i = 0; i < len; i++) {
@@ -993,13 +1156,13 @@ public final class SpreadsheetExtractor {
       if (inQuotes) {
         if (ch == '"') {
           if (i + 1 < len && text.charAt(i + 1) == '"') {
-            currentField.append('"');
+            if (currentField.length() < charCap) currentField.append('"');
             i++;
           } else {
             inQuotes = false;
           }
         } else {
-          currentField.append(ch);
+          if (currentField.length() < charCap) currentField.append(ch);
         }
       } else {
         if (ch == '"' && currentField.length() == 0) {
@@ -1016,22 +1179,35 @@ public final class SpreadsheetExtractor {
           List<Cell> indexed = indexRow(currentRow);
           if (!indexed.isEmpty()) {
             rows.add(new Row(rowNumber, indexed));
+            totalCells += indexed.size();
+            for (Cell cell : indexed) {
+              totalChars += Math.min(cell.value().length(), charCap);
+            }
+            if (rows.size() >= MAX_ROWS_PER_SHEET
+                || totalCells >= MAX_CELLS_PER_SHEET
+                || totalChars >= charCap) {
+              currentRow = new ArrayList<>();
+              break;
+            }
           }
           rowNumber++;
           currentRow = new ArrayList<>();
         } else {
-          currentField.append(ch);
+          if (currentField.length() < charCap) currentField.append(ch);
         }
       }
     }
-    if (currentField.length() > 0 || !currentRow.isEmpty()) {
+    if ((currentField.length() > 0 || !currentRow.isEmpty())
+        && rows.size() < MAX_ROWS_PER_SHEET
+        && totalCells < MAX_CELLS_PER_SHEET
+        && totalChars < charCap) {
       currentRow.add(currentField.toString());
       List<Cell> indexed = indexRow(currentRow);
       if (!indexed.isEmpty()) {
         rows.add(new Row(rowNumber, indexed));
       }
     }
-    return formatSheet(null, rows);
+    return formatSheet(null, rows, MAX_OUTPUT_CHARACTERS);
   }
 
   private static List<Cell> indexRow(List<String> fields) {
