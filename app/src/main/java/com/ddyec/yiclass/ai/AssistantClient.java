@@ -14,6 +14,7 @@ import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -120,7 +121,8 @@ public final class AssistantClient {
       List<ChatFile> files,
       List<ChatImage> fallbackImages,
       boolean autoDeliverToAi,
-      String fallbackReason) {
+      String fallbackReason,
+      Supplier<List<ChatImage>> fallbackImagesSupplier) {
     public Attachment {
       images = images == null ? List.of() : List.copyOf(images);
       files = files == null ? List.of() : List.copyOf(files);
@@ -128,7 +130,40 @@ public final class AssistantClient {
     }
 
     public Attachment(String name, String mimeType, String base64Image, String extractedText) {
-      this(name, mimeType, base64Image, extractedText, List.of(), List.of(), List.of(), false, null);
+      this(
+          name,
+          mimeType,
+          base64Image,
+          extractedText,
+          List.of(),
+          List.of(),
+          List.of(),
+          false,
+          null,
+          null);
+    }
+
+    public Attachment(
+        String name,
+        String mimeType,
+        String base64Image,
+        String extractedText,
+        List<ChatImage> images,
+        List<ChatFile> files,
+        List<ChatImage> fallbackImages,
+        boolean autoDeliverToAi,
+        String fallbackReason) {
+      this(
+          name,
+          mimeType,
+          base64Image,
+          extractedText,
+          images,
+          files,
+          fallbackImages,
+          autoDeliverToAi,
+          fallbackReason,
+          null);
     }
 
     public List<ChatImage> effectiveImages() {
@@ -148,7 +183,14 @@ public final class AssistantClient {
     }
 
     public boolean hasFallbackImages() {
-      return !fallbackImages.isEmpty();
+      return !fallbackImages.isEmpty() || fallbackImagesSupplier != null;
+    }
+
+    public List<ChatImage> resolveFallbackImages() {
+      if (!fallbackImages.isEmpty()) return fallbackImages;
+      if (fallbackImagesSupplier == null) return List.of();
+      List<ChatImage> supplied = fallbackImagesSupplier.get();
+      return supplied == null ? List.of() : List.copyOf(supplied);
     }
 
     public Attachment withFallbackImagesApplied() {
@@ -157,11 +199,12 @@ public final class AssistantClient {
           "image/jpeg",
           null,
           extractedText,
-          fallbackImages,
+          resolveFallbackImages(),
           List.of(),
           List.of(),
           autoDeliverToAi,
-          fallbackReason);
+          fallbackReason,
+          null);
     }
   }
 
@@ -229,8 +272,7 @@ public final class AssistantClient {
     List<ChatImage> deliveredImages =
         attachment == null ? List.of() : attachment.effectiveImages();
     List<ChatFile> deliveredFiles = attachment == null ? List.of() : attachment.files();
-    List<ChatImage> fallbackImages =
-        attachment == null ? List.of() : attachment.fallbackImages();
+    boolean hasFallbackImages = attachment != null && attachment.hasFallbackImages();
     validateAttachmentPayloadSize(deliveredImages, deliveredFiles);
 
     String userPromptText =
@@ -247,10 +289,15 @@ public final class AssistantClient {
       rawContent = requestCompletion(url, key, body, hasImages, hasFiles);
     } catch (HttpStatusException httpErr) {
       if (hasFiles
-          && !fallbackImages.isEmpty()
+          && hasFallbackImages
           && (httpErr.statusCode == 400 || httpErr.statusCode == 422)) {
         // Remote provider does not accept OpenAI `file` parts; retry once with rendered page images.
         checkCancelled();
+        List<ChatImage> fallbackImages = attachment.resolveFallbackImages();
+        checkCancelled();
+        if (fallbackImages.isEmpty()) {
+          throw httpErr;
+        }
         validateAttachmentPayloadSize(fallbackImages, List.of());
         String fallbackPromptText =
             buildUserPromptText(

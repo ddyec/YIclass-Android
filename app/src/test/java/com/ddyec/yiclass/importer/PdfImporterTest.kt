@@ -723,4 +723,138 @@ class PdfImporterTest {
             pageText.length <= 18_000
         )
     }
+
+    @Test
+    fun extractFromBytesMatchesSeparateReadAndExtractTextInSingleLoadOnTimetablePdf() {
+        val pdfFile = createTimetableGlyphPdf()
+        val bytes = pdfFile.readBytes()
+        val importer = PdfImporter()
+
+        PdfImporter.resetDocumentLoadCountForTest()
+        val singlePass = importer.extractFromBytes(context, bytes, 12_000)
+        assertEquals("Single-pass extraction must call PDDocument.load once", 1, PdfImporter.getDocumentLoadCountForTest())
+        assertTrue("Expected valid timetable items", singlePass.parsedResult() != null && singlePass.parsedResult().items().isNotEmpty())
+        assertFalse(singlePass.glyphLimitReached())
+
+        val baselineResult = importer.readBytes(context, bytes)
+        val baselineText = importer.extractTextFromBytes(context, bytes, 12_000)
+
+        assertItemsEqual(baselineResult.items(), singlePass.parsedResult().items())
+        assertEquals(baselineResult.warnings(), singlePass.parsedResult().warnings())
+        assertEquals(baselineText, singlePass.fallbackText())
+    }
+
+    @Test
+    fun extractFromBytesMatchesFallbackTextAndContinuesGlyphCollectionAfterCharLimit() {
+        val timetableBytes = createTimetableGlyphPdf().readBytes()
+        val importer = PdfImporter()
+
+        PdfImporter.resetDocumentLoadCountForTest()
+        val tinyFallback = importer.extractFromBytes(context, timetableBytes, 24)
+        assertEquals(1, PdfImporter.getDocumentLoadCountForTest())
+        assertTrue(
+            "Timetable parsing must still succeed when maxFallbackChars is smaller than document text",
+            tinyFallback.parsedResult() != null && tinyFallback.parsedResult().items().size >= 2
+        )
+        assertEquals(importer.extractTextFromBytes(context, timetableBytes, 24), tinyFallback.fallbackText())
+
+        val multiPageNonTimetable = createMultiPageTextPdf(
+            listOf(
+                listOf("   ", "Notice Page 1", "Line A 1234567890"),
+                listOf("Notice Page 2", "Line B 0987654321", "   ")
+            )
+        ).readBytes()
+
+        PdfImporter.resetDocumentLoadCountForTest()
+        val fallbackOnly = importer.extractFromBytes(context, multiPageNonTimetable, 12_000)
+        assertEquals(1, PdfImporter.getDocumentLoadCountForTest())
+        assertEquals(null, fallbackOnly.parsedResult())
+        assertFalse(fallbackOnly.glyphLimitReached())
+        assertTrue(fallbackOnly.parseFailureReason().orEmpty().isNotEmpty())
+        assertEquals(importer.extractTextFromBytes(context, multiPageNonTimetable, 12_000), fallbackOnly.fallbackText())
+    }
+
+    @Test
+    fun extractFromBytesEnforcesWeightedGlyphBudgetInSingleLoad() {
+        val amplifiedBytes = buildAmplifiedPdf(charsPerGlyph = 200, glyphRepeats = 2000).readBytes()
+        val importer = PdfImporter()
+
+        PdfImporter.resetDocumentLoadCountForTest()
+        val result = importer.extractFromBytes(context, amplifiedBytes, 12_000)
+        assertEquals(1, PdfImporter.getDocumentLoadCountForTest())
+        assertEquals(null, result.parsedResult())
+        assertTrue(result.glyphLimitReached())
+        assertEquals("PDF 文字过多", result.parseFailureReason())
+        assertTrue(result.fallbackText().isNotEmpty())
+        assertTrue(result.fallbackText().length <= 12_000)
+    }
+
+    private fun currentThreadAllocatedBytes(): Long {
+        return try {
+            val mgmtFactory = Class.forName("java.lang.management.ManagementFactory")
+            val threadBean = mgmtFactory.getMethod("getThreadMXBean").invoke(null)
+            val sunThreadMxBean = Class.forName("com.sun.management.ThreadMXBean")
+            val method = sunThreadMxBean.getMethod("getThreadAllocatedBytes", Long::class.javaPrimitiveType)
+            (method.invoke(threadBean, Thread.currentThread().id) as? Long) ?: -1L
+        } catch (_: Throwable) {
+            -1L
+        }
+    }
+
+    @Test
+    fun extractFromBytesMultiPageBenchmarkBeatsBaselineMultiPass() {
+        val pages = (1..25).map { pageNum ->
+            (1..25).map { lineNum ->
+                "Timetable Fallback Benchmark Page $pageNum Line $lineNum - Building Room ${100 + lineNum}"
+            }
+        }
+        val bytes = createMultiPageTextPdf(pages).readBytes()
+        val importer = PdfImporter()
+
+        // Warm up JIT and PDFBox caches once.
+        importer.extractFromBytes(context, bytes, 12_000)
+
+        PdfImporter.resetDocumentLoadCountForTest()
+        val baselineAllocBefore = currentThreadAllocatedBytes()
+        val baselineStartNs = System.nanoTime()
+        runCatching { importer.readBytes(context, bytes) }
+        val baselineText = importer.extractTextFromBytes(context, bytes, 12_000)
+        val baselineMs = (System.nanoTime() - baselineStartNs) / 1_000_000.0
+        val baselineAllocAfter = currentThreadAllocatedBytes()
+        val baselineLoads = PdfImporter.getDocumentLoadCountForTest()
+
+        PdfImporter.resetDocumentLoadCountForTest()
+        val singleAllocBefore = currentThreadAllocatedBytes()
+        val singleStartNs = System.nanoTime()
+        val singlePass = importer.extractFromBytes(context, bytes, 12_000)
+        val singleMs = (System.nanoTime() - singleStartNs) / 1_000_000.0
+        val singleAllocAfter = currentThreadAllocatedBytes()
+        val singleLoads = PdfImporter.getDocumentLoadCountForTest()
+
+        val baselineAllocDelta = if (baselineAllocBefore >= 0 && baselineAllocAfter >= 0) baselineAllocAfter - baselineAllocBefore else -1L
+        val singleAllocDelta = if (singleAllocBefore >= 0 && singleAllocAfter >= 0) singleAllocAfter - singleAllocBefore else -1L
+
+        println(
+            String.format(
+                "25-page PDF fallback benchmark: baseline_multi_pass=%.2f ms (loads=%d, alloc=%d B), single_pass=%.2f ms (loads=%d, alloc=%d B), speedup=%.2fx",
+                baselineMs,
+                baselineLoads,
+                baselineAllocDelta,
+                singleMs,
+                singleLoads,
+                singleAllocDelta,
+                if (singleMs > 0.0) baselineMs / singleMs else 0.0
+            )
+        )
+
+        assertEquals(baselineText, singlePass.fallbackText())
+        assertEquals("Baseline multi-pass should call PDDocument.load twice", 2, baselineLoads)
+        assertEquals("Single-pass should call PDDocument.load once", 1, singleLoads)
+        if (baselineAllocDelta > 0 && singleAllocDelta > 0) {
+            assertTrue(
+                "Expected single-pass allocation ($singleAllocDelta B) < baseline ($baselineAllocDelta B)",
+                singleAllocDelta < baselineAllocDelta
+            )
+        }
+    }
 }

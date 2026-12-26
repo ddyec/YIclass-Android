@@ -17,6 +17,7 @@ import com.tom_roush.pdfbox.text.*;
 import java.io.*;
 import java.util.*;
 import java.util.concurrent.CancellationException;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 
 public final class PdfImporter {
@@ -26,7 +27,32 @@ public final class PdfImporter {
   private static final int MAX_DIRECT_PDF_IMAGE_TOTAL_BYTES = 18_000_000;
   private static final Object PDFBOX_LOCK = new Object();
   private static volatile boolean pdfBoxInitialized = false;
+  private static final AtomicInteger DOCUMENT_LOAD_COUNT = new AtomicInteger(0);
   private int lastStructuredPageScanCount = 0;
+
+  public record ExtractionResult(
+      PdfTableParser.Result parsedResult,
+      String fallbackText,
+      String parseFailureReason,
+      boolean glyphLimitReached) {}
+
+  public static int getDocumentLoadCountForTest() {
+    return DOCUMENT_LOAD_COUNT.get();
+  }
+
+  public static void resetDocumentLoadCountForTest() {
+    DOCUMENT_LOAD_COUNT.set(0);
+  }
+
+  private static PDDocument loadDocument(byte[] data) throws IOException {
+    DOCUMENT_LOAD_COUNT.incrementAndGet();
+    return PDDocument.load(data);
+  }
+
+  private static PDDocument loadDocument(File file) throws IOException {
+    DOCUMENT_LOAD_COUNT.incrementAndGet();
+    return PDDocument.load(file);
+  }
 
   private static void ensurePdfBoxInitialized(Context context) {
     if (pdfBoxInitialized) return;
@@ -59,12 +85,44 @@ public final class PdfImporter {
     return readBytes(context, data);
   }
 
+  public ExtractionResult extractFromBytes(Context context, byte[] data, int maxFallbackChars)
+      throws IOException {
+    if (data == null || data.length == 0) throw new IOException("无法打开文件");
+    if (data.length > 20 * 1024 * 1024) throw new IOException("PDF 超过20MB，请精简后重试");
+    List<PdfTableParser.Glyph> glyphs = new ArrayList<>();
+    BoundedTrimWriter writer =
+        maxFallbackChars > 0 ? new BoundedTrimWriter(maxFallbackChars, false) : null;
+    Writer outputWriter = writer != null ? writer : NOOP_WRITER;
+    boolean glyphLimitReached;
+    ensurePdfBoxInitialized(context);
+    try (PDDocument document = loadDocument(data)) {
+      if (document.getNumberOfPages() > 40) throw new IOException("最多支持40页 PDF");
+      SinglePassPdfTextStripper stripper = new SinglePassPdfTextStripper(glyphs, writer);
+      try {
+        stripper.writeText(document, outputWriter);
+      } catch (ExtractionLimitReachedException ignored) {
+        // Early stop triggered once MAX_EXTRACT_GLYPHS was exceeded.
+      }
+      glyphLimitReached = stripper.isGlyphLimitReached();
+    }
+    String fallbackText = writer != null ? writer.getTrimmedText() : "";
+    if (glyphLimitReached) {
+      return new ExtractionResult(null, fallbackText, "PDF 文字过多", true);
+    }
+    try {
+      PdfTableParser.Result parsed = new PdfTableParser().parse(glyphs);
+      return new ExtractionResult(parsed, fallbackText, null, false);
+    } catch (IllegalArgumentException parseError) {
+      return new ExtractionResult(null, fallbackText, parseError.getMessage(), false);
+    }
+  }
+
   public PdfTableParser.Result readBytes(Context context, byte[] data) throws IOException {
     if (data == null || data.length == 0) throw new IOException("无法打开文件");
     if (data.length > 20 * 1024 * 1024) throw new IOException("PDF 超过20MB，请精简后重试");
     List<PdfTableParser.Glyph> glyphs = new ArrayList<>();
     ensurePdfBoxInitialized(context);
-    try (PDDocument document = PDDocument.load(data)) {
+    try (PDDocument document = loadDocument(data)) {
       if (document.getNumberOfPages() > 40) throw new IOException("最多支持40页 PDF");
       new PDFTextStripper() {
         private long weightedGlyphCount;
@@ -93,7 +151,7 @@ public final class PdfImporter {
         (int) Math.min(MAX_EXTRACT_GLYPHS, Math.max((long) maxChars * 4L, MIN_EXTRACT_GLYPHS));
     BoundedTrimWriter writer = new BoundedTrimWriter(maxChars);
     ensurePdfBoxInitialized(context);
-    try (PDDocument document = PDDocument.load(data)) {
+    try (PDDocument document = loadDocument(data)) {
       if (document.getNumberOfPages() > 40) throw new IOException("最多支持40页 PDF");
       BoundedPdfTextStripper stripper = new BoundedPdfTextStripper(maxGlyphs, writer);
       try {
@@ -203,7 +261,7 @@ public final class PdfImporter {
         (int) Math.min(MAX_EXTRACT_GLYPHS, Math.max((long) maxChars * 4L, MIN_EXTRACT_GLYPHS));
     BoundedTrimWriter writer = new BoundedTrimWriter(maxChars);
     ensurePdfBoxInitialized(context);
-    try (PDDocument document = PDDocument.load(data)) {
+    try (PDDocument document = loadDocument(data)) {
       if (document.getNumberOfPages() > 40) throw new IOException("最多支持40页 PDF");
       BoundedPdfTextStripper stripper = new BoundedPdfTextStripper(maxGlyphs, writer);
       try {
@@ -240,7 +298,7 @@ public final class PdfImporter {
     List<String> pageTexts = new ArrayList<>();
     GlyphCollector glyphCollector = new GlyphCollector(MAX_EXTRACT_GLYPHS);
     int[] pageScans = new int[] {0};
-    try (PDDocument document = PDDocument.load(pdfFile)) {
+    try (PDDocument document = loadDocument(pdfFile)) {
       if (cancelCheck.getAsBoolean()) {
         throw new CancellationException("PDF extraction cancelled");
       }
@@ -319,17 +377,24 @@ public final class PdfImporter {
 
   private static final class BoundedTrimWriter extends Writer {
     private final int maxChars;
+    private final boolean throwOnLimit;
     private final StringBuilder buffer;
     private boolean started;
     private boolean limitReached;
 
     BoundedTrimWriter(int maxChars) {
+      this(maxChars, true);
+    }
+
+    BoundedTrimWriter(int maxChars, boolean throwOnLimit) {
       this.maxChars = maxChars;
+      this.throwOnLimit = throwOnLimit;
       this.buffer = new StringBuilder(Math.min(maxChars, 4096));
     }
 
     @Override
     public void write(char[] cbuf, int off, int len) {
+      if (limitReached) return;
       for (int i = off, end = off + len; i < end; i++) {
         char c = cbuf[i];
         if (!started) {
@@ -338,7 +403,10 @@ public final class PdfImporter {
         }
         if (buffer.length() >= maxChars) {
           limitReached = true;
-          throw new ExtractionLimitReachedException();
+          if (throwOnLimit) {
+            throw new ExtractionLimitReachedException();
+          }
+          return;
         }
         buffer.append(c);
       }
@@ -470,6 +538,56 @@ public final class PdfImporter {
         super.processPage(page);
       } catch (ExtractionLimitReachedException e) {
         if (glyphLimitReached && !writer.isLimitReached()) {
+          try {
+            writePage();
+          } catch (ExtractionLimitReachedException ignored) {
+            // Bounded writer reached maxChars while flushing collected glyphs.
+          }
+        }
+        throw e;
+      }
+    }
+
+    boolean isGlyphLimitReached() {
+      return glyphLimitReached;
+    }
+  }
+
+  private static final class SinglePassPdfTextStripper extends PDFTextStripper {
+    private final List<PdfTableParser.Glyph> glyphs;
+    private final BoundedTrimWriter writer;
+    private long weightedGlyphCount;
+    private boolean glyphLimitReached;
+
+    SinglePassPdfTextStripper(List<PdfTableParser.Glyph> glyphs, BoundedTrimWriter writer)
+        throws IOException {
+      this.glyphs = glyphs;
+      this.writer = writer;
+    }
+
+    @Override
+    protected void processTextPosition(TextPosition text) {
+      String unicode = text.getUnicode();
+      weightedGlyphCount += glyphWeight(unicode);
+      if (weightedGlyphCount > MAX_EXTRACT_GLYPHS) {
+        glyphLimitReached = true;
+        glyphs.clear();
+        throw new ExtractionLimitReachedException();
+      }
+      glyphs.add(
+          new PdfTableParser.Glyph(
+              getCurrentPageNo(), text.getXDirAdj(), text.getYDirAdj(), unicode));
+      if (writer != null && !writer.isLimitReached()) {
+        super.processTextPosition(text);
+      }
+    }
+
+    @Override
+    public void processPage(PDPage page) throws IOException {
+      try {
+        super.processPage(page);
+      } catch (ExtractionLimitReachedException e) {
+        if (glyphLimitReached && writer != null && !writer.isLimitReached()) {
           try {
             writePage();
           } catch (ExtractionLimitReachedException ignored) {
