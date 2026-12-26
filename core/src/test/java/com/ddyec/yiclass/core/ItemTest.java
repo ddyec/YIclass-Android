@@ -276,10 +276,10 @@ public class ItemTest {
   @Test
   public void validateIsoDatesHandlesLeapYearsAndRejectsInvalidCalendarDates() {
     String[] validDates = {
-      "0000-02-29",
+      "1970-01-01",
+      "1972-02-29",
       "2000-02-29",
       "2024-02-29",
-      "2400-02-29",
       "2026-01-01",
       "2026-01-31",
       "2026-02-28",
@@ -293,7 +293,8 @@ public class ItemTest {
       "2026-10-31",
       "2026-11-30",
       "2026-12-31",
-      "9999-12-31"
+      "2096-02-29",
+      "2100-12-31"
     };
     for (String d : validDates) {
       assertTrue("Expected fast-path valid ISO date: " + d, Item.isFastValidIsoDate(d));
@@ -307,6 +308,42 @@ public class ItemTest {
       byExcluded.excludedDates = new HashSet<>(Set.of(d));
       byExcluded.validate();
     }
+
+    String[] outOfRangeDates = {
+      "0000-02-29",
+      "1969-12-31",
+      "2101-01-01",
+      "2400-02-29",
+      "9999-12-31",
+      "+82316574-01-24",
+      "+999999999-01-01",
+      "-999999999-01-01"
+    };
+    for (String d : outOfRangeDates) {
+      assertFalse(
+          "Expected fast-path to reject out-of-range ISO date: " + d,
+          Item.isFastValidIsoDate(d));
+
+      Item byDate = validCleanItem();
+      byDate.date = d;
+      assertThrows(
+          "Expected IllegalArgumentException for out-of-range date=" + d,
+          IllegalArgumentException.class,
+          byDate::validate);
+
+      Item byExcluded = validCleanItem();
+      byExcluded.excludedDates = new HashSet<>(Set.of(d));
+      assertThrows(
+          "Expected IllegalArgumentException for out-of-range excludedDate=" + d,
+          IllegalArgumentException.class,
+          byExcluded::validate);
+    }
+
+    // Empty date on recurring course and empty excludedDates remain valid
+    Item recurring = validCleanItem();
+    recurring.date = "";
+    recurring.excludedDates = new HashSet<>();
+    recurring.validate();
 
     String[] invalidDates = {
       "1900-02-29",

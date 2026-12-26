@@ -11,6 +11,8 @@ public final class Item {
   public static final int MAX_NOTES_LENGTH = 2000;
   public static final int MAX_WEEKS_LENGTH = 128;
   public static final int MAX_EXCLUDED_DATES = 200;
+  public static final int MIN_SUPPORTED_YEAR = 1970;
+  public static final int MAX_SUPPORTED_YEAR = 2100;
 
   public String id;
   public String title = "", location = "", teacher = "", notes = "";
@@ -142,9 +144,17 @@ public final class Item {
     }
   }
 
+  public static boolean isSupportedYear(int year) {
+    return year >= MIN_SUPPORTED_YEAR && year <= MAX_SUPPORTED_YEAR;
+  }
+
   private static void validateIsoDate(String value) {
     if (!isFastValidIsoDate(value)) {
-      LocalDate.parse(value);
+      LocalDate parsed = LocalDate.parse(value);
+      if (!isSupportedYear(parsed.getYear())) {
+        throw new IllegalArgumentException(
+            "日期年份必须在" + MIN_SUPPORTED_YEAR + "–" + MAX_SUPPORTED_YEAR + "年内");
+      }
     }
   }
 
@@ -174,6 +184,10 @@ public final class Item {
         || d1 > 9) {
       return false;
     }
+    int year = y0 * 1000 + y1 * 100 + y2 * 10 + y3;
+    if (!isSupportedYear(year)) {
+      return false;
+    }
     int month = m0 * 10 + m1;
     int dayOfMonth = d0 * 10 + d1;
     if (month < 1 || month > 12 || dayOfMonth < 1) {
@@ -183,7 +197,6 @@ public final class Item {
       return true;
     }
     if (month == 2) {
-      int year = y0 * 1000 + y1 * 100 + y2 * 10 + y3;
       return dayOfMonth == 29 && (year & 3) == 0 && (year % 100 != 0 || year % 400 == 0);
     }
     if (month == 4 || month == 6 || month == 9 || month == 11) {

@@ -808,6 +808,8 @@ fun CourseEditorSheetContent(
                 parsedDate = runCatching { LocalDate.parse(trimmedDate) }.getOrNull()
                 if (parsedDate == null) {
                     nextDateErr = "日期格式无效，请输入 YYYY-MM-DD"
+                } else if (!Item.isSupportedYear(parsedDate.year)) {
+                    nextDateErr = "日期年份需在 ${Item.MIN_SUPPORTED_YEAR}–${Item.MAX_SUPPORTED_YEAR} 年内"
                 }
             }
 
@@ -907,9 +909,7 @@ fun CourseEditorSheetContent(
     }
 
     if (showDatePicker) {
-        val initialMillis = runCatching { LocalDate.parse(dateStr.trim()) }
-            .getOrDefault(selectedDate)
-            .atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+        val initialMillis = resolveDatePickerInitialMillis(dateStr, selectedDate)
         val dpState = rememberDatePickerState(initialSelectedDateMillis = initialMillis)
         DatePickerDialog(
             onDismissRequest = { showDatePicker = false },
@@ -1143,7 +1143,7 @@ fun TermPickerSheetContent(
     TextButton(onClick = onCancel, modifier = Modifier.fillMaxWidth()) { Text("取消") }
 
     if (showCalendar) {
-        val initMs = (aligned ?: currentTerm).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+        val initMs = resolveDatePickerInitialMillis(aligned?.toString().orEmpty(), currentTerm)
         val state = rememberDatePickerState(initialSelectedDateMillis = initMs)
         DatePickerDialog(
             onDismissRequest = { showCalendar = false },
@@ -2134,3 +2134,18 @@ fun PdfReaderSheetContent(uri: Uri, onClose: () -> Unit, onError: (String) -> Un
     Spacer(Modifier.height(12.dp))
     Button(onClick = onClose, shape = CircleShape, modifier = Modifier.fillMaxWidth()) { Text("关闭") }
 }
+
+internal fun resolveDatePickerInitialMillis(rawDate: String, fallback: LocalDate): Long {
+    val parsedMillis = runCatching {
+        val parsed = LocalDate.parse(rawDate.trim())
+        if (!Item.isSupportedYear(parsed.year)) return@runCatching null
+        parsed.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+    }.getOrNull()
+    if (parsedMillis != null) return parsedMillis
+    return runCatching {
+        fallback.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+    }.getOrElse {
+        LocalDate.now().atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+    }
+}
+
