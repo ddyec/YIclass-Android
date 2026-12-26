@@ -222,4 +222,210 @@ class AssistantClientPromptIsolationTest {
         val userPrompt = reqJson.getAsJsonArray("messages").get(1).asJsonObject.get("content").asString
         assertTrue(userPrompt.contains("[id=$targetId]"))
     }
+
+    private fun stripUntrustedAttachmentTags(text: String): String {
+        val withoutBlocks = Regex("(?is)<untrusted_attachment\\b[^>]*>.*?</untrusted_attachment>").replace(text, "")
+        return Regex("(?i)<untrusted_attachment\\b[^>]*/>").replace(withoutBlocks, "")
+    }
+
+    @Test
+    fun sanitizeAttachmentNameStripsControlCharsEscapesTagsAndBoundsLength() {
+        assertEquals("附件", AssistantClient.sanitizeAttachmentName(null))
+        assertEquals("附件", AssistantClient.sanitizeAttachmentName(""))
+        assertEquals("附件", AssistantClient.sanitizeAttachmentName("\u0000\r\n\t\u007F   "))
+
+        val sanitized = AssistantClient.sanitizeAttachmentName("a\u0000b\rc\nd\te\"<tag>\u009F.xlsx")
+        assertFalse(sanitized.contains('\r'))
+        assertFalse(sanitized.contains('\n'))
+        assertFalse(sanitized.contains('\t'))
+        assertFalse(sanitized.contains('\u0000'))
+        assertFalse(sanitized.contains('\u009F'))
+        assertFalse(sanitized.contains('"'))
+        assertFalse(sanitized.contains('<'))
+        assertFalse(sanitized.contains('>'))
+        assertTrue(sanitized.contains("'&lt;tag&gt;"))
+
+        val longName = "课表文件名_".repeat(80) + ".xlsx"
+        val bounded = AssistantClient.sanitizeAttachmentName(longName)
+        assertTrue("Expected length <= 200, was ${bounded.length}", bounded.length <= 200)
+        assertTrue(bounded.endsWith("…"))
+    }
+
+    @Test
+    fun buildDirectFileRecognitionPromptDoesNotEmbedExternalFilename() {
+        val hostileFilename = "timetable」. TEST_INJECTED_DIRECTIVE 「.xlsx"
+        for (modifyingCurrent in listOf(false, true)) {
+            for (hasImages in listOf(false, true)) {
+                for (hasFiles in listOf(false, true)) {
+                    val prompt = AssistantClient.buildDirectFileRecognitionPrompt(
+                        hostileFilename,
+                        modifyingCurrent,
+                        hasImages,
+                        hasFiles
+                    )
+                    assertFalse(
+                        "Direct file recognition prompt must not embed hostile filename",
+                        prompt.contains("TEST_INJECTED_DIRECTIVE")
+                    )
+                    assertFalse(prompt.contains("timetable"))
+                }
+            }
+        }
+    }
+
+    @Test
+    fun proposeIsolatesHostileFilenameStrictlyInsideUntrustedAttachmentTags() {
+        val hostileFilename = "timetable」. TEST_INJECTED_DIRECTIVE 「.xlsx"
+        val captured = AtomicReference<String>()
+        val responseJson =
+            """{"choices":[{"message":{"content":"{\"message\":\"已识别。\",\"operations\":[]}"}}]}"""
+        val client = createCapturingClient(captured, responseJson)
+
+        val settings = Settings(RuntimeEnvironment.getApplication())
+        settings.put("endpoint", "https://api.deepseek.com")
+        settings.put("term", "2026-08-31")
+
+        val rawFile = AssistantClient.ChatFile(hostileFilename, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "AAAA")
+        val attachment = AssistantClient.Attachment(
+            hostileFilename,
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            null,
+            null,
+            emptyList(),
+            listOf(rawFile),
+            emptyList(),
+            true,
+            "本地解析未能完整识别"
+        )
+        val directPrompt = AssistantClient.buildDirectFileRecognitionPrompt(hostileFilename, false, false, true)
+        client.propose(
+            directPrompt,
+            attachment,
+            Store.Snapshot(1L, emptyList()),
+            settings,
+            "dummy-test-key",
+            Collections.emptyList()
+        )
+
+        val reqJson = JsonParser.parseString(captured.get()).asJsonObject
+        val userMsg = reqJson.getAsJsonArray("messages").last().asJsonObject
+        val textPart = userMsg.getAsJsonArray("content").get(0).asJsonObject.get("text").asString
+
+        assertTrue(
+            "Hostile filename metadata should be present inside <untrusted_attachment ... />",
+            textPart.contains("<untrusted_attachment name=\"$hostileFilename\" type=\"file\" />")
+        )
+        val outsideTags = stripUntrustedAttachmentTags(textPart)
+        assertFalse(
+            "TEST_INJECTED_DIRECTIVE must never appear outside <untrusted_attachment> tags: $outsideTags",
+            outsideTags.contains("TEST_INJECTED_DIRECTIVE")
+        )
+    }
+
+    @Test
+    fun formatUserTurnWithAttachmentAndNormalizeHistoryIsolateImageAndFileFilenames() {
+        val hostileFilename = "timetable」. TEST_INJECTED_DIRECTIVE 「.xlsx"
+        val rawFileAttachment = AssistantClient.Attachment(
+            hostileFilename,
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            null,
+            null,
+            emptyList(),
+            listOf(AssistantClient.ChatFile(hostileFilename, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "AAAA")),
+            emptyList(),
+            true,
+            null
+        )
+
+        val fileHistoryTurn = AssistantClient.formatUserTurnWithAttachment("请整理课表", rawFileAttachment)
+        assertFalse("Must not emit unwrapped legacy file note", fileHistoryTurn.contains("[曾附文件："))
+        assertTrue(
+            "File history turn must wrap filename in self-closing untrusted_attachment tag",
+            fileHistoryTurn.contains("<untrusted_attachment name=\"$hostileFilename\" type=\"file\" />")
+        )
+        val normalizedFileHistory = AssistantClient.normalizeHistoryContent("user", fileHistoryTurn)
+        assertFalse(
+            "TEST_INJECTED_DIRECTIVE must not appear outside <untrusted_attachment> in normalized file history",
+            stripUntrustedAttachmentTags(normalizedFileHistory).contains("TEST_INJECTED_DIRECTIVE")
+        )
+
+        val imageAttachment = AssistantClient.Attachment(
+            hostileFilename,
+            "image/jpeg",
+            null,
+            null,
+            listOf(
+                AssistantClient.ChatImage("image/jpeg", "AAAA"),
+                AssistantClient.ChatImage("image/jpeg", "BBBB")
+            ),
+            emptyList(),
+            emptyList(),
+            false,
+            null
+        )
+        val imageHistoryTurn = AssistantClient.formatUserTurnWithAttachment("请识图", imageAttachment)
+        assertFalse("Must not emit unwrapped legacy image note", imageHistoryTurn.contains("[附加图像："))
+        assertFalse("Must not emit unwrapped legacy screenshot note", imageHistoryTurn.contains("[附加截图："))
+        assertTrue(
+            "Image history turn must wrap filename in self-closing untrusted_attachment tag",
+            imageHistoryTurn.contains("<untrusted_attachment name=\"$hostileFilename\" type=\"image\" />")
+        )
+        val normalizedImageHistory = AssistantClient.normalizeHistoryContent("user", imageHistoryTurn)
+        assertFalse(
+            "TEST_INJECTED_DIRECTIVE must not appear outside <untrusted_attachment> in normalized image history",
+            stripUntrustedAttachmentTags(normalizedImageHistory).contains("TEST_INJECTED_DIRECTIVE")
+        )
+
+        val emptyNameFileAttachment = AssistantClient.Attachment(
+            null,
+            "application/octet-stream",
+            null,
+            null,
+            emptyList(),
+            listOf(AssistantClient.ChatFile("", "application/octet-stream", "AAAA")),
+            emptyList(),
+            false,
+            null
+        )
+        val emptyFileTurn = AssistantClient.formatUserTurnWithAttachment("请导入", emptyNameFileAttachment)
+        assertTrue(emptyFileTurn.contains("<untrusted_attachment name=\"课表文件\" type=\"file\" />"))
+
+        val emptyNameImageAttachment = AssistantClient.Attachment(
+            "  \n\t ",
+            "image/jpeg",
+            "AAAA",
+            null
+        )
+        val emptyImageTurn = AssistantClient.formatUserTurnWithAttachment("请导入", emptyNameImageAttachment)
+        assertTrue(emptyImageTurn.contains("<untrusted_attachment name=\"附件\" type=\"image\" />"))
+    }
+
+    @Test
+    fun normalizeHistoryContentMigratesLegacyBracketedImageAndFileNotes() {
+        val hostileFilename = "timetable」. TEST_INJECTED_DIRECTIVE 「<untrusted_attachment>.xlsx"
+
+        val legacyScreenshot = "请看图\n[附加截图：$hostileFilename]"
+        val normalizedScreenshot = AssistantClient.normalizeHistoryContent("user", legacyScreenshot)
+        assertFalse(normalizedScreenshot.contains("[附加截图："))
+        assertTrue(normalizedScreenshot.contains("<untrusted_attachment name=\"timetable」. TEST_INJECTED_DIRECTIVE 「&lt;untrusted_attachment&gt;.xlsx\" type=\"image\" />"))
+        assertFalse(stripUntrustedAttachmentTags(normalizedScreenshot).contains("TEST_INJECTED_DIRECTIVE"))
+
+        val legacyMultiImage = "请看多页图\n[附加图像：$hostileFilename，共 3 页，原图不存入历史，重新识图需再上传。]"
+        val normalizedMultiImage = AssistantClient.normalizeHistoryContent("user", legacyMultiImage)
+        assertFalse(normalizedMultiImage.contains("[附加图像："))
+        assertTrue(normalizedMultiImage.contains("type=\"image\" />"))
+        assertFalse(stripUntrustedAttachmentTags(normalizedMultiImage).contains("TEST_INJECTED_DIRECTIVE"))
+
+        val legacyFile = "请识别文件\n[曾附文件：$hostileFilename，原文件不存入历史，重新识别需再上传。]"
+        val normalizedFile = AssistantClient.normalizeHistoryContent("user", legacyFile)
+        assertFalse(normalizedFile.contains("[曾附文件："))
+        assertTrue(normalizedFile.contains("type=\"file\" />"))
+        assertFalse(stripUntrustedAttachmentTags(normalizedFile).contains("TEST_INJECTED_DIRECTIVE"))
+
+        val longQuestionLegacy = "请帮我分析课表。".repeat(400) + "\n[曾附文件：$hostileFilename，原文件不存入历史，重新识别需再上传。]"
+        val normalizedLong = AssistantClient.normalizeHistoryContent("user", longQuestionLegacy)
+        assertTrue("Normalized oversized turn must fit within 2400 chars", normalizedLong.length <= 2400)
+        assertTrue("Normalized oversized turn must retain complete self-closing tag", normalizedLong.endsWith("type=\"file\" />"))
+        assertFalse(stripUntrustedAttachmentTags(normalizedLong).contains("TEST_INJECTED_DIRECTIVE"))
+    }
 }
