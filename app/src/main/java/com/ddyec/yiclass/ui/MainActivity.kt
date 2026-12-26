@@ -2053,9 +2053,19 @@ class MainActivity : AppCompatActivity() {
                     return@execute
                 }
 
+                var textDecoded = false
+                var cachedDecodedText: String? = null
+                fun decodeTextOnce(): String? {
+                    if (!textDecoded) {
+                        cachedDecodedText = SpreadsheetExtractor.decodeText(bytes)
+                        textDecoded = true
+                    }
+                    return cachedDecodedText
+                }
+
                 // 1. Direct lossless YIClass backup JSON import
                 if (isLikelyJsonFile(mime, ext, bytes)) {
-                    val decodedJson = SpreadsheetExtractor.decodeText(bytes)
+                    val decodedJson = decodeTextOnce()
                     if (decodedJson != null) {
                         val backup = runCatching { Backup.decode(decodedJson) }.getOrNull()
                         if (backup != null) {
@@ -2148,14 +2158,16 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 // 3. Spreadsheets (.xlsx, HTML/SpreadsheetML .xls, .csv, .tsv)
-                val extractedTable = SpreadsheetExtractor.extract(bytes, name)?.trim()
-                if (!extractedTable.isNullOrEmpty()) {
+                val binaryContainer = isBinarySpreadsheetContainer(bytes)
+                val predecodedText = if (binaryContainer) null else decodeTextOnce()
+                val extractedTable = SpreadsheetExtractor.extract(bytes, name, predecodedText, 18_001)
+                if (!extractedTable.isNullOrBlank()) {
                     if (extractedTable.length <= 18_000) {
                         val attachment = AssistantClient.Attachment(
                             name,
                             resolveMimeType(mime, ext, "text/plain"),
                             null,
-                            extractedTable,
+                            extractedTable.trim(),
                             emptyList(),
                             emptyList(),
                             emptyList(),
@@ -2182,7 +2194,7 @@ class MainActivity : AppCompatActivity() {
                             name,
                             rawFile.effectiveMimeType(),
                             null,
-                            extractedTable.take(12_000),
+                            extractedTable.take(12_000).trim(),
                             emptyList(),
                             listOf(rawFile),
                             emptyList(),
@@ -2196,7 +2208,7 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 // 4. Generic text (UTF-8 / UTF-16 / GB18030)
-                val decodedText = SpreadsheetExtractor.decodeText(bytes)?.trim()
+                val decodedText = if (binaryContainer) null else decodeTextOnce()?.trim()
                 if (!decodedText.isNullOrEmpty()) {
                     if (decodedText.length <= 18_000) {
                         postToUi {
@@ -2371,6 +2383,24 @@ class MainActivity : AppCompatActivity() {
         if (ext in setOf("xlsx", "xls", "csv", "tsv", "numbers")) return true
         return lower.contains("课表") || lower.contains("课程表") ||
             lower.contains("timetable") || lower.contains("schedule")
+    }
+
+    private fun isBinarySpreadsheetContainer(bytes: ByteArray): Boolean {
+        val isZip = bytes.size >= 4 &&
+            (bytes[0].toInt() and 0xFF) == 0x50 &&
+            (bytes[1].toInt() and 0xFF) == 0x4B &&
+            (bytes[2].toInt() and 0xFF) == 0x03 &&
+            (bytes[3].toInt() and 0xFF) == 0x04
+        if (isZip) return true
+        return bytes.size >= 8 &&
+            (bytes[0].toInt() and 0xFF) == 0xD0 &&
+            (bytes[1].toInt() and 0xFF) == 0xCF &&
+            (bytes[2].toInt() and 0xFF) == 0x11 &&
+            (bytes[3].toInt() and 0xFF) == 0xE0 &&
+            (bytes[4].toInt() and 0xFF) == 0xA1 &&
+            (bytes[5].toInt() and 0xFF) == 0xB1 &&
+            (bytes[6].toInt() and 0xFF) == 0x1A &&
+            (bytes[7].toInt() and 0xFF) == 0xE1
     }
 
     private fun isPdfFile(bytes: ByteArray, mime: String?, ext: String): Boolean {

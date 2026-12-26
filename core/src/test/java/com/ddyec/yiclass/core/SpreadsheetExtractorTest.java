@@ -528,4 +528,184 @@ public class SpreadsheetExtractorTest {
     assertEquals(SpreadsheetExtractor.MAX_OUTPUT_CHARACTERS, fromCsv.length());
     assertTrue(fromCsv.startsWith("行1: A=XXXX"));
   }
+
+  @Test
+  public void boundsOutputAcrossXlsxSpreadsheetMlHtmlAndCsv() throws Exception {
+    StringBuilder sheetXml = new StringBuilder("<worksheet><sheetData>");
+    StringBuilder smlXml =
+        new StringBuilder(
+            "<?xml version=\"1.0\"?><Workbook xmlns=\"urn:schemas-microsoft-com:office:spreadsheet\" xmlns:ss=\"urn:schemas-microsoft-com:office:spreadsheet\"><Worksheet ss:Name=\"课表\"><Table>");
+    StringBuilder html = new StringBuilder("<html><body><table>");
+    StringBuilder csv = new StringBuilder();
+    for (int r = 1; r <= 40; r++) {
+      sheetXml
+          .append("<row r=\"")
+          .append(r)
+          .append("\"><c r=\"A")
+          .append(r)
+          .append("\" t=\"inlineStr\"><is><t>第")
+          .append(r)
+          .append("节</t></is></c><c r=\"B")
+          .append(r)
+          .append("\" t=\"inlineStr\"><is><t>高等数学_致明楼501</t></is></c></row>");
+      smlXml
+          .append("<Row><Cell><Data ss:Type=\"String\">第")
+          .append(r)
+          .append("节</Data></Cell><Cell><Data ss:Type=\"String\">高等数学_致明楼501</Data></Cell></Row>");
+      html.append("<tr><td>第")
+          .append(r)
+          .append("节</td><td>高等数学_致明楼501</td></tr>");
+      csv.append("第").append(r).append("节,高等数学_致明楼501\n");
+    }
+    sheetXml.append("</sheetData></worksheet>");
+    smlXml.append("</Table></Worksheet></Workbook>");
+    html.append("</table></body></html>");
+
+    Map<String, byte[]> files = new LinkedHashMap<>();
+    files.put(
+        "xl/workbook.xml",
+        "<workbook xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets><sheet name=\"课表\" r:id=\"rId1\"/></sheets></workbook>"
+            .getBytes(StandardCharsets.UTF_8));
+    files.put(
+        "xl/_rels/workbook.xml.rels",
+        "<Relationships><Relationship Id=\"rId1\" Target=\"worksheets/sheet1.xml\"/></Relationships>"
+            .getBytes(StandardCharsets.UTF_8));
+    files.put("xl/worksheets/sheet1.xml", sheetXml.toString().getBytes(StandardCharsets.UTF_8));
+    byte[] xlsxBytes = makeZip(files);
+
+    byte[] smlBytes = smlXml.toString().getBytes(StandardCharsets.UTF_8);
+    byte[] htmlBytes = html.toString().getBytes(StandardCharsets.UTF_8);
+    byte[] csvBytes = csv.toString().getBytes(StandardCharsets.UTF_8);
+
+    int budget = 75;
+    String fullXlsx = SpreadsheetExtractor.extract(xlsxBytes, "t.xlsx");
+    String boundedXlsx = SpreadsheetExtractor.extract(xlsxBytes, "t.xlsx", null, budget);
+    assertEquals(budget, boundedXlsx.length());
+    assertEquals(fullXlsx.substring(0, budget), boundedXlsx);
+
+    String fullSml = SpreadsheetExtractor.extract(smlBytes, "t.xls");
+    String boundedSml =
+        SpreadsheetExtractor.extract(smlBytes, "t.xls", smlXml.toString(), budget);
+    assertEquals(budget, boundedSml.length());
+    assertEquals(fullSml.substring(0, budget), boundedSml);
+
+    String fullHtml = SpreadsheetExtractor.extract(htmlBytes, "t.xls");
+    String boundedHtml =
+        SpreadsheetExtractor.extract(htmlBytes, "t.xls", html.toString(), budget);
+    assertEquals(budget, boundedHtml.length());
+    assertEquals(fullHtml.substring(0, budget), boundedHtml);
+
+    String fullCsv = SpreadsheetExtractor.extract(csvBytes, "t.csv");
+    String boundedCsv = SpreadsheetExtractor.extract(csvBytes, "t.csv", csv.toString(), budget);
+    assertEquals(budget, boundedCsv.length());
+    assertEquals(fullCsv.substring(0, budget), boundedCsv);
+
+    assertNull(SpreadsheetExtractor.extract(csvBytes, "t.csv", csv.toString(), 0));
+  }
+
+  @Test
+  public void omitsEmptySheetHeadersWithoutExtraBlankLines() throws Exception {
+    Map<String, byte[]> files = new LinkedHashMap<>();
+    files.put(
+        "xl/workbook.xml",
+        """
+        <workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+          <sheets>
+            <sheet name="空白1" r:id="rId1"/>
+            <sheet name="有效1" r:id="rId2"/>
+            <sheet name="空白2" r:id="rId3"/>
+            <sheet name="有效2" r:id="rId4"/>
+          </sheets>
+        </workbook>
+        """
+            .getBytes(StandardCharsets.UTF_8));
+    files.put(
+        "xl/_rels/workbook.xml.rels",
+        """
+        <Relationships>
+          <Relationship Id="rId1" Target="worksheets/sheet1.xml"/>
+          <Relationship Id="rId2" Target="worksheets/sheet2.xml"/>
+          <Relationship Id="rId3" Target="worksheets/sheet3.xml"/>
+          <Relationship Id="rId4" Target="worksheets/sheet4.xml"/>
+        </Relationships>
+        """
+            .getBytes(StandardCharsets.UTF_8));
+    files.put(
+        "xl/worksheets/sheet1.xml",
+        "<worksheet><sheetData><row r=\"1\"><c r=\"A1\" t=\"inlineStr\"><is><t>   </t></is></c></row></sheetData></worksheet>"
+            .getBytes(StandardCharsets.UTF_8));
+    files.put(
+        "xl/worksheets/sheet2.xml",
+        "<worksheet><sheetData><row r=\"1\"><c r=\"A1\" t=\"inlineStr\"><is><t>高等数学</t></is></c></row></sheetData></worksheet>"
+            .getBytes(StandardCharsets.UTF_8));
+    files.put(
+        "xl/worksheets/sheet3.xml",
+        "<worksheet><sheetData/></worksheet>".getBytes(StandardCharsets.UTF_8));
+    files.put(
+        "xl/worksheets/sheet4.xml",
+        "<worksheet><sheetData><row r=\"1\"><c r=\"B1\" t=\"inlineStr\"><is><t>大学英语</t></is></c></row></sheetData></worksheet>"
+            .getBytes(StandardCharsets.UTF_8));
+
+    String xlsxOut = SpreadsheetExtractor.extract(makeZip(files), "sheets.xlsx");
+    assertEquals("[工作表: 有效1]\n行1: A=高等数学\n\n[工作表: 有效2]\n行1: B=大学英语", xlsxOut);
+
+    String sml =
+        """
+        <?xml version="1.0"?>
+        <Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">
+          <Worksheet ss:Name="空白1"><Table><Row><Cell><Data ss:Type="String">  </Data></Cell></Row></Table></Worksheet>
+          <Worksheet ss:Name="有效1"><Table><Row><Cell><Data ss:Type="String">高等数学</Data></Cell></Row></Table></Worksheet>
+          <Worksheet ss:Name="空白2"><Table></Table></Worksheet>
+          <Worksheet ss:Name="有效2"><Table><Row><Cell ss:Index="2"><Data ss:Type="String">大学英语</Data></Cell></Row></Table></Worksheet>
+        </Workbook>
+        """;
+    String smlOut = SpreadsheetExtractor.extract(sml.getBytes(StandardCharsets.UTF_8), "sheets.xls");
+    assertEquals("[工作表: 有效1]\n行1: A=高等数学\n\n[工作表: 有效2]\n行1: B=大学英语", smlOut);
+  }
+
+  @Test
+  public void detectsOverflowAt18001AndRejectsMalformedSpreadsheetMl() {
+    StringBuilder csv = new StringBuilder();
+    for (int i = 1; i <= 600; i++) {
+      csv.append("第")
+          .append(i)
+          .append("节,高等数学(1-16周/致明楼501),大学英语(1-16周/启真楼201)\n");
+    }
+    String text = csv.toString();
+    byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
+
+    String bounded = SpreadsheetExtractor.extract(bytes, "large.csv", text, 18_001);
+    assertNotNull(bounded);
+    assertEquals(18_001, bounded.length());
+    assertTrue("18_001 budget must distinguish oversized tables from <=18_000 inline tables", bounded.length() > 18_000);
+
+    String malformedSml =
+        "<?xml version=\"1.0\"?><Workbook><Worksheet ss:Name=\"S1\"><Table><Row><Cell><Data>ok</Data></Cell></Row><Row><Cell><Data>broken";
+    assertNull(
+        SpreadsheetExtractor.extract(
+            malformedSml.getBytes(StandardCharsets.UTF_8), "broken.xls", malformedSml, 18_001));
+  }
+
+  @Test
+  public void scansMalformedHtmlWith200UnclosedTrTagsLinearly() {
+    StringBuilder sb = new StringBuilder(1_050_000);
+    sb.append("<html><body><table>");
+    for (int i = 0; i < 200; i++) {
+      sb.append("<tr>unclosed_row_").append(i);
+    }
+    while (sb.length() < 1_000_000) {
+      sb.append("padding_content_without_closing_tr_tag_0123456789 ");
+    }
+    sb.append("<tr><td>一</td><td>高等数学</td></tr></table></body></html>");
+    String html = sb.toString();
+    byte[] bytes = html.getBytes(StandardCharsets.UTF_8);
+
+    long startMs = System.currentTimeMillis();
+    String extracted = SpreadsheetExtractor.extract(bytes, "malformed.xls", html, 18_001);
+    long elapsedMs = System.currentTimeMillis() - startMs;
+
+    assertNotNull(extracted);
+    assertTrue(extracted.contains("A=一 | B=高等数学"));
+    assertTrue("Linear HTML scan should finish well under 1s, took " + elapsedMs + "ms", elapsedMs < 1000);
+  }
 }
