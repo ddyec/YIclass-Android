@@ -641,4 +641,42 @@ class AccessibleFormAndToggleTest {
         assertTrue(savedFallback)
         assertTrue(savedPreferRaw)
     }
+
+    @Test
+    fun courseEditorDatePickerFallsBackSafelyForLegacyExtremeDate() {
+        val legacyItem = sampleItem(title = "历史异常日程").apply {
+            type = "EVENT"
+            date = "+999999999-01-01"
+        }
+        composeRule.setContent {
+            YIClassTheme(themeMode = 1, dynamicColor = false, accentPresetId = 0) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(16.dp)
+                ) {
+                    CourseEditorSheetContent(
+                        original = legacyItem,
+                        occurrenceDate = null,
+                        initialEvent = true,
+                        selectedDate = LocalDate.of(2026, 9, 7),
+                        starts = Schedule.STARTS,
+                        ends = Schedule.ENDS,
+                        onSave = {},
+                        onCancel = {},
+                        onError = {}
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithContentDescription("选择日期")
+            .performScrollTo()
+            .performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("确定").assertExists()
+    }
 }

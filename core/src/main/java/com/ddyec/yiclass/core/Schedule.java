@@ -17,10 +17,10 @@ public final class Schedule {
   }
 
   public static int week(LocalDate date, LocalDate start) {
-    long weeks = Math.floorDiv(ChronoUnit.DAYS.between(start, date), 7) + 1;
-    if (weeks > Integer.MAX_VALUE) return Integer.MAX_VALUE;
-    if (weeks < Integer.MIN_VALUE) return Integer.MIN_VALUE;
-    return (int) weeks;
+    long week = Math.floorDiv(ChronoUnit.DAYS.between(start, date), 7L) + 1L;
+    if (week > Integer.MAX_VALUE) return Integer.MAX_VALUE;
+    if (week < Integer.MIN_VALUE) return Integer.MIN_VALUE;
+    return (int) week;
   }
 
   public static LocalDate parseTermMonday(String raw, int defaultYear) {

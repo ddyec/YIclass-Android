@@ -1067,4 +1067,64 @@ public class ScheduleTest {
     assertEquals("日期格式无效，请使用 YYYY-MM-DD", badItemDateEx.getMessage());
     assertFalse(badItemDateEx.getMessage().contains(marker));
   }
+
+  @Test
+  public void scheduleWeekClampsExtremeDatesAndPreventsFalseConflicts() {
+    LocalDate start = LocalDate.of(2026, 9, 7);
+    LocalDate overflowPositive = start.plusDays(4294967296L * 7L); // +82316574-01-24
+    LocalDate overflowNegative = start.minusDays(4294967296L * 7L);
+    LocalDate maxIntOffset = start.plusDays((long) Integer.MAX_VALUE * 7L);
+
+    assertEquals(Integer.MAX_VALUE, Schedule.week(overflowPositive, start));
+    assertEquals(Integer.MIN_VALUE, Schedule.week(overflowNegative, start));
+    assertEquals(Integer.MAX_VALUE, Schedule.week(maxIntOffset, start));
+    assertEquals(Integer.MAX_VALUE, Schedule.week(LocalDate.MAX, LocalDate.MIN));
+    assertEquals(Integer.MIN_VALUE, Schedule.week(LocalDate.MIN, LocalDate.MAX));
+
+    Item recurring = item("1-20", 510, 610);
+    recurring.title = "高等数学";
+    recurring.day = 1;
+    assertFalse(recurring.on(overflowPositive, start));
+    assertFalse(recurring.on(overflowNegative, start));
+
+    Item overflowDated = item("1-20", 510, 610);
+    overflowDated.title = "极远日程";
+    overflowDated.date = overflowPositive.toString();
+    assertTrue(Schedule.conflicts(List.of(recurring, overflowDated), start).isEmpty());
+  }
+
+  @Test
+  public void planPreviewRejectsOutOfRangeItemAndExcludedDates() {
+    String[] outOfRange = {"+82316574-01-24", "+999999999-01-01", "1969-12-31", "2101-01-01"};
+    for (String badDate : outOfRange) {
+      Plan directPlan = new Plan();
+      Item directItem = item("1-16", 510, 555);
+      directItem.date = badDate;
+      directPlan.items = List.of(directItem);
+      assertThrows(
+          "Expected direct plan rejection for date=" + badDate,
+          IllegalArgumentException.class,
+          () -> directPlan.preview(List.of(), term));
+
+      Plan addPlan = new Plan();
+      Plan.Operation addOp = new Plan.Operation();
+      addOp.action = "add";
+      addOp.item = item("1-16", 510, 555);
+      addOp.item.date = badDate;
+      addPlan.operations.add(addOp);
+      assertThrows(
+          "Expected add op rejection for date=" + badDate,
+          IllegalArgumentException.class,
+          () -> addPlan.preview(List.of(), term));
+
+      Plan excludedPlan = new Plan();
+      Item excludedItem = item("1-16", 510, 555);
+      excludedItem.excludedDates.add(badDate);
+      excludedPlan.items = List.of(excludedItem);
+      assertThrows(
+          "Expected excludedDates rejection for date=" + badDate,
+          IllegalArgumentException.class,
+          () -> excludedPlan.preview(List.of(), term));
+    }
+  }
 }

@@ -312,4 +312,61 @@ class BackupAndConflictRegressionTest {
         settings.put("term", "2100-12-27")
         assertEquals(LocalDate.of(2100, 12, 27), settings.term())
     }
+
+    @Test
+    fun backupDecodeRejectsOutOfRangeItemAndExcludedDates() {
+        val term = LocalDate.of(2026, 9, 7)
+        val overflowDate = term.plusDays(4294967296L * 7L).toString() // +82316574-01-24
+        val badDates = listOf(overflowDate, "+999999999-01-01", "1969-12-31", "2101-01-01")
+        for (badDate in badDates) {
+            val datedItem = Item().apply {
+                title = "异常日期日程"
+                type = "EVENT"
+                date = badDate
+            }
+            assertThrows(IllegalArgumentException::class.java) {
+                Backup.decode(buildBackupJson(listOf(datedItem)))
+            }
+
+            val excludedItem = Item().apply {
+                title = "异常例外日期课程"
+                excludedDates.add(badDate)
+            }
+            assertThrows(IllegalArgumentException::class.java) {
+                Backup.decode(buildBackupJson(listOf(excludedItem)))
+            }
+        }
+    }
+
+    @Test
+    fun datePickerInitialMillisFallsBackSafelyForExtremeOrOutOfRangeDates() {
+        val selectedDate = LocalDate.of(2026, 9, 7)
+        val expectedFallbackMillis =
+            selectedDate.atStartOfDay(java.time.ZoneOffset.UTC).toInstant().toEpochMilli()
+
+        assertEquals(
+            LocalDate.of(2026, 10, 1).atStartOfDay(java.time.ZoneOffset.UTC).toInstant().toEpochMilli(),
+            com.ddyec.yiclass.ui.sheets.resolveDatePickerInitialMillis("2026-10-01", selectedDate)
+        )
+        assertEquals(
+            expectedFallbackMillis,
+            com.ddyec.yiclass.ui.sheets.resolveDatePickerInitialMillis("+999999999-01-01", selectedDate)
+        )
+        assertEquals(
+            expectedFallbackMillis,
+            com.ddyec.yiclass.ui.sheets.resolveDatePickerInitialMillis("+82316574-01-24", selectedDate)
+        )
+        assertEquals(
+            expectedFallbackMillis,
+            com.ddyec.yiclass.ui.sheets.resolveDatePickerInitialMillis("1969-12-31", selectedDate)
+        )
+        assertEquals(
+            expectedFallbackMillis,
+            com.ddyec.yiclass.ui.sheets.resolveDatePickerInitialMillis("2101-01-01", selectedDate)
+        )
+        assertEquals(
+            expectedFallbackMillis,
+            com.ddyec.yiclass.ui.sheets.resolveDatePickerInitialMillis("not-a-date", selectedDate)
+        )
+    }
 }

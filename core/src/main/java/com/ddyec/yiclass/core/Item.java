@@ -12,6 +12,8 @@ public final class Item {
   public static final int MAX_NOTES_LENGTH = 2000;
   public static final int MAX_WEEKS_LENGTH = 128;
   public static final int MAX_EXCLUDED_DATES = 200;
+  public static final int MIN_SUPPORTED_YEAR = Schedule.MIN_SUPPORTED_YEAR;
+  public static final int MAX_SUPPORTED_YEAR = Schedule.MAX_SUPPORTED_YEAR;
 
   public String id;
   public String title = "", location = "", teacher = "", notes = "";
@@ -143,24 +145,22 @@ public final class Item {
     }
   }
 
+  public static boolean isSupportedYear(int year) {
+    return Schedule.isSupportedYear(year);
+  }
+
   private static void validateIsoDate(String value) {
-    int year;
-    if (isFastValidIsoDate(value)) {
-      year =
-          (value.charAt(0) - '0') * 1000
-              + (value.charAt(1) - '0') * 100
-              + (value.charAt(2) - '0') * 10
-              + (value.charAt(3) - '0');
-    } else {
+    if (!isFastValidIsoDate(value)) {
+      LocalDate parsed;
       try {
-        year = LocalDate.parse(value).getYear();
+        parsed = LocalDate.parse(value);
       } catch (DateTimeParseException e) {
         throw new IllegalArgumentException("日期格式无效，请使用 YYYY-MM-DD");
       }
-    }
-    if (!Schedule.isSupportedYear(year)) {
-      throw new IllegalArgumentException(
-          "日期年份需在 " + Schedule.MIN_SUPPORTED_YEAR + "–" + Schedule.MAX_SUPPORTED_YEAR + " 年之间");
+      if (!isSupportedYear(parsed.getYear())) {
+        throw new IllegalArgumentException(
+            "日期年份需在 " + MIN_SUPPORTED_YEAR + "–" + MAX_SUPPORTED_YEAR + " 年之间");
+      }
     }
   }
 
@@ -190,6 +190,10 @@ public final class Item {
         || d1 > 9) {
       return false;
     }
+    int year = y0 * 1000 + y1 * 100 + y2 * 10 + y3;
+    if (!isSupportedYear(year)) {
+      return false;
+    }
     int month = m0 * 10 + m1;
     int dayOfMonth = d0 * 10 + d1;
     if (month < 1 || month > 12 || dayOfMonth < 1) {
@@ -199,7 +203,6 @@ public final class Item {
       return true;
     }
     if (month == 2) {
-      int year = y0 * 1000 + y1 * 100 + y2 * 10 + y3;
       return dayOfMonth == 29 && (year & 3) == 0 && (year % 100 != 0 || year % 400 == 0);
     }
     if (month == 4 || month == 6 || month == 9 || month == 11) {

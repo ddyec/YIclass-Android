@@ -276,6 +276,7 @@ public class ItemTest {
   public void validateIsoDatesHandlesLeapYearsAndRejectsInvalidCalendarDates() {
     String[] validDates = {
       "1970-01-01",
+      "1972-02-29",
       "2000-02-29",
       "2024-02-29",
       "2026-01-01",
@@ -291,6 +292,7 @@ public class ItemTest {
       "2026-10-31",
       "2026-11-30",
       "2026-12-31",
+      "2096-02-29",
       "2100-12-31"
     };
     for (String d : validDates) {
@@ -306,10 +308,21 @@ public class ItemTest {
       byExcluded.validate();
     }
 
-    String[] outOfRangeFastIsoDates = {"0000-02-29", "1969-12-31", "2101-01-01", "2400-02-29", "9999-12-31"};
-    for (String d : outOfRangeFastIsoDates) {
-      assertTrue("Expected fast-path valid ISO calendar date: " + d, Item.isFastValidIsoDate(d));
-      LocalDate.parse(d);
+    String[] outOfRangeDates = {
+      "0000-02-29",
+      "1969-12-31",
+      "2101-01-01",
+      "2400-02-29",
+      "9999-12-31",
+      "+82316574-01-24",
+      "+999999999-12-27",
+      "+999999999-01-01",
+      "-999999999-01-01"
+    };
+    for (String d : outOfRangeDates) {
+      assertFalse(
+          "Expected fast-path to reject out-of-range ISO date: " + d,
+          Item.isFastValidIsoDate(d));
 
       Item byDate = validCleanItem();
       byDate.date = d;
@@ -326,16 +339,11 @@ public class ItemTest {
           byExcluded::validate);
     }
 
-    String[] extremeOutOfRangeDates = {"+999999999-12-27", "-999999999-01-01"};
-    for (String d : extremeOutOfRangeDates) {
-      Item byDate = validCleanItem();
-      byDate.date = d;
-      assertThrows(IllegalArgumentException.class, byDate::validate);
-
-      Item byExcluded = validCleanItem();
-      byExcluded.excludedDates = new HashSet<>(Set.of(d));
-      assertThrows(IllegalArgumentException.class, byExcluded::validate);
-    }
+    // Empty date on recurring course and empty excludedDates remain valid
+    Item recurring = validCleanItem();
+    recurring.date = "";
+    recurring.excludedDates = new HashSet<>();
+    recurring.validate();
 
     String[] invalidDates = {
       "1900-02-29",
