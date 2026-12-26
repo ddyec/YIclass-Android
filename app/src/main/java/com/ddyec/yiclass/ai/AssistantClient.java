@@ -37,6 +37,16 @@ public final class AssistantClient {
   private static final Pattern ATTACHMENT_NAME_ATTR_PATTERN = Pattern.compile("name=\"([^\"]*)\"");
   private static final Pattern LEGACY_ATTACHMENT_HEADER_PATTERN =
       Pattern.compile("(?:^|\\n)\\[附件参考：([^\\n]*)\\]\\n");
+  private static final Pattern LEGACY_IMAGE_NOTE_PATTERN =
+      Pattern.compile(
+          "^\\[附加图像：(.*?)(?:，共\\s*\\d+\\s*页)?(?:，原图不存入历史，重新识图需再上传。)?\\]$");
+  private static final Pattern LEGACY_SCREENSHOT_NOTE_PATTERN =
+      Pattern.compile("^\\[附加截图：(.*)\\]$");
+  private static final Pattern LEGACY_FILE_NOTE_PATTERN =
+      Pattern.compile(
+          "^\\[曾附文件：(.*?)(?:，原文件不存入历史，重新识别需再上传。)?\\]$");
+  private static final Pattern SELF_CLOSING_UNTRUSTED_LINE_PATTERN =
+      Pattern.compile("(?i)^<\\s*untrusted_attachment\\b[^>]*/>$");
   private static final Pattern CONTROL_CHARS_PATTERN =
       Pattern.compile("[\\u0000-\\u001F\\u007F-\\u009F]+");
 
@@ -616,17 +626,10 @@ public final class AssistantClient {
 
   public static String buildDirectFileRecognitionPrompt(
       String filename, boolean modifyingCurrent, boolean hasImages, boolean hasFiles) {
-    String safeFilename =
-        filename == null ? "课表文件" : filename.replace('\n', ' ').replace('\r', ' ').trim();
-    if (safeFilename.isEmpty()) safeFilename = "课表文件";
     String purpose =
         modifyingCurrent
-            ? "本地解析未能完整识别文件「"
-                + safeFilename
-                + "」，请直接读取附件并整理修改当前课表的待确认方案，优先使用增量 operations，保留其他未改动课程。"
-            : "本地解析未能完整识别文件「"
-                + safeFilename
-                + "」，请直接读取附件中的全部课程，并按 YIClass 标准课表 JSON 格式生成完整的新课表导入方案（在 items 中输出全部课程，或使用 operations 新增），方便应用直接预览导入或导出为标准 JSON 文件。";
+            ? "本地解析未能完整识别附件文件，请直接读取附件并整理修改当前课表的待确认方案，优先使用增量 operations，保留其他未改动课程。"
+            : "本地解析未能完整识别附件文件，请直接读取附件中的全部课程，并按 YIClass 标准课表 JSON 格式生成完整的新课表导入方案（在 items 中输出全部课程，或使用 operations 新增），方便应用直接预览导入或导出为标准 JSON 文件。";
     String sourceHint;
     if (hasFiles && hasImages) {
       sourceHint = "已附原始文件与页面图像，请以附件中的表格行列结构为准，逐页完整读取所有课程。";
@@ -786,32 +789,63 @@ public final class AssistantClient {
     if (attachment.extractedText() != null && !attachment.extractedText().isEmpty()) {
       return formatWrappedUserTurn(q, name, attachment.extractedText());
     }
-    List<String> notes = new ArrayList<>();
+    List<String> tags = new ArrayList<>();
     List<ChatImage> imgs = attachment.effectiveImages();
     if (!imgs.isEmpty()) {
-      if (imgs.size() > 1) {
-        notes.add("[附加图像：" + name + "，共 " + imgs.size() + " 页，原图不存入历史，重新识图需再上传。]");
-      } else {
-        notes.add("[附加截图：" + name + "]");
-      }
+      tags.add(buildSelfClosingAttachmentTag(name, "image"));
     }
     if (attachment.hasFiles()) {
-      StringBuilder names = new StringBuilder();
-      for (int i = 0; i < attachment.files().size(); i++) {
-        if (i > 0) names.append("、");
-        names.append(sanitizeAttachmentName(attachment.files().get(i).effectiveFilename()));
+      for (ChatFile file : attachment.files()) {
+        if (file == null) continue;
+        tags.add(buildSelfClosingAttachmentTag(file.effectiveFilename(), "file"));
       }
-      notes.add("[曾附文件：" + names + "，原文件不存入历史，重新识别需再上传。]");
     }
-    if (!notes.isEmpty()) {
-      return q + "\n" + String.join("\n", notes);
+    if (!tags.isEmpty()) {
+      return formatSelfClosingAttachmentTurn(q, tags);
     }
     return q;
   }
 
+  private static String buildSelfClosingAttachmentTag(String rawName, String type) {
+    return "<untrusted_attachment name=\""
+        + sanitizeAttachmentName(rawName)
+        + "\" type=\""
+        + type
+        + "\" />";
+  }
+
+  private static String formatSelfClosingAttachmentTurn(String question, List<String> tags) {
+    String q = question == null ? "" : question.trim();
+    if (tags == null || tags.isEmpty()) {
+      return truncateChars(q, MAX_HISTORY_TURN_CHARS);
+    }
+    StringBuilder tagBlock = new StringBuilder();
+    for (String tag : tags) {
+      if (tag == null || tag.isEmpty()) continue;
+      int sep = tagBlock.length() > 0 ? 1 : 0;
+      if (tagBlock.length() + sep + tag.length() > MAX_HISTORY_TURN_CHARS) {
+        break;
+      }
+      if (sep > 0) tagBlock.append('\n');
+      tagBlock.append(tag);
+    }
+    if (tagBlock.length() == 0) {
+      return truncateChars(q, MAX_HISTORY_TURN_CHARS);
+    }
+    if (q.isEmpty()) {
+      return tagBlock.toString();
+    }
+    int maxQuestionChars = MAX_HISTORY_TURN_CHARS - tagBlock.length() - 1;
+    if (maxQuestionChars <= 0) {
+      return tagBlock.toString();
+    }
+    String fittedQuestion = q.length() > maxQuestionChars ? truncateChars(q, maxQuestionChars) : q;
+    return fittedQuestion + "\n" + tagBlock;
+  }
+
   private static String formatWrappedUserTurn(String question, String rawName, String rawContent) {
     String q = question == null ? "" : question.trim();
-    String name = truncateChars(sanitizeAttachmentName(rawName), MAX_ATTACHMENT_NAME_CHARS);
+    String name = sanitizeAttachmentName(rawName);
     String snippet =
         truncateChars(sanitizeAttachmentContent(rawContent), MAX_ATTACHMENT_MEMORY_CHARS);
     String openTag = "<untrusted_attachment name=\"" + name + "\">\n";
@@ -882,7 +916,8 @@ public final class AssistantClient {
   }
 
   private static String normalizeUserHistoryContent(String trimmed) {
-    Matcher openMatcher = UNTRUSTED_OPEN_TAG_PATTERN.matcher(trimmed);
+    String migrated = migrateLegacyAttachmentNotes(trimmed);
+    Matcher openMatcher = UNTRUSTED_OPEN_TAG_PATTERN.matcher(migrated);
     int lastOpenStart = -1;
     int lastOpenEnd = -1;
     String lastAttrs = null;
@@ -897,31 +932,95 @@ public final class AssistantClient {
     }
 
     if (lastOpenStart >= 0) {
-      Matcher closeMatcher = UNTRUSTED_CLOSE_TAG_PATTERN.matcher(trimmed);
+      Matcher closeMatcher = UNTRUSTED_CLOSE_TAG_PATTERN.matcher(migrated);
       boolean hasClose = closeMatcher.find(lastOpenEnd);
-      if (hasClose && trimmed.length() <= MAX_HISTORY_TURN_CHARS) {
-        return trimmed;
+      if (hasClose && migrated.length() <= MAX_HISTORY_TURN_CHARS) {
+        return migrated;
       }
-      String prefix = trimmed.substring(0, lastOpenStart).trim();
+      String prefix = migrated.substring(0, lastOpenStart).trim();
       String rawName = extractAttachmentName(lastAttrs);
       String inner =
           hasClose
-              ? trimmed.substring(lastOpenEnd, closeMatcher.start())
-              : trimmed.substring(lastOpenEnd);
+              ? migrated.substring(lastOpenEnd, closeMatcher.start())
+              : migrated.substring(lastOpenEnd);
       if (inner.startsWith("\n")) inner = inner.substring(1);
       if (inner.endsWith("\n")) inner = inner.substring(0, inner.length() - 1);
       return formatWrappedUserTurn(prefix, rawName, inner);
     }
 
-    Matcher legacyMatcher = LEGACY_ATTACHMENT_HEADER_PATTERN.matcher(trimmed);
+    Matcher legacyMatcher = LEGACY_ATTACHMENT_HEADER_PATTERN.matcher(migrated);
     if (legacyMatcher.find()) {
-      String prefix = trimmed.substring(0, legacyMatcher.start()).trim();
+      String prefix = migrated.substring(0, legacyMatcher.start()).trim();
       String rawName = legacyMatcher.group(1);
-      String body = trimmed.substring(legacyMatcher.end());
+      String body = migrated.substring(legacyMatcher.end());
       return formatWrappedUserTurn(prefix, rawName, body);
     }
 
-    return truncateChars(trimmed, MAX_HISTORY_TURN_CHARS);
+    if (migrated.length() > MAX_HISTORY_TURN_CHARS) {
+      String[] lines = migrated.split("\n", -1);
+      List<String> questionLines = new ArrayList<>();
+      List<String> selfClosingTags = new ArrayList<>();
+      for (String line : lines) {
+        if (SELF_CLOSING_UNTRUSTED_LINE_PATTERN.matcher(line.trim()).matches()) {
+          selfClosingTags.add(line.trim());
+        } else {
+          questionLines.add(line);
+        }
+      }
+      if (!selfClosingTags.isEmpty()) {
+        return formatSelfClosingAttachmentTurn(
+            String.join("\n", questionLines), selfClosingTags);
+      }
+    }
+
+    return truncateChars(migrated, MAX_HISTORY_TURN_CHARS);
+  }
+
+  private static String migrateLegacyAttachmentNotes(String text) {
+    if (!text.contains("[附加图像：")
+        && !text.contains("[附加截图：")
+        && !text.contains("[曾附文件：")) {
+      return text;
+    }
+    String[] lines = text.split("\n", -1);
+    StringBuilder out = new StringBuilder(text.length());
+    boolean inUntrustedBlock = false;
+    for (int i = 0; i < lines.length; i++) {
+      if (i > 0) out.append('\n');
+      String line = lines[i];
+      String lineTrimmed = line.trim();
+      if (!inUntrustedBlock) {
+        Matcher imgMatcher = LEGACY_IMAGE_NOTE_PATTERN.matcher(lineTrimmed);
+        if (imgMatcher.matches()) {
+          out.append(buildSelfClosingAttachmentTag(imgMatcher.group(1), "image"));
+          continue;
+        }
+        Matcher shotMatcher = LEGACY_SCREENSHOT_NOTE_PATTERN.matcher(lineTrimmed);
+        if (shotMatcher.matches()) {
+          out.append(buildSelfClosingAttachmentTag(shotMatcher.group(1), "image"));
+          continue;
+        }
+        Matcher fileMatcher = LEGACY_FILE_NOTE_PATTERN.matcher(lineTrimmed);
+        if (fileMatcher.matches()) {
+          String rawName = fileMatcher.group(1);
+          String effectiveName =
+              (rawName == null || rawName.trim().isEmpty()) ? "课表文件" : rawName;
+          out.append(buildSelfClosingAttachmentTag(effectiveName, "file"));
+          continue;
+        }
+        Matcher openTag = UNTRUSTED_OPEN_TAG_PATTERN.matcher(lineTrimmed);
+        if (openTag.find()) {
+          String attrs = openTag.group(1);
+          if (attrs == null || !attrs.trim().endsWith("/")) {
+            inUntrustedBlock = !UNTRUSTED_CLOSE_TAG_PATTERN.matcher(lineTrimmed).find();
+          }
+        }
+      } else if (UNTRUSTED_CLOSE_TAG_PATTERN.matcher(lineTrimmed).find()) {
+        inUntrustedBlock = false;
+      }
+      out.append(line);
+    }
+    return out.toString();
   }
 
   private static String extractAttachmentName(String attrs) {
@@ -941,13 +1040,16 @@ public final class AssistantClient {
 
   public static String sanitizeAttachmentName(String rawName) {
     if (rawName == null || rawName.isEmpty()) return "附件";
-    return rawName
-        .replace('\r', ' ')
-        .replace('\n', ' ')
-        .replace("\"", "'")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;")
-        .trim();
+    String cleaned =
+        CONTROL_CHARS_PATTERN
+            .matcher(rawName)
+            .replaceAll(" ")
+            .replace("\"", "'")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+            .trim();
+    if (cleaned.isEmpty()) return "附件";
+    return truncateChars(cleaned, MAX_ATTACHMENT_NAME_CHARS);
   }
 
   public static String sanitizeAttachmentContent(String rawText) {
