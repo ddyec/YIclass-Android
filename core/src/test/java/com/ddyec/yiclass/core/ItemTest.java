@@ -3,7 +3,6 @@ package com.ddyec.yiclass.core;
 import static org.junit.Assert.*;
 
 import java.time.LocalDate;
-import java.time.format.DateTimeParseException;
 import java.util.HashSet;
 import java.util.Set;
 import org.junit.Test;
@@ -364,22 +363,30 @@ public class ItemTest {
 
       Item byDate = validCleanItem();
       byDate.date = d;
-      assertThrows(
-          "Expected DateTimeParseException for date=" + d,
-          DateTimeParseException.class,
-          byDate::validate);
+      IllegalArgumentException dateEx =
+          assertThrows(
+              "Expected IllegalArgumentException for date=" + d,
+              IllegalArgumentException.class,
+              byDate::validate);
+      assertEquals("日期格式无效，请使用 YYYY-MM-DD", dateEx.getMessage());
+      assertFalse(dateEx.getMessage().contains(d));
 
       Item byExcluded = validCleanItem();
       byExcluded.excludedDates = new HashSet<>(Set.of(d));
-      assertThrows(
-          "Expected DateTimeParseException for excludedDate=" + d,
-          DateTimeParseException.class,
-          byExcluded::validate);
+      IllegalArgumentException excludedEx =
+          assertThrows(
+              "Expected IllegalArgumentException for excludedDate=" + d,
+              IllegalArgumentException.class,
+              byExcluded::validate);
+      assertEquals("日期格式无效，请使用 YYYY-MM-DD", excludedEx.getMessage());
+      assertFalse(excludedEx.getMessage().contains(d));
     }
 
     Item emptyExcluded = validCleanItem();
     emptyExcluded.excludedDates = new HashSet<>(Set.of(""));
-    assertThrows(DateTimeParseException.class, emptyExcluded::validate);
+    IllegalArgumentException emptyEx =
+        assertThrows(IllegalArgumentException.class, emptyExcluded::validate);
+    assertEquals("日期格式无效，请使用 YYYY-MM-DD", emptyEx.getMessage());
 
     Item nullExcludedEntry = validCleanItem();
     nullExcludedEntry.excludedDates = new HashSet<>();

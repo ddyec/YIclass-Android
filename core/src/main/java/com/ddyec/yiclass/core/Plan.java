@@ -1,6 +1,7 @@
 package com.ddyec.yiclass.core;
 
 import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
 import java.util.*;
 
 public final class Plan {
@@ -26,11 +27,19 @@ public final class Plan {
     return preview(current, term, false);
   }
 
+  private static LocalDate parseIsoDate(String value) {
+    try {
+      return LocalDate.parse(value);
+    } catch (DateTimeParseException e) {
+      throw new IllegalArgumentException("日期格式无效，请使用 YYYY-MM-DD");
+    }
+  }
+
   private static void syncDayFromDate(Item item) {
     if (item != null && item.date != null) {
       item.date = item.date.trim();
       if (!item.date.isEmpty()) {
-        item.day = LocalDate.parse(item.date).getDayOfWeek().getValue();
+        item.day = parseIsoDate(item.date).getDayOfWeek().getValue();
       }
     }
   }
@@ -101,7 +110,8 @@ public final class Plan {
         throw new IllegalArgumentException("重复课程 ID");
       }
     }
-    for (Operation op : operations) {
+    for (int opIndex = 0; opIndex < operations.size(); opIndex++) {
+      Operation op = operations.get(opIndex);
       if (op == null) continue;
       if (op.scopeDate == null) op.scopeDate = "";
       if ("add".equals(op.action)) {
@@ -121,15 +131,20 @@ public final class Plan {
         continue;
       }
       Item existing = resolveExisting(op.id, current, byId);
-      if (existing == null) throw new IllegalArgumentException("未找到原课程（id=" + op.id + "），请核对课表中的课程 ID");
+      if (existing == null)
+        throw new IllegalArgumentException(
+            "operations[" + opIndex + "] 未找到原课程，请核对课表中的精确 id 或 #序号");
       op.id = existing.id;
       if (!"update".equals(op.action) && !"delete".equals(op.action))
-        throw new IllegalArgumentException("未知操作：" + op.action);
+        throw new IllegalArgumentException(
+            "operations[" + opIndex + "] 的 action 无效，仅支持 add、update、delete");
       op.scopeDate = op.scopeDate.trim();
       boolean scoped = !op.scopeDate.isEmpty();
       if (scoped) {
-        LocalDate date = LocalDate.parse(op.scopeDate);
-        if (!existing.on(date, term)) throw new IllegalArgumentException("指定日期（" + op.scopeDate + "）没有《" + existing.title + "》这门课");
+        LocalDate date = parseIsoDate(op.scopeDate);
+        if (!existing.on(date, term))
+          throw new IllegalArgumentException(
+              "operations[" + opIndex + "] 指定的日期（" + date + "）没有该课程");
       }
       boolean single = scoped && existing.date.isEmpty();
       if (single) existing.excludedDates.add(op.scopeDate);

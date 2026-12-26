@@ -1,6 +1,7 @@
 package com.ddyec.yiclass.core;
 
 import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
 import java.util.*;
 
 public final class Item {
@@ -151,7 +152,11 @@ public final class Item {
               + (value.charAt(2) - '0') * 10
               + (value.charAt(3) - '0');
     } else {
-      year = LocalDate.parse(value).getYear();
+      try {
+        year = LocalDate.parse(value).getYear();
+      } catch (DateTimeParseException e) {
+        throw new IllegalArgumentException("日期格式无效，请使用 YYYY-MM-DD");
+      }
     }
     if (!Schedule.isSupportedYear(year)) {
       throw new IllegalArgumentException(

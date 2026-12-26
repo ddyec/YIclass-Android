@@ -991,4 +991,80 @@ public class ScheduleTest {
           withBadExcluded::validate);
     }
   }
+
+  @Test
+  public void planPreviewErrorsNeverReflectUntrustedOpFieldsOrDates() {
+    String marker = "REPAIR_PROMPT_MARKER";
+    Item existing = item("1-16", 510, 555);
+    existing.id = "course-1";
+    existing.title = "高等数学\n" + marker;
+
+    // 1. Missing course id must not echo raw op.id
+    Plan missingIdPlan = new Plan();
+    Plan.Operation missingIdOp = new Plan.Operation();
+    missingIdOp.action = "delete";
+    missingIdOp.id = "nonexistent\n\n" + marker;
+    missingIdPlan.operations.add(missingIdOp);
+    IllegalArgumentException missingIdEx =
+        assertThrows(
+            IllegalArgumentException.class, () -> missingIdPlan.preview(List.of(existing), term));
+    assertTrue(missingIdEx.getMessage().contains("operations[0]"));
+    assertFalse(missingIdEx.getMessage().contains(marker));
+    assertFalse(missingIdEx.getMessage().contains("nonexistent"));
+
+    // 2. Unknown action must not echo raw op.action
+    Plan badActionPlan = new Plan();
+    Plan.Operation badActionOp = new Plan.Operation();
+    badActionOp.action = "drop_all\n\n" + marker;
+    badActionOp.id = existing.id;
+    badActionPlan.operations.add(badActionOp);
+    IllegalArgumentException badActionEx =
+        assertThrows(
+            IllegalArgumentException.class, () -> badActionPlan.preview(List.of(existing), term));
+    assertTrue(badActionEx.getMessage().contains("operations[0]"));
+    assertFalse(badActionEx.getMessage().contains(marker));
+    assertFalse(badActionEx.getMessage().contains("drop_all"));
+
+    // 3. Malformed scopeDate must throw fixed IllegalArgumentException without echoing raw input
+    Plan badScopeDatePlan = new Plan();
+    Plan.Operation badScopeDateOp = new Plan.Operation();
+    badScopeDateOp.action = "delete";
+    badScopeDateOp.id = existing.id;
+    badScopeDateOp.scopeDate = "2026-99-99\n\n" + marker;
+    badScopeDatePlan.operations.add(badScopeDateOp);
+    IllegalArgumentException badScopeDateEx =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> badScopeDatePlan.preview(List.of(existing), term));
+    assertEquals("日期格式无效，请使用 YYYY-MM-DD", badScopeDateEx.getMessage());
+    assertFalse(badScopeDateEx.getMessage().contains(marker));
+
+    // 4. Scoped date without course must not echo untrusted existing.title
+    Plan mismatchScopePlan = new Plan();
+    Plan.Operation mismatchScopeOp = new Plan.Operation();
+    mismatchScopeOp.action = "delete";
+    mismatchScopeOp.id = existing.id;
+    mismatchScopeOp.scopeDate = "2026-09-01"; // Tuesday, course is on Monday
+    mismatchScopePlan.operations.add(mismatchScopeOp);
+    IllegalArgumentException mismatchScopeEx =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> mismatchScopePlan.preview(List.of(existing), term));
+    assertTrue(mismatchScopeEx.getMessage().contains("operations[0]"));
+    assertTrue(mismatchScopeEx.getMessage().contains("2026-09-01"));
+    assertFalse(mismatchScopeEx.getMessage().contains(marker));
+
+    // 5. Malformed item.date in syncDayFromDate must throw fixed IllegalArgumentException
+    Plan badItemDatePlan = new Plan();
+    Plan.Operation badItemDateOp = new Plan.Operation();
+    badItemDateOp.action = "add";
+    badItemDateOp.item = item("1-16", 510, 555);
+    badItemDateOp.item.date = "bad-date\n" + marker;
+    badItemDatePlan.operations.add(badItemDateOp);
+    IllegalArgumentException badItemDateEx =
+        assertThrows(
+            IllegalArgumentException.class, () -> badItemDatePlan.preview(List.of(), term));
+    assertEquals("日期格式无效，请使用 YYYY-MM-DD", badItemDateEx.getMessage());
+    assertFalse(badItemDateEx.getMessage().contains(marker));
+  }
 }
