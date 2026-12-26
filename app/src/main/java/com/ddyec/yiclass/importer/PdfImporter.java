@@ -251,7 +251,14 @@ public final class PdfImporter {
               MAX_EXTRACT_GLYPHS, MAX_PAGE_TEXT_CHARS, pageTexts, glyphCollector, cancelCheck, pageScans);
       stripper.setStartPage(1);
       stripper.setEndPage(pageCount);
-      stripper.writeText(document, NOOP_WRITER);
+      try {
+        stripper.writeText(document, NOOP_WRITER);
+      } catch (ExtractionLimitReachedException ignored) {
+        // Document-wide glyph budget reached; abort remaining pages.
+      }
+      while (pageTexts.size() < pageCount) {
+        pageTexts.add("");
+      }
     } finally {
       lastStructuredPageScanCount = pageScans[0];
     }
@@ -372,24 +379,24 @@ public final class PdfImporter {
       };
 
   private static final class StructuredPdfTextStripper extends PDFTextStripper {
-    private final int maxPageGlyphs;
+    private final int maxDocumentGlyphs;
     private final int maxPageTextChars;
     private final List<String> pageTexts;
     private final GlyphCollector glyphCollector;
     private final BooleanSupplier isCancelled;
     private final int[] pageScanCounter;
-    private int pageGlyphCount;
-    private boolean pageGlyphLimitReached;
+    private long totalGlyphCount;
+    private boolean documentGlyphLimitReached;
 
     StructuredPdfTextStripper(
-        int maxPageGlyphs,
+        int maxDocumentGlyphs,
         int maxPageTextChars,
         List<String> pageTexts,
         GlyphCollector glyphCollector,
         BooleanSupplier isCancelled,
         int[] pageScanCounter)
         throws IOException {
-      this.maxPageGlyphs = maxPageGlyphs;
+      this.maxDocumentGlyphs = maxDocumentGlyphs;
       this.maxPageTextChars = maxPageTextChars;
       this.pageTexts = pageTexts;
       this.glyphCollector = glyphCollector;
@@ -403,11 +410,9 @@ public final class PdfImporter {
         throw new CancellationException("PDF extraction cancelled");
       }
       glyphCollector.onTextPosition(getCurrentPageNo(), text);
-      String unicode = text.getUnicode();
-      int weight = (unicode != null && unicode.length() > 1) ? unicode.length() : 1;
-      pageGlyphCount += weight;
-      if (pageGlyphCount > maxPageGlyphs) {
-        pageGlyphLimitReached = true;
+      totalGlyphCount += glyphWeight(text.getUnicode());
+      if (totalGlyphCount > maxDocumentGlyphs) {
+        documentGlyphLimitReached = true;
         throw new ExtractionLimitReachedException();
       }
       super.processTextPosition(text);
@@ -418,26 +423,29 @@ public final class PdfImporter {
       if (isCancelled.getAsBoolean()) {
         throw new CancellationException("PDF extraction cancelled");
       }
+      if (documentGlyphLimitReached) {
+        throw new ExtractionLimitReachedException();
+      }
       pageScanCounter[0]++;
       BoundedTrimWriter pageWriter = new BoundedTrimWriter(maxPageTextChars);
       this.output = pageWriter;
-      pageGlyphCount = 0;
-      pageGlyphLimitReached = false;
       try {
         super.processPage(page);
-      } catch (ExtractionLimitReachedException ignored) {
-        if (pageGlyphLimitReached && !pageWriter.isLimitReached()) {
+      } catch (ExtractionLimitReachedException e) {
+        if (documentGlyphLimitReached && !pageWriter.isLimitReached()) {
           try {
             writePage();
           } catch (ExtractionLimitReachedException ignoredFlush) {
             // Bounded writer reached maxChars while flushing collected glyphs.
           }
         }
+        if (documentGlyphLimitReached) {
+          glyphCollector.markLimitExceeded();
+          pageTexts.add(pageWriter.getTrimmedText());
+          throw e;
+        }
       } finally {
         this.output = NOOP_WRITER;
-      }
-      if (pageGlyphLimitReached) {
-        glyphCollector.markLimitExceeded();
       }
       pageTexts.add(pageWriter.getTrimmedText());
     }
