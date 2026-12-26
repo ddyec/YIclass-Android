@@ -369,4 +369,78 @@ class SpreadsheetAndDirectAiFallbackTest {
             assertEquals("分析化学Ⅱ", decoded.items()[0].title)
         }
     }
+
+    @Test
+    fun oversizedSpreadsheetHits12000CharPreviewAndRawFileFallback() {
+        val html = StringBuilder("<html><body><table>")
+        for (i in 1..600) {
+            html.append("<tr><td>第").append(i)
+                .append("节</td><td>高等数学(1-16周/致明楼501)</td><td>大学英语(1-16周/启真楼201)</td></tr>")
+        }
+        html.append("</table></body></html>")
+        val htmlBytes = html.toString().toByteArray(StandardCharsets.UTF_8)
+        val htmlUri = Uri.parse("content://com.ddyec.yiclass.test.spreadsheet/oversized.xls")
+        Shadows.shadowOf(context.contentResolver)
+            .registerInputStream(htmlUri, ByteArrayInputStream(htmlBytes))
+
+        val capturedRequests = CopyOnWriteArrayList<String>()
+        val aiResponse = """
+            {"choices":[{"message":{"content":"{\"message\":\"已识别大型课表\",\"operations\":[]}"}}]}
+        """.trimIndent()
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            fun drainAll() {
+                repeat(4) {
+                    val l1 = CountDownLatch(1)
+                    val l2 = CountDownLatch(1)
+                    val l3 = CountDownLatch(1)
+                    scenario.onActivity { a ->
+                        a.worker.execute { l1.countDown() }
+                        a.storageExecutor.execute { l2.countDown() }
+                        a.aiExecutor.execute { l3.countDown() }
+                    }
+                    l1.await(5, TimeUnit.SECONDS)
+                    l2.await(5, TimeUnit.SECONDS)
+                    l3.await(5, TimeUnit.SECONDS)
+                    Shadows.shadowOf(Looper.getMainLooper()).idle()
+                }
+            }
+            drainAll()
+
+            scenario.onActivity { a ->
+                a.assistantClientFactory = { makeScriptedClient(capturedRequests) { _ -> 200 to aiResponse } }
+                a.showAssistantState = true
+                a.handleAssistantFile(htmlUri)
+            }
+
+            val deadline = System.currentTimeMillis() + 5000
+            while (System.currentTimeMillis() < deadline) {
+                drainAll()
+                var done = false
+                scenario.onActivity { a ->
+                    done = !a.assistantBusyState && capturedRequests.isNotEmpty()
+                }
+                if (done) break
+                Thread.sleep(20)
+            }
+
+            assertEquals("Expected oversized spreadsheet to deliver to AI via raw-file fallback", 1, capturedRequests.size)
+            val userMsg = JsonParser.parseString(capturedRequests[0]).asJsonObject
+                .getAsJsonArray("messages").last().asJsonObject
+            assertTrue("Oversized spreadsheet must send multipart content array", userMsg.get("content").isJsonArray)
+            val parts = userMsg.getAsJsonArray("content")
+            assertEquals(2, parts.size())
+
+            val textPart = parts[0].asJsonObject
+            assertEquals("text", textPart.get("type").asString)
+            val textBody = textPart.get("text").asString
+            assertTrue("Preview must contain formatted spreadsheet row 1", textBody.contains("行1: A=第1节 | B=高等数学(1-16周/致明楼501)"))
+            assertFalse("Preview must be truncated at 12,000 chars and omit tail rows", textBody.contains("行550:"))
+
+            val filePart = parts[1].asJsonObject
+            assertEquals("file", filePart.get("type").asString)
+            val fileObj = filePart.getAsJsonObject("file")
+            assertTrue(fileObj.get("file_data").asString.contains(";base64,"))
+        }
+    }
 }
