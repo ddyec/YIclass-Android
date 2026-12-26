@@ -162,4 +162,194 @@ public class SpreadsheetExtractorTest {
     }
     assertNull(SpreadsheetExtractor.extract(makeZip(tooMany), "bomb.xlsx"));
   }
+
+  @Test
+  public void capsSharedStringAmplificationWithoutOom() throws Exception {
+    String workbook =
+        """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+          <sheets><sheet name="Big" sheetId="1" r:id="rId1"/></sheets>
+        </workbook>
+        """;
+    String rels =
+        """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+          <Relationship Id="rId1" Target="worksheets/sheet1.xml"/>
+        </Relationships>
+        """;
+    String bigText = "A".repeat(50_000);
+    String sharedStrings =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+            + "<sst xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">"
+            + "<si><t>"
+            + bigText
+            + "</t></si>"
+            + "</sst>";
+    StringBuilder sheet = new StringBuilder();
+    sheet.append(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+            + "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData>");
+    for (int r = 1; r <= 2_500; r++) {
+      sheet.append("<row r=\"").append(r).append("\"><c r=\"A").append(r).append("\" t=\"s\"><v>0</v></c></row>");
+    }
+    sheet.append("</sheetData></worksheet>");
+
+    Map<String, byte[]> files = new LinkedHashMap<>();
+    files.put("xl/workbook.xml", workbook.getBytes(StandardCharsets.UTF_8));
+    files.put("xl/_rels/workbook.xml.rels", rels.getBytes(StandardCharsets.UTF_8));
+    files.put("xl/sharedStrings.xml", sharedStrings.getBytes(StandardCharsets.UTF_8));
+    files.put("xl/worksheets/sheet1.xml", sheet.toString().getBytes(StandardCharsets.UTF_8));
+
+    byte[] xlsx = makeZip(files);
+    String extracted = SpreadsheetExtractor.extract(xlsx, "timetable.xlsx");
+    assertNotNull(extracted);
+    assertEquals(SpreadsheetExtractor.MAX_OUTPUT_CHARACTERS, extracted.length());
+    assertTrue(extracted.startsWith("[工作表: Big]\n行1: A=AAAA"));
+  }
+
+  @Test
+  public void deduplicatesAndCapsDuplicateSheetReferences() throws Exception {
+    StringBuilder wb = new StringBuilder();
+    wb.append(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+            + "<workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\""
+            + " xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets>");
+    for (int i = 1; i <= 2_000; i++) {
+      wb.append("<sheet name=\"Dup")
+          .append(i)
+          .append("\" sheetId=\"")
+          .append(i)
+          .append("\" r:id=\"rId1\"/>");
+    }
+    wb.append("</sheets></workbook>");
+
+    String rels =
+        """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+          <Relationship Id="rId1" Target="worksheets/sheet1.xml"/>
+        </Relationships>
+        """;
+
+    StringBuilder sheet = new StringBuilder();
+    sheet.append(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+            + "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData>");
+    for (int r = 1; r <= 250; r++) {
+      sheet
+          .append("<row r=\"")
+          .append(r)
+          .append("\"><c r=\"A")
+          .append(r)
+          .append("\" t=\"inlineStr\"><is><t>Course-")
+          .append(r)
+          .append("-Details</t></is></c></row>");
+    }
+    sheet.append("</sheetData></worksheet>");
+
+    Map<String, byte[]> files = new LinkedHashMap<>();
+    files.put("xl/workbook.xml", wb.toString().getBytes(StandardCharsets.UTF_8));
+    files.put("xl/_rels/workbook.xml.rels", rels.getBytes(StandardCharsets.UTF_8));
+    files.put("xl/worksheets/sheet1.xml", sheet.toString().getBytes(StandardCharsets.UTF_8));
+
+    byte[] xlsx = makeZip(files);
+    String extracted = SpreadsheetExtractor.extract(xlsx, "dup-sheets.xlsx");
+    assertNotNull(extracted);
+    assertTrue(extracted.length() <= SpreadsheetExtractor.MAX_OUTPUT_CHARACTERS);
+    assertTrue(extracted.contains("[工作表: Dup1]"));
+    assertFalse(extracted.contains("[工作表: Dup2]"));
+    assertTrue(extracted.contains("行1: A=Course-1-Details"));
+    assertTrue(extracted.contains("行250: A=Course-250-Details"));
+  }
+
+  @Test
+  public void capsDistinctSheetCountAndPreservesPartialOutput() throws Exception {
+    StringBuilder wb = new StringBuilder();
+    wb.append(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+            + "<workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\""
+            + " xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets>");
+    StringBuilder rels = new StringBuilder();
+    rels.append(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+            + "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">");
+
+    Map<String, byte[]> files = new LinkedHashMap<>();
+    for (int i = 1; i <= 40; i++) {
+      wb.append("<sheet name=\"S")
+          .append(i)
+          .append("\" sheetId=\"")
+          .append(i)
+          .append("\" r:id=\"rId")
+          .append(i)
+          .append("\"/>");
+      rels.append("<Relationship Id=\"rId")
+          .append(i)
+          .append("\" Target=\"worksheets/sheet")
+          .append(i)
+          .append(".xml\"/>");
+      String sheetXml =
+          "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+              + "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">"
+              + "<sheetData><row r=\"1\"><c r=\"A1\" t=\"inlineStr\"><is><t>Val"
+              + i
+              + "</t></is></c></row></sheetData></worksheet>";
+      files.put("xl/worksheets/sheet" + i + ".xml", sheetXml.getBytes(StandardCharsets.UTF_8));
+    }
+    wb.append("</sheets></workbook>");
+    rels.append("</Relationships>");
+    files.put("xl/workbook.xml", wb.toString().getBytes(StandardCharsets.UTF_8));
+    files.put("xl/_rels/workbook.xml.rels", rels.toString().getBytes(StandardCharsets.UTF_8));
+
+    String extracted = SpreadsheetExtractor.extract(makeZip(files), "many-sheets.xlsx");
+    assertNotNull(extracted);
+    assertTrue(extracted.contains("[工作表: S1]"));
+    assertTrue(extracted.contains("[工作表: S32]"));
+    assertFalse(extracted.contains("[工作表: S33]"));
+  }
+
+  @Test
+  public void enforcesOutputBudgetOnNonXlsxFormatsAndPreservesPartialRows() {
+    String chunk = "X".repeat(2_000);
+
+    StringBuilder xml = new StringBuilder();
+    xml.append(
+        "<?xml version=\"1.0\"?><Workbook xmlns=\"urn:schemas-microsoft-com:office:spreadsheet\""
+            + " xmlns:ss=\"urn:schemas-microsoft-com:office:spreadsheet\">"
+            + "<Worksheet ss:Name=\"Large\"><Table>");
+    for (int i = 1; i <= 80; i++) {
+      xml.append("<Row><Cell><Data ss:Type=\"String\">")
+          .append(chunk)
+          .append("</Data></Cell></Row>");
+    }
+    xml.append("</Table></Worksheet></Workbook>");
+    String fromXml =
+        SpreadsheetExtractor.extract(xml.toString().getBytes(StandardCharsets.UTF_8), "large.xls");
+    assertNotNull(fromXml);
+    assertEquals(SpreadsheetExtractor.MAX_OUTPUT_CHARACTERS, fromXml.length());
+    assertTrue(fromXml.startsWith("[工作表: Large]\n行1: A=XXXX"));
+
+    StringBuilder html = new StringBuilder("<html><body><table>");
+    for (int i = 1; i <= 80; i++) {
+      html.append("<tr><td>").append(chunk).append("</td></tr>");
+    }
+    html.append("</table></body></html>");
+    String fromHtml =
+        SpreadsheetExtractor.extract(html.toString().getBytes(StandardCharsets.UTF_8), "large.xls");
+    assertNotNull(fromHtml);
+    assertEquals(SpreadsheetExtractor.MAX_OUTPUT_CHARACTERS, fromHtml.length());
+    assertTrue(fromHtml.startsWith("行1: A=XXXX"));
+
+    StringBuilder csv = new StringBuilder();
+    for (int i = 1; i <= 80; i++) {
+      csv.append(chunk).append("\n");
+    }
+    String fromCsv =
+        SpreadsheetExtractor.extract(csv.toString().getBytes(StandardCharsets.UTF_8), "large.csv");
+    assertNotNull(fromCsv);
+    assertEquals(SpreadsheetExtractor.MAX_OUTPUT_CHARACTERS, fromCsv.length());
+    assertTrue(fromCsv.startsWith("行1: A=XXXX"));
+  }
 }
