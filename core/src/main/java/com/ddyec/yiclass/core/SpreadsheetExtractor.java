@@ -39,12 +39,6 @@ public final class SpreadsheetExtractor {
   private static final int MAX_TOTAL_UNCOMPRESSED_BYTES = 16_000_000;
   private static final int MAX_COLUMN_COUNT = 64;
 
-  private static final Pattern ROW_PATTERN =
-      Pattern.compile("<tr\\b[^>]*>(.*?)</tr>", Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
-  private static final Pattern CELL_PATTERN =
-      Pattern.compile("<t[dh]\\b[^>]*>(.*?)</t[dh]>", Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
-  private static final Pattern BR_PATTERN = Pattern.compile("<br\\s*/?>", Pattern.CASE_INSENSITIVE);
-  private static final Pattern TAG_PATTERN = Pattern.compile("<[^>]+>", Pattern.DOTALL);
   private static final Pattern NUMERIC_ENTITY_PATTERN =
       Pattern.compile("&#(?:x([0-9a-fA-F]+)|(\\d+));");
   private static final Pattern SHEET_NUMBER_PATTERN = Pattern.compile("(\\d+)");
@@ -729,31 +723,214 @@ public final class SpreadsheetExtractor {
   // MARK: - HTML Tables (portal-exported .xls / .html)
 
   private static String extractHtmlTable(String html) {
-    Matcher rowMatcher = ROW_PATTERN.matcher(html);
-    List<Row> rows = new ArrayList<>();
+    int len = html.length();
+    StringBuilder output = new StringBuilder();
+    List<String> renderedCells = new ArrayList<>();
+    boolean inRow = false;
+    boolean inCell = false;
     int rowIdx = 0;
-    while (rowMatcher.find()) {
-      rowIdx++;
-      String rowContent = rowMatcher.group(1);
-      Matcher cellMatcher = CELL_PATTERN.matcher(rowContent);
-      List<Cell> cells = new ArrayList<>();
-      int colIdx = 0;
-      while (cellMatcher.find()) {
-        String raw = cellMatcher.group(1);
-        raw = BR_PATTERN.matcher(raw).replaceAll("\n");
-        raw = TAG_PATTERN.matcher(raw).replaceAll("");
-        String decoded = decodeHtmlEntities(raw);
-        if (!decoded.trim().isEmpty()) {
-          cells.add(new Cell(colIdx, decoded));
+    int colIdx = 0;
+    int cellStart = 0;
+    int rowCharCount = 0;
+
+    int pos = 0;
+    while (pos < len) {
+      int lt = html.indexOf('<', pos);
+      if (lt < 0 || lt + 3 >= len) {
+        break;
+      }
+
+      boolean closing = html.charAt(lt + 1) == '/';
+      int nameStart = closing ? lt + 2 : lt + 1;
+      if (nameStart + 2 >= len) {
+        pos = lt + 1;
+        continue;
+      }
+
+      char t0 = toAsciiLower(html.charAt(nameStart));
+      char t1 = toAsciiLower(html.charAt(nameStart + 1));
+      if (t0 != 't' || (t1 != 'r' && t1 != 'd' && t1 != 'h')) {
+        pos = lt + 1;
+        continue;
+      }
+
+      char afterName = html.charAt(nameStart + 2);
+      if (isWordChar(afterName)) {
+        pos = lt + 1;
+        continue;
+      }
+
+      int gt;
+      if (closing) {
+        int p = nameStart + 2;
+        while (p < len && isAsciiWhitespace(html.charAt(p))) {
+          p++;
         }
-        colIdx++;
+        if (p >= len) {
+          break;
+        }
+        if (html.charAt(p) != '>') {
+          pos = p;
+          continue;
+        }
+        gt = p;
+      } else {
+        gt = html.indexOf('>', nameStart + 2);
+        if (gt < 0) {
+          break;
+        }
       }
-      if (!cells.isEmpty()) {
-        rows.add(new Row(rowIdx, cells));
+
+      if (t1 == 'r') {
+        if (!closing) {
+          if (inRow) {
+            if (inCell) {
+              rowCharCount += appendHtmlCell(html, cellStart, lt, colIdx, renderedCells);
+              colIdx++;
+              inCell = false;
+            }
+            appendFormattedRow(output, rowIdx, renderedCells);
+            if (output.length() >= MAX_OUTPUT_CHARACTERS) {
+              inRow = false;
+              break;
+            }
+          }
+          inRow = true;
+          inCell = false;
+          rowIdx++;
+          colIdx = 0;
+          renderedCells.clear();
+          rowCharCount = 0;
+        } else if (inRow) {
+          if (inCell) {
+            rowCharCount += appendHtmlCell(html, cellStart, lt, colIdx, renderedCells);
+            colIdx++;
+            inCell = false;
+          }
+          appendFormattedRow(output, rowIdx, renderedCells);
+          renderedCells.clear();
+          rowCharCount = 0;
+          inRow = false;
+          if (output.length() >= MAX_OUTPUT_CHARACTERS) {
+            break;
+          }
+        }
+      } else if (inRow) {
+        if (!closing) {
+          if (inCell) {
+            rowCharCount += appendHtmlCell(html, cellStart, lt, colIdx, renderedCells);
+            colIdx++;
+            if (output.length() + rowCharCount >= MAX_OUTPUT_CHARACTERS) {
+              appendFormattedRow(output, rowIdx, renderedCells);
+              renderedCells.clear();
+              inRow = false;
+              inCell = false;
+              break;
+            }
+          }
+          inCell = true;
+          cellStart = gt + 1;
+        } else if (inCell) {
+          rowCharCount += appendHtmlCell(html, cellStart, lt, colIdx, renderedCells);
+          colIdx++;
+          inCell = false;
+          if (output.length() + rowCharCount >= MAX_OUTPUT_CHARACTERS) {
+            appendFormattedRow(output, rowIdx, renderedCells);
+            renderedCells.clear();
+            inRow = false;
+            break;
+          }
+        }
       }
+
+      pos = gt + 1;
     }
-    if (rows.isEmpty()) return null;
-    return formatSheet(null, rows);
+
+    if (inRow && output.length() < MAX_OUTPUT_CHARACTERS) {
+      if (inCell) {
+        appendHtmlCell(html, cellStart, len, colIdx, renderedCells);
+      }
+      appendFormattedRow(output, rowIdx, renderedCells);
+    }
+
+    return output.length() == 0 ? null : output.toString();
+  }
+
+  private static int appendHtmlCell(
+      String html, int start, int end, int colIdx, List<String> renderedCells) {
+    if (start >= end) return 0;
+    String raw = stripHtmlTags(html.substring(start, end));
+    String decoded = decodeHtmlEntities(raw);
+    String cleaned = cleanCellValue(decoded);
+    if (cleaned.isEmpty()) return 0;
+    String entry = columnLabel(colIdx) + "=" + cleaned;
+    renderedCells.add(entry);
+    return entry.length() + 3;
+  }
+
+  private static void appendFormattedRow(
+      StringBuilder output, int rowIdx, List<String> renderedCells) {
+    if (renderedCells.isEmpty()) return;
+    if (output.length() > 0) {
+      output.append('\n');
+    }
+    output.append("行").append(rowIdx).append(": ").append(String.join(" | ", renderedCells));
+  }
+
+  private static String stripHtmlTags(String raw) {
+    int len = raw.length();
+    StringBuilder sb = new StringBuilder(len);
+    int i = 0;
+    while (i < len) {
+      int lt = raw.indexOf('<', i);
+      if (lt < 0) {
+        sb.append(raw, i, len);
+        break;
+      }
+      sb.append(raw, i, lt);
+      int gt = raw.indexOf('>', lt + 1);
+      if (gt < 0) {
+        sb.append(raw, lt, len);
+        break;
+      }
+      if (gt == lt + 1) {
+        sb.append("<>");
+      } else if (isBrTag(raw, lt, gt)) {
+        sb.append('\n');
+      }
+      i = gt + 1;
+    }
+    return sb.toString();
+  }
+
+  private static boolean isBrTag(String raw, int lt, int gt) {
+    if (gt - lt < 3) return false;
+    if (toAsciiLower(raw.charAt(lt + 1)) != 'b' || toAsciiLower(raw.charAt(lt + 2)) != 'r') {
+      return false;
+    }
+    int p = lt + 3;
+    while (p < gt && isAsciiWhitespace(raw.charAt(p))) {
+      p++;
+    }
+    if (p < gt && raw.charAt(p) == '/') {
+      p++;
+    }
+    return p == gt;
+  }
+
+  private static char toAsciiLower(char c) {
+    return (c >= 'A' && c <= 'Z') ? (char) (c + ('a' - 'A')) : c;
+  }
+
+  private static boolean isWordChar(char c) {
+    return (c >= 'a' && c <= 'z')
+        || (c >= 'A' && c <= 'Z')
+        || (c >= '0' && c <= '9')
+        || c == '_';
+  }
+
+  private static boolean isAsciiWhitespace(char c) {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\u000B';
   }
 
   private static String decodeHtmlEntities(String text) {

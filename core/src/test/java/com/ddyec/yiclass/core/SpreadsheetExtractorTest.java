@@ -242,4 +242,100 @@ public class SpreadsheetExtractorTest {
     assertNotNull(extracted);
     assertTrue(extracted.contains("A=高等数学"));
   }
+
+  @Test
+  public void handlesHtmlTableCaseAttributesBoundariesEmptyCellsAndUnclosedTags() {
+    String html =
+        """
+        <HTML><BODY><TABLE>
+          <THEAD><TR class="hdr"><TH scope="col">节次</TH><th rowspan="2">星期一</th><Th>星期二</Th></TR></THEAD>
+          <TBODY>
+            <track src="ignored.vtt"/>
+            <tr data-row="2"><TD>一</TD><td>   </td><Td colspan="1"><b>线性代数</b><BR />1-12周&#32;&amp;&nbsp;A101</Td></tr>
+            <tr><td>二<td>离散数学<br>周三
+          </TBODY>
+          <tfoot><tr><td>尾注</td></tr></tfoot>
+        </TABLE></BODY></HTML>
+        """;
+    String extracted =
+        SpreadsheetExtractor.extract(html.getBytes(StandardCharsets.UTF_8), "mixed.xls");
+    assertNotNull(extracted);
+    assertTrue(extracted.contains("行1: A=节次 | B=星期一 | C=星期二"));
+    assertTrue(extracted.contains("行2: A=一 | C=线性代数 / 1-12周 & A101"));
+    assertTrue(extracted.contains("行3: A=二 | B=离散数学 / 周三"));
+    assertTrue(extracted.contains("行4: A=尾注"));
+  }
+
+  @Test
+  public void stopsHtmlTableExtractionAtMaxOutputCharacters() {
+    StringBuilder sb = new StringBuilder("<table>");
+    for (int i = 0; i < 10_000; i++) {
+      sb.append("<tr><td>RowData").append(i).append("_0123456789ABCDEF</td></tr>");
+    }
+    sb.append("</table>");
+
+    long start = System.nanoTime();
+    String extracted =
+        SpreadsheetExtractor.extract(sb.toString().getBytes(StandardCharsets.UTF_8), "large.xls");
+    long elapsedMs = (System.nanoTime() - start) / 1_000_000L;
+
+    assertNotNull(extracted);
+    assertEquals(SpreadsheetExtractor.MAX_OUTPUT_CHARACTERS, extracted.length());
+    assertTrue("Expected fast extraction, took " + elapsedMs + "ms", elapsedMs < 1_000L);
+  }
+
+  @Test
+  public void handlesMalformedUnclosedHtmlTagsInLinearTime() {
+    int count = 20_000;
+
+    StringBuilder unclosedTr = new StringBuilder("<table>");
+    for (int i = 0; i < count; i++) unclosedTr.append("<tr>");
+    long t0 = System.nanoTime();
+    assertNull(
+        SpreadsheetExtractor.extract(
+            unclosedTr.toString().getBytes(StandardCharsets.UTF_8), "unclosed-tr.xls"));
+    long trMs = (System.nanoTime() - t0) / 1_000_000L;
+    assertTrue("20k unclosed <tr> took " + trMs + "ms", trMs < 1_000L);
+
+    StringBuilder unclosedTd = new StringBuilder("<table><tr>");
+    for (int i = 0; i < count; i++) unclosedTd.append("<td>");
+    unclosedTd.append("</tr></table>");
+    long t1 = System.nanoTime();
+    assertNull(
+        SpreadsheetExtractor.extract(
+            unclosedTd.toString().getBytes(StandardCharsets.UTF_8), "unclosed-td.xls"));
+    long tdMs = (System.nanoTime() - t1) / 1_000_000L;
+    assertTrue("20k unclosed <td> took " + tdMs + "ms", tdMs < 1_000L);
+
+    StringBuilder unclosedTrOpen = new StringBuilder("<table>");
+    for (int i = 0; i < count; i++) unclosedTrOpen.append("<tr ");
+    long t2 = System.nanoTime();
+    assertNull(
+        SpreadsheetExtractor.extract(
+            unclosedTrOpen.toString().getBytes(StandardCharsets.UTF_8), "unclosed-open.xls"));
+    long openMs = (System.nanoTime() - t2) / 1_000_000L;
+    assertTrue("20k unclosed '<tr ' took " + openMs + "ms", openMs < 1_000L);
+
+    StringBuilder malformedCloseTr = new StringBuilder("<table><tr>");
+    for (int i = 0; i < count; i++) malformedCloseTr.append("</tr ");
+    malformedCloseTr.append(">");
+    long t3 = System.nanoTime();
+    assertNull(
+        SpreadsheetExtractor.extract(
+            malformedCloseTr.toString().getBytes(StandardCharsets.UTF_8), "malformed-close.xls"));
+    long closeMs = (System.nanoTime() - t3) / 1_000_000L;
+    assertTrue("20k malformed '</tr ' took " + closeMs + "ms", closeMs < 1_000L);
+
+    StringBuilder unclosedLt = new StringBuilder("<table><tr><td>");
+    for (int i = 0; i < count; i++) unclosedLt.append('<');
+    unclosedLt.append("</td></tr></table>");
+    long t4 = System.nanoTime();
+    String ltResult =
+        SpreadsheetExtractor.extract(
+            unclosedLt.toString().getBytes(StandardCharsets.UTF_8), "unclosed-lt.xls");
+    long ltMs = (System.nanoTime() - t4) / 1_000_000L;
+    assertNotNull(ltResult);
+    assertTrue(ltResult.startsWith("行1: A=<<<<"));
+    assertTrue("20k unclosed '<' took " + ltMs + "ms", ltMs < 1_000L);
+  }
 }
