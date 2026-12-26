@@ -7,6 +7,7 @@ import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.zip.Deflater;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 import org.junit.Test;
@@ -161,5 +162,84 @@ public class SpreadsheetExtractorTest {
       tooMany.put("xl/worksheets/sheet" + i + ".xml", "<worksheet/>".getBytes(StandardCharsets.UTF_8));
     }
     assertNull(SpreadsheetExtractor.extract(makeZip(tooMany), "bomb.xlsx"));
+  }
+
+  private static final String MINIMAL_SHEET_XML =
+      """
+      <?xml version="1.0" encoding="UTF-8"?>
+      <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+        <sheetData>
+          <row r="1">
+            <c r="A1" t="inlineStr"><is><t>高等数学</t></is></c>
+          </row>
+        </sheetData>
+      </worksheet>
+      """;
+
+  private static void writeZeroEntry(ZipOutputStream zos, String name, int uncompressedBytes)
+      throws Exception {
+    zos.putNextEntry(new ZipEntry(name));
+    byte[] chunk = new byte[65536];
+    int remaining = uncompressedBytes;
+    while (remaining > 0) {
+      int len = Math.min(chunk.length, remaining);
+      zos.write(chunk, 0, len);
+      remaining -= len;
+    }
+    zos.closeEntry();
+  }
+
+  private static void writeMinimalSheet(ZipOutputStream zos) throws Exception {
+    zos.putNextEntry(new ZipEntry("xl/worksheets/sheet1.xml"));
+    zos.write(MINIMAL_SHEET_XML.getBytes(StandardCharsets.UTF_8));
+    zos.closeEntry();
+  }
+
+  @Test
+  public void rejectsOversizedSkippedEntry() throws Exception {
+    ByteArrayOutputStream baos = new ByteArrayOutputStream();
+    try (ZipOutputStream zos = new ZipOutputStream(baos)) {
+      zos.setLevel(Deflater.BEST_COMPRESSION);
+      writeZeroEntry(zos, "xl/media/zeros.bin", 20 * 1024 * 1024);
+      writeMinimalSheet(zos);
+    }
+    assertNull(SpreadsheetExtractor.extract(baos.toByteArray(), "skipped-bomb.xlsx"));
+  }
+
+  @Test
+  public void rejectsOversizedDirectoryEntryWithPayload() throws Exception {
+    ByteArrayOutputStream baos = new ByteArrayOutputStream();
+    try (ZipOutputStream zos = new ZipOutputStream(baos)) {
+      zos.setLevel(Deflater.BEST_COMPRESSION);
+      writeZeroEntry(zos, "xl/media/", 9 * 1024 * 1024);
+      writeMinimalSheet(zos);
+    }
+    assertNull(SpreadsheetExtractor.extract(baos.toByteArray(), "dir-bomb.xlsx"));
+  }
+
+  @Test
+  public void rejectsMultipleSkippedEntriesExceedingTotalLimit() throws Exception {
+    ByteArrayOutputStream baos = new ByteArrayOutputStream();
+    try (ZipOutputStream zos = new ZipOutputStream(baos)) {
+      zos.setLevel(Deflater.BEST_COMPRESSION);
+      writeZeroEntry(zos, "xl/media/part1.bin", 6 * 1024 * 1024);
+      writeZeroEntry(zos, "xl/media/part2.bin", 6 * 1024 * 1024);
+      writeZeroEntry(zos, "xl/media/part3.bin", 6 * 1024 * 1024);
+      writeMinimalSheet(zos);
+    }
+    assertNull(SpreadsheetExtractor.extract(baos.toByteArray(), "cumulative-bomb.xlsx"));
+  }
+
+  @Test
+  public void allowsSmallSkippedAndDirectoryEntries() throws Exception {
+    ByteArrayOutputStream baos = new ByteArrayOutputStream();
+    try (ZipOutputStream zos = new ZipOutputStream(baos)) {
+      writeZeroEntry(zos, "xl/media/", 0);
+      writeZeroEntry(zos, "xl/media/thumb.bin", 1024);
+      writeMinimalSheet(zos);
+    }
+    String extracted = SpreadsheetExtractor.extract(baos.toByteArray(), "normal.xlsx");
+    assertNotNull(extracted);
+    assertTrue(extracted.contains("A=高等数学"));
   }
 }
