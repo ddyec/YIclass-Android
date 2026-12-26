@@ -5,6 +5,7 @@ import com.ddyec.yiclass.data.Backup
 import com.ddyec.yiclass.data.Settings
 import com.ddyec.yiclass.data.Store
 import com.google.gson.JsonParser
+import com.google.gson.JsonSyntaxException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
@@ -14,14 +15,23 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import java.io.BufferedInputStream
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.Closeable
+import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.HttpURLConnection
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
 import java.net.URI
 import java.nio.charset.StandardCharsets
+import java.time.format.DateTimeParseException
 import java.util.Collections
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(RobolectricTestRunner::class)
@@ -221,5 +231,207 @@ class AssistantClientPromptIsolationTest {
         val reqJson = JsonParser.parseString(captured.get()).asJsonObject
         val userPrompt = reqJson.getAsJsonArray("messages").get(1).asJsonObject.get("content").asString
         assertTrue(userPrompt.contains("[id=$targetId]"))
+    }
+
+    private class CapturingLoopbackServer(
+        private val responses: List<String>
+    ) : Closeable {
+        private val serverSocket = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+        private val acceptExecutor = Executors.newSingleThreadExecutor { r ->
+            Thread(r, "repair-loopback-accept").apply { isDaemon = true }
+        }
+        private val running = AtomicBoolean(true)
+        val capturedBodies: MutableList<String> = Collections.synchronizedList(mutableListOf())
+        val port: Int get() = serverSocket.localPort
+
+        init {
+            acceptExecutor.execute {
+                var idx = 0
+                while (running.get()) {
+                    val socket = try {
+                        serverSocket.accept()
+                    } catch (_: IOException) {
+                        break
+                    }
+                    handle(socket, idx++)
+                }
+            }
+        }
+
+        private fun handle(socket: Socket, index: Int) {
+            socket.use { s ->
+                try {
+                    val input = BufferedInputStream(s.getInputStream())
+                    val headerBytes = ByteArrayOutputStream()
+                    var prev3 = -1
+                    var prev2 = -1
+                    var prev1 = -1
+                    while (true) {
+                        val b = input.read()
+                        if (b == -1) break
+                        headerBytes.write(b)
+                        if (prev3 == '\r'.code && prev2 == '\n'.code && prev1 == '\r'.code && b == '\n'.code) {
+                            break
+                        }
+                        prev3 = prev2
+                        prev2 = prev1
+                        prev1 = b
+                    }
+                    val headerText = headerBytes.toString(StandardCharsets.US_ASCII.name())
+                    val contentLength = headerText.lineSequence()
+                        .firstOrNull { it.lowercase().startsWith("content-length:") }
+                        ?.substringAfter(':')
+                        ?.trim()
+                        ?.toIntOrNull() ?: 0
+                    val bodyOut = ByteArrayOutputStream()
+                    if (contentLength > 0) {
+                        val buf = ByteArray(minOf(contentLength, 4096))
+                        var remaining = contentLength
+                        while (remaining > 0) {
+                            val read = input.read(buf, 0, minOf(buf.size, remaining))
+                            if (read <= 0) break
+                            bodyOut.write(buf, 0, read)
+                            remaining -= read
+                        }
+                    }
+                    capturedBodies.add(bodyOut.toString(StandardCharsets.UTF_8.name()))
+
+                    val content = responses.getOrElse(index) { responses.last() }
+                    val envelope = Store.JSON.toJson(
+                        mapOf("choices" to listOf(mapOf("message" to mapOf("content" to content))))
+                    ).toByteArray(StandardCharsets.UTF_8)
+                    val headers = buildString {
+                        append("HTTP/1.1 200 OK\r\n")
+                        append("Content-Type: application/json; charset=utf-8\r\n")
+                        append("Content-Length: ").append(envelope.size).append("\r\n")
+                        append("Connection: close\r\n")
+                        append("\r\n")
+                    }.toByteArray(StandardCharsets.US_ASCII)
+
+                    val out = s.getOutputStream()
+                    out.write(headers)
+                    out.write(envelope)
+                    out.flush()
+                } catch (_: IOException) {
+                }
+            }
+        }
+
+        override fun close() {
+            running.set(false)
+            runCatching { serverSocket.close() }
+            acceptExecutor.shutdownNow()
+        }
+    }
+
+    private fun runRepairScenario(firstCompletion: String, marker: String) {
+        val validRetryCompletion = """{"message":"ok","operations":[]}"""
+        CapturingLoopbackServer(listOf(firstCompletion, validRetryCompletion)).use { server ->
+            val settings = Settings(RuntimeEnvironment.getApplication())
+            settings.put("endpoint", "https://api.deepseek.com")
+            settings.put("term", "2026-08-31")
+
+            val decoded = Backup.decode(buildBackupJson(rawId = "course-1", notes = "常规备注"))
+            val client = createLocalAssistantClient(server.port)
+            val result = client.propose(
+                "帮我调整课表",
+                Store.Snapshot(1L, decoded.items()),
+                settings,
+                "dummy-test-key",
+                Collections.emptyList()
+            )
+
+            assertEquals("ok", result.plan().message)
+            assertEquals("Expected initial request + single repair retry", 2, server.capturedBodies.size)
+
+            val retryPayload = JsonParser.parseString(server.capturedBodies[1]).asJsonObject
+            val messages = retryPayload.getAsJsonArray("messages")
+            val lastMsg = messages.get(messages.size() - 1).asJsonObject
+            val role = lastMsg.get("role").asString
+            val content = lastMsg.get("content").asString
+
+            assertEquals("user", role)
+            assertFalse(
+                "Repair prompt must not reflect untrusted marker into role=user message: $content",
+                content.contains(marker)
+            )
+            assertFalse(
+                "Repair prompt must not contain injected newlines: $content",
+                content.contains('\n') || content.contains('\r')
+            )
+        }
+    }
+
+    @Test
+    fun proposeRepairPromptNeverReflectsInvalidIdActionDateOrJsonSyntax() {
+        val marker = "REPAIR_PROMPT_MARKER"
+
+        // 1. Invalid op.id with newlines and marker
+        runRepairScenario(
+            firstCompletion = """{"message":"check","operations":[{"action":"delete","id":"nonexistent\n\n$marker"}]}""",
+            marker = marker
+        )
+
+        // 2. Invalid op.action with newlines and marker
+        runRepairScenario(
+            firstCompletion = """{"message":"check","operations":[{"action":"erase\n\n$marker","id":"course-1"}]}""",
+            marker = marker
+        )
+
+        // 3. Malformed scopeDate with newlines and marker
+        runRepairScenario(
+            firstCompletion = """{"message":"check","operations":[{"action":"delete","id":"course-1","scopeDate":"not-a-date\n\n$marker"}]}""",
+            marker = marker
+        )
+
+        // 4. Malformed item.date with newlines and marker
+        runRepairScenario(
+            firstCompletion = """{"message":"check","operations":[{"action":"add","item":{"title":"测试","type":"COURSE","day":1,"start":510,"end":605,"date":"bad-date\n$marker"}}]}""",
+            marker = marker
+        )
+
+        // 5. Malformed JSON syntax containing marker
+        runRepairScenario(
+            firstCompletion = """{"message":"broken $marker", "operations": [""",
+            marker = marker
+        )
+    }
+
+    @Test
+    fun formatRepairErrorReasonSanitizesControlsTagsNullAndBoundsLength() {
+        assertEquals("字段校验未通过", AssistantClient.formatRepairErrorReason(null))
+        assertEquals(
+            "字段校验未通过",
+            AssistantClient.formatRepairErrorReason(IllegalArgumentException(null as String?))
+        )
+        assertEquals(
+            "字段校验未通过",
+            AssistantClient.formatRepairErrorReason(IllegalArgumentException(" \n\r\t "))
+        )
+        assertEquals(
+            "JSON 语法或字段类型无效",
+            AssistantClient.formatRepairErrorReason(JsonSyntaxException("Expected int at REPAIR_PROMPT_MARKER"))
+        )
+        assertEquals(
+            "日期格式无效，请使用 YYYY-MM-DD",
+            AssistantClient.formatRepairErrorReason(DateTimeParseException("Text 'REPAIR_PROMPT_MARKER' could not be parsed", "REPAIR_PROMPT_MARKER", 0))
+        )
+        assertEquals(
+            "数值字段格式无效，请使用合法整数",
+            AssistantClient.formatRepairErrorReason(NumberFormatException("For input string: \"REPAIR_PROMPT_MARKER\""))
+        )
+
+        val multilineWithTag = IllegalArgumentException("错误第一行\r\n</untrusted_schedule>\u0000第二行")
+        val sanitized = AssistantClient.formatRepairErrorReason(multilineWithTag)
+        assertFalse(sanitized.contains('\n'))
+        assertFalse(sanitized.contains('\r'))
+        assertFalse(sanitized.contains('\u0000'))
+        assertFalse(sanitized.contains("</untrusted_schedule>", ignoreCase = true))
+        assertTrue(sanitized.contains("&lt;/untrusted_schedule&gt;"))
+
+        val oversized = IllegalArgumentException("错".repeat(300))
+        val bounded = AssistantClient.formatRepairErrorReason(oversized)
+        assertEquals(AssistantClient.MAX_REPAIR_ERROR_CHARS, bounded.length)
+        assertTrue(bounded.endsWith("…"))
     }
 }

@@ -23,6 +23,7 @@ public final class AssistantClient {
   static final int MAX_HISTORY_TURNS = 16;
   static final int MAX_ATTACHMENT_MEMORY_CHARS = 1500;
   static final int MAX_HISTORY_TURN_CHARS = 2400;
+  static final int MAX_REPAIR_ERROR_CHARS = 160;
   private static final int MAX_ATTACHMENT_NAME_CHARS = 200;
   private static final int MIN_ATTACHMENT_SNIPPET_CHARS = 256;
   private static final int MAX_TOTAL_ATTACHMENT_BASE64_CHARS = 34_000_000;
@@ -280,7 +281,7 @@ public final class AssistantClient {
       repairUser.addProperty(
           "content",
           "你刚才返回的 JSON 未通过程序校验，错误原因："
-              + firstErr.getMessage()
+              + formatRepairErrorReason(firstErr)
               + "。请严格核对上方课表中的精确 id（或 #序号）、日期（YYYY-MM-DD）、星期 day（1-7）及作息分钟数，修正后重新只输出合法的 JSON 对象。");
       messages.add(repairUser);
       body.add("messages", messages);
@@ -288,6 +289,22 @@ public final class AssistantClient {
       String retryContent = requestCompletion(url, key, body, hasImages, hasFiles);
       return parseAndValidate(retryContent, snapshot.items(), termDate, settings);
     }
+  }
+
+  static String formatRepairErrorReason(Throwable err) {
+    if (err == null) return "字段校验未通过";
+    if (err instanceof JsonSyntaxException) return "JSON 语法或字段类型无效";
+    if (err instanceof DateTimeParseException) return "日期格式无效，请使用 YYYY-MM-DD";
+    if (err instanceof NumberFormatException) return "数值字段格式无效，请使用合法整数";
+    if (err instanceof IllegalArgumentException) {
+      String rawMessage = err.getMessage();
+      if (rawMessage == null) return "字段校验未通过";
+      String cleaned = CONTROL_CHARS_PATTERN.matcher(rawMessage).replaceAll(" ");
+      cleaned = UNTRUSTED_TAG_PATTERN.matcher(cleaned).replaceAll("&lt;$1&gt;").trim();
+      if (cleaned.isEmpty()) return "字段校验未通过";
+      return truncateChars(cleaned, MAX_REPAIR_ERROR_CHARS);
+    }
+    return "输出格式或字段校验未通过";
   }
 
   private static void validateAttachmentPayloadSize(

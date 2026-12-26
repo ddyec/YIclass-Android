@@ -1,6 +1,7 @@
 package com.ddyec.yiclass.core;
 
 import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
 import java.util.*;
 
 public final class Item {
@@ -144,7 +145,11 @@ public final class Item {
 
   private static void validateIsoDate(String value) {
     if (!isFastValidIsoDate(value)) {
-      LocalDate.parse(value);
+      try {
+        LocalDate.parse(value);
+      } catch (DateTimeParseException e) {
+        throw new IllegalArgumentException("日期格式无效，请使用 YYYY-MM-DD");
+      }
     }
   }
 
