@@ -723,4 +723,77 @@ class PdfImporterTest {
             pageText.length <= 18_000
         )
     }
+
+    @Test
+    fun extractStructuredPagesEnforcesDocumentWideGlyphBudgetAcross40PageWhitespaceBomb() {
+        val spacesLine = " ".repeat(1000)
+        val pages = (1..40).map { pageNum ->
+            ArrayList<String>(251).apply {
+                repeat(250) { add(spacesLine) }
+                add("PAGE_MARKER_$pageNum")
+            }
+        }
+        val pdfFile = createMultiPageTextPdf(pages)
+        assertTrue(
+            "Expected compressed 40-page PDF to be small (< 150 KB), was ${pdfFile.length()} bytes",
+            pdfFile.length() < 150 * 1024
+        )
+
+        val importer = PdfImporter()
+        val content = importer.extractStructuredPages(context, pdfFile)
+
+        assertTrue(
+            "Expected parsedItems to be empty once document-wide glyph budget is exceeded",
+            content.parsedItems().isEmpty()
+        )
+        assertEquals(
+            "Expected extraction to halt on page 2 once cumulative glyphs exceed 300,000",
+            2,
+            importer.lastStructuredPageScanCount
+        )
+        assertEquals(40, content.pageTexts().size)
+        assertTrue(
+            "Expected page 1 marker to be extracted within the 300,000 glyph budget",
+            content.pageTexts()[0].contains("PAGE_MARKER_1")
+        )
+        for (pageIndex in 1 until 40) {
+            assertFalse(
+                "Expected page ${pageIndex + 1} marker not to be reached after glyph budget exhaustion",
+                content.pageTexts()[pageIndex].contains("PAGE_MARKER_${pageIndex + 1}")
+            )
+            assertEquals("", content.pageTexts()[pageIndex])
+        }
+    }
+
+    @Test
+    fun extractStructuredPagesSkipsTrailingPagesAfterDocumentGlyphBudgetExceeded() {
+        // Page 1 has a valid timetable; pages 2..6 add 5 * 85,000 = 425,000 glyphs (> 300,000).
+        // Cumulative glyphs cross 300,000 on page 5, so page 6 must not be scanned.
+        val pdfFile = createTimetableGlyphPdf(extraFillerPages = 5, fillerLinesPerPage = 85)
+        val importer = PdfImporter()
+        val content = importer.extractStructuredPages(context, pdfFile)
+
+        assertTrue(
+            "Expected parsedItems to be empty when document exceeds MAX_EXTRACT_GLYPHS",
+            content.parsedItems().isEmpty()
+        )
+        assertEquals(
+            "Expected extraction to halt on page 5 without scanning page 6",
+            5,
+            importer.lastStructuredPageScanCount
+        )
+        assertEquals(6, content.pageTexts().size)
+        for (i in 0 until 5) {
+            assertTrue("Expected page ${i + 1} text to be preserved", content.pageTexts()[i].isNotEmpty())
+            assertTrue(
+                "Expected page ${i + 1} text length <= 18000",
+                content.pageTexts()[i].length <= 18_000
+            )
+        }
+        assertEquals(
+            "Expected skipped trailing page 6 to have empty text",
+            "",
+            content.pageTexts()[5]
+        )
+    }
 }
