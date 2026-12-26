@@ -2361,8 +2361,8 @@ class MainActivity : AppCompatActivity() {
     )
 
     internal companion object {
-        internal const val MIN_SUPPORTED_YEAR = 1970
-        internal const val MAX_SUPPORTED_YEAR = 2100
+        internal const val MIN_SUPPORTED_YEAR = Schedule.MIN_SUPPORTED_YEAR
+        internal const val MAX_SUPPORTED_YEAR = Schedule.MAX_SUPPORTED_YEAR
 
         internal fun computeItemDelta(before: List<Item>, after: List<Item>): ItemDelta {
             val beforeById = LinkedHashMap<String, Item>(before.size)

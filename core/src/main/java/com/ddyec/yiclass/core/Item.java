@@ -143,8 +143,19 @@ public final class Item {
   }
 
   private static void validateIsoDate(String value) {
-    if (!isFastValidIsoDate(value)) {
-      LocalDate.parse(value);
+    int year;
+    if (isFastValidIsoDate(value)) {
+      year =
+          (value.charAt(0) - '0') * 1000
+              + (value.charAt(1) - '0') * 100
+              + (value.charAt(2) - '0') * 10
+              + (value.charAt(3) - '0');
+    } else {
+      year = LocalDate.parse(value).getYear();
+    }
+    if (!Schedule.isSupportedYear(year)) {
+      throw new IllegalArgumentException(
+          "日期年份需在 " + Schedule.MIN_SUPPORTED_YEAR + "–" + Schedule.MAX_SUPPORTED_YEAR + " 年之间");
     }
   }
 
